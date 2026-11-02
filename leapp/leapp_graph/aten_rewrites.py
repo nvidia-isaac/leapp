@@ -50,7 +50,7 @@ class _AutocastModule(torch.nn.Module):
         return _AutocastInterpreter(self.module).run(*args)
 
 
-def functionalize_graph(graph, root, inputs):
+def functionalize_graph(graph, root, inputs, *, dynamic_shapes=None):
     """Import the functional user-output graph, retaining the recording graph ID.
 
     Use the ExportedProgram signature instead of ``module()``: the latter adds
@@ -71,7 +71,7 @@ def functionalize_graph(graph, root, inputs):
         # Replay inference capture without trying to build backward state.
         with torch.no_grad():
             program = torch.export.export(
-                capture, samples, strict=False
+                capture, samples, strict=False, dynamic_shapes=dynamic_shapes
             ).run_decompositions({})
     except GuardOnDataDependentSymNode:
         if has_autocast:
@@ -242,10 +242,10 @@ def rewrite_aten_ops(graph: fx.Graph):
             continue
 
         # The legacy tracer freezes integer arguments to raw ATen calls. Keep
-        # both the size query and its expansion consumer as Tensor methods so
+        # the size queries and their expansion consumer as Tensor methods so
         # functionalized scalar assignments retain their runtime selection size.
-        if op_name == "sym_size":
-            _rewrite_as_method(node, "size")
+        if op_name in ("sym_size", "sym_numel"):
+            _rewrite_as_method(node, "size" if op_name == "sym_size" else "numel")
             rewritten.append(op_name)
             continue
 
