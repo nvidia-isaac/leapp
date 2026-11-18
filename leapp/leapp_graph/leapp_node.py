@@ -101,6 +101,7 @@ class LeappNode:
 
         # storage for the fx graph or compiled module
         self.m = None
+        self.method_validation = None
 
     @property
     def node_index(self):
@@ -528,6 +529,14 @@ class LeappNode:
                 )
                 continue
 
+            if exported.dtype != source.dtype:
+                mismatches.add("dtype")
+                _get_logger().error(
+                    f"{self.name}/{output_name} {label}: Dtype mismatch - "
+                    f"got {exported.dtype}, expected {source.dtype}"
+                )
+                continue
+
             if exported.device != source.device:
                 exported = exported.to(source.device)
 
@@ -655,6 +664,9 @@ class LeappNode:
             mismatches=set().union(*sample_mismatches.values()),
             backend=self.backend,
         )
+        if self.method_validation is not None:
+            all_match = self.method_validation.validate(self, rtol, atol) and all_match
+
         if error_hint is not None:
             _get_logger().info(f"  {self.name}: {error_hint}")
 
