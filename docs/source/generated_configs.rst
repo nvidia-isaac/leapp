@@ -262,160 +262,19 @@ The ``models`` mapping is deterministically ordered. LEAPP guarantees:
 
    ``delegate``
       For a ``pte`` node, the delegate the program was built for: ``xnnpack``
-      (CPU) or ``cuda``. A ``cuda`` program runs on the first visible GPU. The
-      ``.pte`` file itself decides what runs; this entry does not limit it.
+      (CPU), ``cuda``, or ``tensorrt`` (TensorRT engines, plus the CUDA backend
+      for what TensorRT does not take; it needs Torch-TensorRT's ExecuTorch
+      runtime). A ``cuda`` or ``tensorrt`` program runs on the first visible
+      GPU. The ``.pte`` file itself decides what runs; this entry does not
+      limit it.
 
-``pipeline``
-------------
+   ``torch_version`` and ``executorch_version``
+      The versions that built the artifact: ``torch_version`` for ``pt2`` and
+      ``pte`` nodes, and ``executorch_version`` for ``pte`` nodes.
 
-The pipeline section describes graph wiring and the external runtime boundary.
-A deployment library uses it to decide which values must come from outside the
-LEAPP graph, how node outputs feed later node inputs, and which outputs should
-be returned or published.
+   ``torch_tensorrt_version``
+      For a ``tensorrt`` program, the Torch-TensorRT version that built it. Its
+      engines load only with the TensorRT that this version's ExecuTorch
+      runtime pins, so install ``torch_tensorrt[executorch]`` at this version
+      where the program runs.
 
-``pipeline.data_flow``
-~~~~~~~~~~~~~~~~~~~~~~
-
-   Forward edges. Keys are ``node/output`` ports and values are lists of
-   ``node/input`` ports. A deployment library should copy or bind each source
-   output to every listed target input in dependency order. Each consumer's
-   allowed sizes must include every size permitted by its producer; rank and
-   dtype must match.
-
-``pipeline.feedback_flow``
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-   State edges applied across ticks. Treat these like ``data_flow`` after a
-   node runs, but feed their values into the next graph invocation rather than
-   the current one. Before the first graph invocation, initialize feedback input
-   buffers from the safetensors file named by ``pipeline.initial_values``.
-
-``pipeline.inputs`` and ``pipeline.outputs``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-   The external graph boundary. Inputs must be supplied by the embedding
-   runtime; outputs are the values the runtime should publish, return, or pass
-   to the surrounding controller.
-
-``pipeline.initial_values``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-   Optional safetensors filename containing first-tick values for feedback
-   inputs. Keys match target ports such as ``policy/hidden``.
-
-``pipeline.configs``
-~~~~~~~~~~~~~~~~~~~~
-
-   Optional graph-level metadata from ``GraphConfigs``, such as execution
-   ``frequency`` in Hz and project-specific runtime fields.
-
-``system information``
-----------------------
-
-Export provenance. Use this for debugging compatibility, support reports, and
-reproducibility. The fields describe the export environment and can support
-compatibility checks for LEAPP, PyTorch, Python, CUDA, or OS versions.
-
-Semantic Fields
-===============
-
-.. warning::
-
-   ``Kind``, ``AxisKind``, ``ExpressionFrame``, ``Axis``, the quantity helpers,
-   and the ``axes``, ``is_setpoint``, ``reference``, and ``expressed_in`` fields
-   are experimental. They are imported directly from ``leapp``. Their contract
-   may evolve in future releases.
-
-Semantic fields are optional tensor-port fields. The example above uses the
-quantity and axis representation. See :doc:`semantics/legacy` for the
-``element_names`` representation.
-
-``kind`` and ``is_setpoint``
-----------------------------
-
-``kind`` describes a quantity, such as ``joint/position`` or ``frame/twist``.
-The ``inputs`` and ``outputs`` lists determine direction. An input with
-``is_setpoint: true`` carries a desired value that a controller aims to reach
-or maintain. Explicit ``true`` and ``false`` values are preserved; ``None``
-(the default) omits the field. Outputs accept ``False`` or ``None`` in Python
-but reject ``True``. See :doc:`semantics/usage` for setpoints and
-:doc:`semantics/kind_element_names` for quantities.
-
-``axes``
---------
-
-The list contains one mapping or ``null`` per tensor dimension. Each mapping
-can describe the axis kind and ordered names. Time axes also include sample
-spacing in milliseconds. For example, a tensor with shape ``[4, 3]`` can use:
-
-.. code-block:: yaml
-
-   axes:
-   - {kind: time, period_ms: 100}
-   - {kind: element, names: [hip, knee, ankle]}
-
-See :ref:`semantics-time-axes`. Axis periods are independent of graph frequency.
-
-.. _config-variable-dimensions:
-
-Variable dimensions
--------------------
-
-``shape`` is an integer list. Zero or a positive entry fixes a dimension.
-``-1`` marks a variable one. For initial buffers and mock inputs,
-``InferenceManager`` uses the largest size permitted by each variable axis's
-bounds and step. Fixed dimensions keep their sizes from ``shape``.
-
-Each variable dimension has ``size: [min, max]`` in its matching ``axes``
-entry. A third value records a step when it differs from 1. Bounds are
-inclusive, and the step is measured from the minimum. Fixed dimensions need
-no ``size`` entry.
-
-.. code-block:: yaml
-
-   inputs:
-   - name: tokens
-     dtype: float32
-     shape: [2, -1]
-     type: tensor
-     axes:
-     - null
-     - {size: [4, 32, 2]}
-   outputs:
-   - name: doubled
-     dtype: float32
-     shape: [2, -1]
-     type: tensor
-     axes:
-     - null
-     - {size: [8, 64, 4]}
-
-The output above concatenates the input with itself. Its permitted lengths
-are twice the input lengths, giving a step of 4. Inferred output bounds may
-conservatively admit extra sizes when an exact progression cannot be proved.
-Inferred output bounds may start at 0 for empty results, although Python
-``Axis.size`` declarations require positive entries.
-
-``InferenceManager`` checks each port against its own bounds and step.
-The YAML does not require dimensions on different ports to have equal lengths.
-
-Variable dimensions need config version ``1.5`` or newer.
-``InferenceManager`` refuses to load a ``-1`` dimension without an axis size
-range.
-
-``spatial``
------------
-
-Spatial metadata identifies a reference frame and coordinate basis. For example:
-
-.. code-block:: yaml
-
-   kind: frame/twist
-   spatial:
-     reference: base
-     expressed_in: {selector: self}
-
-A literal frame name uses ``expressed_in: {frame: world}``; a selector uses
-``{selector: self}`` or ``{selector: reference}``. Null or missing spatial
-fields mean global. Fields apply according to the quantity; see
-:doc:`semantics/spatial`. Metadata does not transform tensor values.
