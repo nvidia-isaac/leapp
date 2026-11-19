@@ -448,7 +448,7 @@ Annotations
 * ``static_outputs`` declares constant outputs using the same naming forms.
   Values must be plain ``torch.Tensor`` objects, not traced tensors.
 * ``export_with`` selects the backend: ``"jit"``, ``"onnx"``, ``"pt2"``
-  (``"exported-program"``), or ``"executorch"``. Variants include
+  (``"exported-program"``), or ``"executorch"`` (``"pte"``). Variants include
   ``"jit-script"``, ``"jit-trace"``, ``"onnx-dynamo"``, and
   ``"onnx-torchscript"``. See :doc:`/guides/export`.
 * ``backend_params`` supplies backend-specific options.

@@ -2205,20 +2205,17 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         cases = []
         if torch.cuda.is_available():
             cases += [("cuda", True), ("cuda", False)]
-            cases += [("tensorrt", True), ("tensorrt", False)]
+            if _has_tensorrt():
+                cases += [("tensorrt", True), ("tensorrt", False)]
         # Last, so the folder still holds the .ptd a CUDA case wrote.
         cases.append(("xnnpack", True))
         for delegate, device_io in cases:
             with self.subTest(delegate=delegate, device_io=device_io):
-                if delegate == "tensorrt" and not _has_tensorrt():
-                    self.skipTest(NO_TENSORRT)
                 backend_params = {"delegate": delegate}
                 if not device_io:
                     backend_params["device_io"] = False
 
-                @annotate.method(
-                    export_with="executorch", backend_params=backend_params
-                )
+                @annotate.method(export_with="pte", backend_params=backend_params)
                 def funcA(inputA: torch.Tensor):
                     return inputA @ weight
 
@@ -2294,6 +2291,39 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     torch.testing.assert_close(
                         actual.cpu(), fresh.cpu() @ weight, rtol=1e-4, atol=1e-5
                     )
+
+        # Tracing exposes an input write through the output, without copyback or
+        # an extra mutation output. Use distinct inputs to expose frozen values.
+        for delegate in dict.fromkeys(delegate for delegate, _ in cases):
+            with self.subTest(input_update=delegate):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                left, right = annotate.input_tensors(
+                    "input_update", {"left": torch.ones(3), "right": torch.ones(3)}
+                )
+                right.add_(3)
+                annotate.output_tensors(
+                    "input_update",
+                    {"result": left + right * 2},
+                    export_with="pte",
+                    backend_params={"delegate": delegate},
+                )
+                leapp.stop()
+                leapp.compile_graph(visualize=False, validate=True)
+                manager = leapp.InferenceManager(
+                    os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
+                )
+                for offset in (-2.0, 0.25):
+                    left = torch.full((3,), offset, device=device)
+                    right = torch.arange(3, device=device).float() + offset
+                    original = right.clone()
+                    actual = manager.run_policy(
+                        {
+                            "input_update/left": left,
+                            "input_update/right": right,
+                        }
+                    )["input_update/result"]
+                    torch.testing.assert_close(actual, left + (original + 3) * 2)
+                    torch.testing.assert_close(right, original)
 
     def _export_executorch_module(
         self, name, module, backend_params=None, *, validate=False
@@ -2429,12 +2459,14 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
     def test_executorch_backend_no_inputs(self):
         """A node whose output reads only a buffer loses its input when the graph
         is pruned. Its output must still reach a TorchScript node on the node's
-        device: the GPU when there is one, else the CPU. The CUDA case also shows
-        that a CUDA program with no inputs runs."""
+        device: the GPU when there is one, else the CPU. The GPU cases also show
+        that a GPU program with no inputs runs."""
         yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
         device = "cuda" if torch.cuda.is_available() else "cpu"
         weight = torch.tensor([1.0, 2.0, 3.0], device=device)
         delegates = ("xnnpack", "cuda") if device == "cuda" else ("xnnpack",)
+        if device == "cuda" and _has_tensorrt():
+            delegates += ("tensorrt",)
         for delegate in delegates:
             with self.subTest(delegate=delegate):
                 leapp.start(name=self.TEST_GRAPH_NAME)
@@ -2467,10 +2499,8 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         TorchScript node, and lowering while the caller's default device is the
         GPU."""
         yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
-        for delegate in ("cuda", "tensorrt"):
+        for delegate in ("cuda", "tensorrt") if _has_tensorrt() else ("cuda",):
             with self.subTest(delegate=delegate):
-                if delegate == "tensorrt" and not _has_tensorrt():
-                    self.skipTest(NO_TENSORRT)
                 leapp.start(name=self.TEST_GRAPH_NAME)
                 a, b = annotate.input_tensors(
                     "funcE", {"a": torch.ones(3), "b": torch.ones(3)}
@@ -2616,15 +2646,22 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 ExecuTorchExportBackend(
                     None, {"delegate": "tensorrt", "tensorrt_options": {key: None}}
                 )
-        for value in (True, False):
-            with self.assertRaisesRegex(ValueError, "release_weights_after_build"):
-                ExecuTorchExportBackend(
-                    None,
-                    {
-                        "delegate": "tensorrt",
-                        "tensorrt_options": {"release_weights_after_build": value},
-                    },
-                )
+        with self.assertRaisesRegex(ValueError, "release_weights_after_build"):
+            ExecuTorchExportBackend(
+                None,
+                {
+                    "delegate": "tensorrt",
+                    "tensorrt_options": {"release_weights_after_build": True},
+                },
+            )
+        # False releases nothing.
+        ExecuTorchExportBackend(
+            None,
+            {
+                "delegate": "tensorrt",
+                "tensorrt_options": {"release_weights_after_build": False},
+            },
+        )
         ExecuTorchExportBackend(
             None, {"delegate": "tensorrt", "tensorrt_options": {"min_block_size": 3}}
         )
@@ -2657,16 +2694,62 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         model = os.path.join(self.TEST_GRAPH_NAME, f"{funcB.__name__}.pte")
         with self.assertRaises(ValueError):
             ExecuTorchExportBackend(None).load(model, "0" * 64)
-        with (
-            mock.patch.dict("sys.modules", {"executorch.runtime": None}),
-            self.assertRaisesRegex(ImportError, "pip install"),
+
+        # Not a None in sys.modules: a cached executorch.runtime skips its parent.
+        class Missing(importlib.abc.MetaPathFinder):
+            def __init__(self, module, missing):
+                self.module, self.missing = module, missing
+
+            def find_spec(self, name, path, target=None):
+                if name == self.module:
+                    raise ModuleNotFoundError(
+                        f"No module named '{self.missing}'", name=self.missing
+                    )
+
+        # An installed ExecuTorch that lacks a dependency keeps its own error.
+        for module, missing, error in (
+            ("executorch", "executorch", "pip install"),
+            ("executorch.runtime", "executorch.runtime", "pip install"),
+            ("executorch.runtime", "et_inner_dep", "et_inner_dep"),
         ):
+            with (
+                self.subTest(missing=missing),
+                mock.patch.dict("sys.modules"),
+                mock.patch.object(
+                    sys, "meta_path", [Missing(module, missing), *sys.meta_path]
+                ),
+                self.assertRaisesRegex(ImportError, error),
+            ):
+                for key in (module, "executorch.runtime"):
+                    sys.modules.pop(key, None)
+                ExecuTorchExportBackend(None).load(model, sha256sum)
+        # Only a TensorRT program needs Torch-TensorRT or its runtime.
+        no_tensorrt = {
+            "torch_tensorrt": None,
+            "torch_tensorrt_executorch_runtime": None,
+        }
+        with mock.patch.dict("sys.modules", no_tensorrt):
             ExecuTorchExportBackend(None).load(model, sha256sum)
-        # Only a TensorRT program needs Torch-TensorRT's runtime.
-        with mock.patch.dict(
-            "sys.modules", {"torch_tensorrt_executorch_runtime": None}
-        ):
-            ExecuTorchExportBackend(None).load(model, sha256sum)
+            if torch.cuda.is_available():
+
+                @annotate.method(
+                    export_with="executorch", backend_params={"delegate": "cuda"}
+                )
+                def funcK(inputK: torch.Tensor):
+                    return inputK * 2
+
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                funcK(torch.ones(3, device="cuda"))
+                leapp.stop()
+                leapp.compile_graph(visualize=False)
+                manager = leapp.InferenceManager(annotate.config_path)
+                (output_key,) = manager.outputs
+                torch.testing.assert_close(
+                    manager({"funcK/inputK": torch.ones(3, device="cuda")})[
+                        output_key
+                    ].cpu(),
+                    torch.full((3,), 2.0),
+                )
         backend = ExecuTorchExportBackend(None)
         with mock.patch.object(
             Runtime, "load_program", autospec=True, side_effect=Runtime.load_program
@@ -2849,16 +2932,104 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     leapp.compile_graph(visualize=False)
                 export.assert_not_called()
 
-        # A saved program asks for the runtime of the Torch-TensorRT that built it.
-        with (
-            mock.patch.dict("sys.modules", no_runtime),
-            self.assertRaisesRegex(
-                ImportError, r'pip install "torch_tensorrt\[executorch\]==2\.15\.0"'
+        # A saved program asks for the runtime of the Torch-TensorRT that built it,
+        # without the local version, which PyPI does not have.
+        for recorded in ("2.15.0", "2.15.0+cu132"):
+            with (
+                self.subTest(recorded=recorded),
+                mock.patch.dict("sys.modules", no_runtime),
+                self.assertRaisesRegex(
+                    ImportError,
+                    r'pip install "torch_tensorrt\[executorch\]==2\.15\.0"$',
+                ),
+            ):
+                ExecuTorchExportBackend(
+                    None, {"delegate": "tensorrt", "torch_tensorrt_version": recorded}
+                ).load("missing.pte", "0")
+
+    @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
+    def test_executorch_tensorrt_graph_safety(self):
+        """Reject unsafe saved state before building TensorRT engines.
+
+        Real ExportedProgram signatures cover buffer/parameter writes and stored
+        output aliases. The compiler is stubbed so these guards need no GPU or
+        Torch-TensorRT installation; copies and partial slices must reach it.
+        """
+
+        class StoredPolicy(torch.nn.Module):
+            def __init__(self, mode):
+                super().__init__()
+                self.mode = mode
+                value = torch.tensor([10.0, 20.0, 30.0])
+                if "parameter" in mode:
+                    self.values = torch.nn.Parameter(value, requires_grad=False)
+                elif mode == "constant":
+                    self.values = value
+                else:
+                    self.register_buffer("values", value)
+
+            def forward(self, obs):
+                value = self.values
+                if self.mode.startswith("write"):
+                    value.add_(obs)
+                    return obs * value, value * 2
+                if self.mode in ("detach", "constant"):
+                    value = value.detach()
+                elif self.mode == "detach_twice":
+                    value = value.detach().detach()
+                elif self.mode == "slice":
+                    value = value[:]
+                elif self.mode == "clone":
+                    value = value.clone()
+                elif self.mode == "partial_slice":
+                    value = value[1:]
+                return obs * 2, value
+
+        cases = (
+            ("write_buffer", 'writes .* delegate "cuda"'),
+            ("write_parameter", r"writes .* with another backend\."),
+            *(
+                (mode, r"returns \['held'\] as a stored tensor")
+                for mode in (
+                    "buffer",
+                    "parameter",
+                    "constant",
+                    "detach",
+                    "detach_twice",
+                    "slice",
+                )
             ),
-        ):
-            ExecuTorchExportBackend(
-                None, {"delegate": "tensorrt", "torch_tensorrt_version": "2.15.0"}
-            ).load("missing.pte", "0")
+            ("clone", None),
+            ("partial_slice", None),
+        )
+        for mode, message in cases:
+            with self.subTest(mode=mode):
+                node = LeappNode(mode)
+                node.add_input("obs", "obs", torch.ones(3))
+                node.add_output("action", "action", torch.ones(3))
+                node.add_output("held", "held", torch.ones(3))
+                backend = ExecuTorchExportBackend(node, {"delegate": "tensorrt"})
+                inputs = (torch.ones(3),)
+                program = torch.export.export(StoredPolicy(mode), inputs)
+                compiler = types.SimpleNamespace(
+                    dynamo=types.SimpleNamespace(compile=lambda exported_program: None),
+                    compile_and_save=mock.Mock(
+                        side_effect=RuntimeError("build requested")
+                    ),
+                )
+                with (
+                    mock.patch(
+                        "leapp.backends.executorch_backend._import_torch_tensorrt",
+                        return_value=compiler,
+                    ),
+                    mock.patch.object(backend, "_cuda_partitioner"),
+                    self.assertRaisesRegex(RuntimeError, message or "build requested"),
+                ):
+                    backend._lower_with_tensorrt(program, inputs, "unused.pte")
+                if message:
+                    compiler.compile_and_save.assert_not_called()
+                else:
+                    compiler.compile_and_save.assert_called_once()
 
     @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
     @unittest.skipUnless(torch.cuda.is_available(), "Needs a CUDA GPU")
@@ -2894,99 +3065,7 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         ):
             leapp.InferenceManager(yaml_path)
 
-        # A buffer or parameter the node writes, and a held value it returns
-        # unchanged, are refused before the engines are built.
-        class Steps(torch.nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.steps = torch.nn.Parameter(
-                    torch.tensor([10.0, 20.0, 30.0], device="cuda"),
-                    requires_grad=False,
-                )
-
-        class Overwriter:
-            def __init__(self):
-                self.values = torch.tensor([10.0, 20.0, 30.0], device="cuda")
-                self.module = Steps()
-
-            @annotate._method(
-                export_with="executorch",
-                register_buffers=["self.values"],
-                backend_params={"delegate": "tensorrt", "device_io": False},
-            )
-            def legacy_buffer(self, inputW):
-                self.values[0] = inputW[0]
-                return self.values * 2.0
-
-            @annotate._method(
-                export_with="executorch", backend_params={"delegate": "tensorrt"}
-            )
-            def legacy_parameter(self, inputW):
-                self.module.steps.add_(1)
-                return inputW * self.module.steps
-
-            @annotate._method(
-                export_with="executorch",
-                register_buffers=["self.values"],
-                backend_params={"delegate": "tensorrt"},
-            )
-            def legacy_returned(self, inputW):
-                return inputW * 2, self.values
-
-            # Torch-TensorRT removes the detach, so this returns the buffer too.
-            @annotate._method(
-                export_with="executorch",
-                register_buffers=["self.values"],
-                backend_params={"delegate": "tensorrt"},
-            )
-            def legacy_detached(self, inputW):
-                return inputW * 2, self.values.detach()
-
-            # Two aliases in a row, so the check follows the whole chain.
-            @annotate._method(
-                export_with="executorch",
-                register_buffers=["self.values"],
-                backend_params={"delegate": "tensorrt"},
-            )
-            def legacy_detached_twice(self, inputW):
-                return inputW * 2, self.values.detach().detach()
-
-            @annotate._method(
-                export_with="executorch", backend_params={"delegate": "tensorrt"}
-            )
-            def legacy_returned_parameter(self, inputW):
-                return inputW * 2, self.module.steps
-
-            @annotate._method(
-                export_with="executorch", backend_params={"delegate": "tensorrt"}
-            )
-            def legacy_constant(self, inputW):
-                return inputW * 2, table.detach()
-
-        table = torch.tensor([1.0, 2.0, 3.0], device="cuda")
         import torch_tensorrt
-
-        for name, message in (
-            ("legacy_buffer", 'writes .* delegate "cuda"'),
-            ("legacy_parameter", "writes .* with another backend\\."),
-            ("legacy_returned", "returns \\['values'\\] unchanged"),
-            ("legacy_detached", "returns \\['values'\\] unchanged"),
-            ("legacy_detached_twice", "returns \\['values'\\] unchanged"),
-            ("legacy_returned_parameter", "returns \\['module.steps'\\] unchanged"),
-            ("legacy_constant", "returns \\['lifted_tensor_0'\\] unchanged"),
-        ):
-            with self.subTest(node=name):
-                leapp.start(name=self.TEST_GRAPH_NAME)
-                getattr(Overwriter(), name)(torch.ones(3, device="cuda"))
-                leapp.stop()
-                with (
-                    mock.patch.object(
-                        torch_tensorrt, "compile_and_save"
-                    ) as compile_trt,
-                    self.assertRaisesRegex(RuntimeError, message),
-                ):
-                    leapp.compile_graph(visualize=False)
-                compile_trt.assert_not_called()
 
         with self.subTest(node="static output"):
             leapp.start(name=self.TEST_GRAPH_NAME)
@@ -3003,7 +3082,10 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
             leapp.stop()
             with (
                 mock.patch.object(torch_tensorrt, "compile_and_save") as compile_trt,
-                self.assertRaisesRegex(RuntimeError, "returns .* unchanged"),
+                self.assertRaisesRegex(
+                    RuntimeError,
+                    r"returns \['bias'\] as a stored tensor.*static output cannot be",
+                ),
             ):
                 leapp.compile_graph(visualize=False)
             compile_trt.assert_not_called()
@@ -3557,11 +3639,10 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
         previous = torch.cuda.current_device()
         cases = [("cuda", True), ("cuda", False)]
-        cases += [("tensorrt", True), ("tensorrt", False)]
+        if _has_tensorrt():
+            cases += [("tensorrt", True), ("tensorrt", False)]
         for delegate, device_io in cases:
             with self.subTest(delegate=delegate, device_io=device_io):
-                if delegate == "tensorrt" and not _has_tensorrt():
-                    self.skipTest(NO_TENSORRT)
                 backend_params = {"delegate": delegate, "device_io": device_io}
                 if delegate == "tensorrt":
                     # The CUDA backend runs the mul, so the program has a part

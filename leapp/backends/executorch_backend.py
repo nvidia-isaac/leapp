@@ -41,7 +41,11 @@ _TENSORRT_RESERVED_OPTIONS = {
 def _import_executorch():
     try:
         from executorch.runtime import Runtime
-    except ImportError as exc:
+    except ModuleNotFoundError as exc:
+        # Only a missing ExecuTorch gets the install hint. One that is installed
+        # but lacks a dependency, or fails to load, keeps its own error.
+        if exc.name not in ("executorch", "executorch.runtime"):
+            raise
         _get_logger().fatal(
             "export_with='executorch' needs ExecuTorch: "
             'pip install "leapp[executorch]" (Python 3.11 or newer)',
@@ -56,8 +60,11 @@ def _import_tensorrt_runtime(torch_tensorrt_version=None):
     # a program holding TensorRT engines cannot load without it. It pins the
     # TensorRT the engines need, so a saved program asks for the runtime of the
     # Torch-TensorRT that built it.
+    # PyPI has no local versions such as 2.15.0+cu132, so ask for the release.
     version_spec = (
-        f"=={torch_tensorrt_version}" if torch_tensorrt_version else ">=2.15.0"
+        f"=={torch_tensorrt_version.split('+')[0]}"
+        if torch_tensorrt_version
+        else ">=2.15.0"
     )
     try:
         import torch_tensorrt_executorch_runtime  # noqa: F401
@@ -106,26 +113,20 @@ class ExecuTorchProgram:
     loaded and run there. Owns ``temp_dir`` when given and removes it on delete.
     """
 
-    def __init__(
-        self, program_path, data_path=None, cuda=False, tensorrt=False, temp_dir=None
-    ):
+    def __init__(self, program_path, data_path=None, cuda=False, temp_dir=None):
         self._temp_dir = temp_dir
         self._cuda = cuda
         self._program_path = program_path
         self._data_path = data_path
-        self._tensorrt = tensorrt
         self.reload()
 
     def reload(self):
         """Load the program again, so its buffers start from their initial values.
 
-        Loading only the method again keeps the values earlier calls wrote.
+        ``load_method`` returns the method already loaded, so only loading the
+        program again starts the buffers over.
         """
         Runtime = _import_executorch()
-        # Only a TensorRT program needs the runtime, which maps TensorRT into the
-        # process and fails to import against some ExecuTorch builds.
-        if self._tensorrt:
-            _import_tensorrt_runtime()
 
         # Without the cache XNNPACK packs a weight once per use, so a layer
         # called in a loop, such as a denoising step, holds a copy per call.
@@ -195,8 +196,8 @@ class ExecuTorchExportBackend(ExportBackend):
     ``"tensorrt"`` (Torch-TensorRT engines, with what TensorRT does not take
     sent to the CUDA backend). The two GPU delegates keep inputs and outputs in
     GPU memory unless ``backend_params["device_io"]`` is ``False``. An input the
-    program returns unchanged, and that no GPU operator reads, stays in host
-    memory either way.
+    program passes straight to an output, and that no GPU operator reads, stays
+    in host memory either way.
     """
 
     def __init__(self, node_context, backend_params=None):
@@ -234,9 +235,9 @@ class ExecuTorchExportBackend(ExportBackend):
                 "program, its inputs and the GPU, and always builds the engines",
                 error_type=ValueError,
             )
-        if "release_weights_after_build" in self.tensorrt_options:
+        if self.tensorrt_options.get("release_weights_after_build"):
             _get_logger().fatal(
-                "tensorrt_options release_weights_after_build cannot be set: it "
+                "tensorrt_options release_weights_after_build cannot be True: it "
                 "frees the model's own weights when they are on the GPU, and the "
                 "model and later nodes still use them",
                 error_type=ValueError,
@@ -373,8 +374,10 @@ class ExecuTorchExportBackend(ExportBackend):
         decomposed = exported_program.run_decompositions()
         signature = decomposed.graph_signature
         # Torch-TensorRT writes a buffer back outside its engines, where
-        # ExecuTorch keeps only its shape, so it starts from zeros, and with
-        # device_io the export fails. A write to a parameter is lost.
+        # ExecuTorch keeps only its shape, so a buffer the node writes starts from
+        # zeros, and with device_io a buffer it reads and writes fails to export.
+        # A write to a parameter is lost. A write that replaces a whole buffer
+        # would work, but every write is refused, to keep one simple rule.
         written = sorted(
             {
                 **signature.buffers_to_mutate,
@@ -389,9 +392,9 @@ class ExecuTorchExportBackend(ExportBackend):
                 else 'delegate "cuda" or "xnnpack" or another backend'
             )
             _get_logger().fatal(
-                f"Node '{self.node_context.name}' writes {written}, which "
-                'ExecuTorch delegate "tensorrt" cannot keep. Export this node with '
-                f"{others}.",
+                f"Node '{self.node_context.name}' writes {written}. LEAPP does not "
+                'export buffer or parameter writes with ExecuTorch delegate "tensorrt". '
+                f"Export this node with {others}.",
                 error_type=RuntimeError,
             )
         # Torch-TensorRT removes an alias, and leaves a held value it returns
@@ -402,21 +405,34 @@ class ExecuTorchExportBackend(ExportBackend):
             **signature.inputs_to_parameters,
             **signature.inputs_to_lifted_tensor_constants,
         }
+        # Writes are refused above, so the program returns the node's outputs
+        # in order. A slice that keeps the whole shape is refused too: TensorRT
+        # can leave it out of its engines, as with a larger min_block_size, and
+        # ExecuTorch then removes it. Which ops TensorRT takes is known only
+        # after the build.
         returned = []
-        for node in decomposed.graph.output_node().args[0]:
-            while (
-                isinstance(node, torch.fx.Node)
-                and node.target == torch.ops.aten.alias.default
+        for output, node in zip(
+            self.node_context.outputs, decomposed.graph.output_node().args[0]
+        ):
+            while isinstance(node, torch.fx.Node) and (
+                node.target == torch.ops.aten.alias.default
+                or (
+                    node.target == torch.ops.aten.slice.Tensor
+                    and node.meta["val"].shape == node.args[0].meta["val"].shape
+                )
             ):
                 node = node.args[0]
             if isinstance(node, torch.fx.Node) and node.name in held:
-                returned.append(held[node.name])
+                returned.append(output.name)
         returned.sort()
         if returned:
             _get_logger().fatal(
-                f"Node '{self.node_context.name}' returns {returned} unchanged, "
-                'which ExecuTorch delegate "tensorrt" cannot save. Export this node '
-                'with delegate "cuda" or "xnnpack" or another backend.',
+                f"Node '{self.node_context.name}' returns {returned} as a stored "
+                "tensor (a buffer, parameter or constant), which ExecuTorch delegate "
+                '"tensorrt" cannot save. Return a copy, such as buffer.clone(), or '
+                'export this node with delegate "cuda" or "xnnpack" or another backend. '
+                "A static output cannot be copied, so a node with one needs another "
+                "delegate.",
                 error_type=RuntimeError,
             )
         options = {
@@ -459,3 +475,201 @@ class ExecuTorchExportBackend(ExportBackend):
                 shutil.rmtree(cache_dir, ignore_errors=True)
 
     def compile(self, m: torch.nn.Module):
+        from torch.export.passes import move_to_device_pass
+
+        _import_executorch()
+        m = m.eval()
+
+        input_values = [tensor_desc.value for tensor_desc in self.node_context.inputs]
+        # ExecuTorchProgram passes contiguous inputs, and a program exported for
+        # other strides, such as a transposed input, reads them wrong.
+        input_values = tuple(
+            value.contiguous() if isinstance(value, torch.Tensor) else value
+            for value in prepare_tensors_for_export(input_values)
+        )
+        device = torch.device("cpu")
+        if self.delegate in GPU_DELEGATES:
+            if not torch.cuda.is_available():
+                _get_logger().fatal(
+                    f'ExecuTorch delegate "{self.delegate}" needs a CUDA GPU, '
+                    "but torch.cuda.is_available() is False",
+                    error_type=RuntimeError,
+                )
+            # GPU 0, which the GPU delegates build the program for;
+            # CUDA_VISIBLE_DEVICES picks the physical GPU.
+            device = torch.device("cuda", 0)
+            # Shapes are fixed here. The CUDA backend cannot run a tensor with no
+            # elements: it aborts the process with device_io and fails on every
+            # call without it. With "tensorrt", which parts the CUDA backend gets is
+            # not known before the build.
+            for desc in (*self.node_context.inputs, *self.node_context.outputs):
+                if 0 in desc.shape:
+                    _get_logger().fatal(
+                        f"Tensor '{desc.name}' of node '{self.node_context.name}' has no "
+                        f'elements, which ExecuTorch delegate "{self.delegate}" cannot '
+                        'run. Export this node with delegate "xnnpack" or another '
+                        "backend.",
+                        error_type=RuntimeError,
+                    )
+            if self.delegate == "tensorrt":
+                _import_tensorrt_runtime()
+                _import_torch_tensorrt()
+
+        # With variable dimensions, lower the program exported for their ranges.
+        exported_program = getattr(self.node_context, "shape_program", None)
+        variable = exported_program is not None
+        if not variable:
+            exported_program = torch.export.export(
+                m, input_values, **self.export_kwargs()
+            )
+        # Move the exported program rather than the module, which can hold the
+        # user's own submodules. XNNPACK reads weights as host memory, so a weight
+        # captured on the GPU would crash it. With autograd on, a buffer that
+        # requires grad (as in a traced module) would become a tensor the CUDA
+        # backend cannot copy.
+        with torch.no_grad():
+            exported_program = move_to_device_pass(exported_program, device)
+
+        temp_dir = tempfile.mkdtemp()
+        program_path = os.path.join(temp_dir, f"{self.node_context.name}.pte")
+        # Lowering creates tensors on the default device, so keep it on the CPU,
+        # as in ExecuTorch's own exports, whatever device the caller set. The
+        # GPU delegates also build on the current GPU.
+        gpu = (
+            torch.cuda.device(device)
+            if device.type == "cuda"
+            else contextlib.nullcontext()
+        )
+        try:
+            with torch.device("cpu"), gpu:
+                if self.delegate == "tensorrt":
+                    self._lower_with_tensorrt(
+                        exported_program, input_values, program_path
+                    )
+                else:
+                    self._lower(exported_program, program_path)
+            data_path = os.path.splitext(program_path)[0] + ".ptd"
+            program_data = data_path if os.path.exists(data_path) else None
+            compiled_model = ExecuTorchProgram(
+                program_path,
+                program_data,
+                cuda=self.delegate in GPU_DELEGATES,
+                temp_dir=temp_dir,
+            )
+            if variable:
+                self._check_capacities(compiled_model)
+        except BaseException:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise
+
+        self._program_dir = temp_dir
+        self._program_data = program_data
+        self.compiled_model = compiled_model
+        self.compiled_module = m
+        return self.compiled_model
+
+    def _check_capacities(self, program):
+        """Reject a program that cannot hold a port's largest declared size.
+
+        A delegate can fix a variable dimension to its captured size while
+        lowering, as ``cuda`` does around ``topk``. The program then rejects
+        larger inputs and can return wrong values for smaller ones.
+        """
+        ports = (*self.node_context.inputs, *self.node_context.outputs)
+        for desc, capacity in zip(ports, program.capacities, strict=True):
+            contract = get_shape_contract(desc)
+            largest = [size_bounds(contract, i)[1] for i in range(len(capacity))]
+            if capacity != largest:
+                _get_logger().fatal(
+                    f'ExecuTorch delegate "{self.delegate}" fixed '
+                    f"{self.node_context.name}/{desc.name} to shape {capacity}, which "
+                    f"cannot hold its largest declared shape {largest}. Export this "
+                    "node with another delegate or backend.",
+                    error_type=ValueError,
+                )
+
+    def save(self, save_path: str) -> Tuple[str, str, str]:
+        if self._program_dir is None or not os.path.isdir(self._program_dir):
+            _get_logger().fatal(
+                f"No ExecuTorch program found for {self.node_context.name}",
+                error_type=RuntimeError,
+            )
+
+        # Copy every file the program was written as, such as the CUDA
+        # backend's weights file beside the .pte, then rename each into place,
+        # since a program still loaded from save_path keeps reading its file.
+        # Every file but the last is moved aside first, so a rename that raises
+        # puts this node's previous files back; the last replaces its old copy in
+        # one step. If the process dies right after a move aside, or the move back
+        # fails too, the node can be left with a missing or mismatched file. A
+        # staged copy that cannot be removed is left behind and does not replace
+        # the save's error.
+        staged = {
+            filename: os.path.join(save_path, f".{filename}.tmp")
+            for filename in os.listdir(self._program_dir)
+        }
+        last = list(staged)[-1]
+        previous = {}
+        try:
+            for filename, path in staged.items():
+                shutil.copy2(os.path.join(self._program_dir, filename), path)
+            for filename, path in staged.items():
+                destination = os.path.join(save_path, filename)
+                if filename != last and os.path.exists(destination):
+                    old = os.path.join(save_path, f".{filename}.old")
+                    os.replace(destination, old)
+                    previous[destination] = old
+                os.replace(path, destination)
+        except BaseException:
+            try:
+                for destination, old in previous.items():
+                    os.replace(old, destination)
+            finally:
+                for path in staged.values():
+                    with contextlib.suppress(OSError):
+                        os.remove(path)
+            raise
+        # The new files are in place. A later save of this node that moves the
+        # same file aside replaces and removes a leftover.
+        for old in previous.values():
+            with contextlib.suppress(OSError):
+                os.remove(old)
+        path = os.path.join(save_path, f"{self.node_context.name}.pte")
+        self.data_path = (
+            os.path.join(save_path, os.path.basename(self._program_data))
+            if self._program_data is not None
+            else None
+        )
+        md5sum, sha256sum = self._verify_model_location_and_get_hash(path)
+        return path, md5sum, sha256sum
+
+    def load(self, model_path: str, sha256sum: str):
+        if self.delegate == "tensorrt":
+            _import_tensorrt_runtime(self.backend_params.get("torch_tensorrt_version"))
+        data_path = None
+        checks = [(model_path, sha256sum)]
+        # The CUDA backend keeps the weights in the .ptd, so it is checked too.
+        if "data_sha256sum" in self.backend_params:
+            data_path = os.path.join(
+                os.path.dirname(model_path), self.backend_params["data_path"]
+            )
+            checks.append((data_path, self.backend_params["data_sha256sum"]))
+        for path, expected in checks:
+            _, actual = self._verify_model_location_and_get_hash(path)
+            if actual != expected:
+                _get_logger().fatal(
+                    f"SHA256 checksum mismatch for {path}: "
+                    f"expected {expected}, got {actual}",
+                    error_type=ValueError,
+                )
+
+        self.compiled_model = ExecuTorchProgram(
+            model_path,
+            data_path,
+            cuda=self.delegate in GPU_DELEGATES,
+        )
+        # Like the TorchScript and torch.export backends, so the nodes of a
+        # pipeline share one device; the program moves inputs and outputs as it
+        # needs.
+        self.runtime_device = self._select_runtime_device()
+        self.compiled_module = None
