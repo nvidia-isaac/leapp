@@ -7,14 +7,11 @@
 
 import functools
 
-from ..primitives.traced_int import find_recording_int
-
 import numpy as np
 import torch
 
 from leapp.utils.logging import _get_logger
 from .._attribute_patching import AttributePatchRegistry
-from leapp.utils.shape_values import trace_numpy_factory
 from ..traced_data import TracedData
 from .aten_adapter import _failed_numpy_capture
 from .traced_np_array import TracedNpArray, _torch_dtype_for
@@ -97,9 +94,6 @@ class NumpyPatchBackend:
                     copy_default=True if name == "array" else None,
                 )
                 self._patches.install(module, name, original, patched)
-            for name in ("zeros", "ones", "full", "arange"):
-                original = getattr(np, name)
-                self._patches.install(np, name, original, self._shape_patch(original))
         except Exception:
             self._patches.restore()
             raise
@@ -136,15 +130,5 @@ class NumpyPatchBackend:
                 if shape != result.shape:
                     result = result.reshape(shape)
             return result
-
-        return patched
-
-    @staticmethod
-    def _shape_patch(original):
-        @functools.wraps(original)
-        def patched(*args, **kwargs):
-            if (shape := find_recording_int((args, kwargs))) is not None:
-                return trace_numpy_factory(original, args, kwargs, shape=shape)
-            return original(*args, **kwargs)
 
         return patched
