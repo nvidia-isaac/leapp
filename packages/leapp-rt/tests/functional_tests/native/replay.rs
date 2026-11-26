@@ -5,7 +5,7 @@ use super::*;
 
 const CUDA: MemoryLocation = MemoryLocation::Cuda { device_id: 0 };
 
-fn slot(transfers: &mut Transfers, value: f32) -> plan::Slot {
+pub(super) fn slot(transfers: &mut Transfers, value: f32) -> plan::Slot {
     let mut slot = plan::Slot::new(
         Arc::new(plan::TensorSpec {
             name: "test".into(),
@@ -27,7 +27,7 @@ fn slot(transfers: &mut Transfers, value: f32) -> plan::Slot {
     slot
 }
 
-fn values(slot: &plan::Slot, transfers: &mut Transfers) -> Vec<f32> {
+pub(super) fn values(slot: &plan::Slot, transfers: &mut Transfers) -> Vec<f32> {
     slot.snapshot(MemoryLocation::Cpu, transfers)
         .unwrap()
         .to_cpu_vec()

@@ -124,8 +124,8 @@ Optional backend fixtures use `generate_pt2_models.py`,
 `generate_torchscript_models.py`, and `generate_tensorrt_models.py` under
 `tests/generators/`, each with `--output`. Give each generator its own output
 directory: they reuse bundle names such as `dynamic` and `policy`. TensorRT
-fixtures are for Triton only. Its generator accepts `--trtexec /usr/bin/trtexec`;
-build its fixtures on the target GPU.
+fixtures serve both engines. Its generator accepts `--trtexec /usr/bin/trtexec`;
+build its fixtures on the target GPU with the TensorRT version the plugin loads.
 Set `LEAPP_PT2_FIXTURES`, `LEAPP_TORCHSCRIPT_FIXTURES`, or
 `LEAPP_TENSORRT_FIXTURES` and run the matching ignored integration tests.
 Native Torch tests also need `LEAPP_NATIVE_BACKENDS` with the TorchScript and
@@ -138,10 +138,13 @@ cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::torchscr
 cargo test --locked --lib -- --ignored --test-threads=1 engines::native::tests::torch \
   engines::native::tests::streams::external_streams_support_torch_
 cargo test --locked --lib -- --ignored --test-threads=1 engines::triton::tests::nativert
-cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::tensorrt
+cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::tensorrt \
+  engines::native::tests::tensorrt
 ```
 
-The first command needs ONNX Runtime's CUDA and TensorRT providers. Run the
+The first command needs ONNX Runtime's CUDA and TensorRT providers. The native
+TensorRT tests also need the plugin installed under `LEAPP_NATIVE_BACKENDS`
+(see [Model Dependencies](../../docs/source/runtime/dependencies.rst)). Run the
 `engines::tests::` session tests with each `LEAPP_TEST_ENGINE`, and the ONNX
 stream test with `LEAPP_TEST_ENGINE=triton` to cover its Triton half.
 
@@ -193,7 +196,7 @@ python tests/deployment/check_installation.py --backend onnx --engine native --w
 
 Replace `onnx` with `torchscript`, `nativert`, or `tensorrt` in their installations,
 or `none` to check startup, inspection, and missing-backend errors without any
-model runtime. TensorRT installations require `--engine triton --cuda`.
+model runtime. TensorRT installations require `--cuda`.
 `--cuda` adds GPU execution for the other backends. The ONNX check includes
 convolution to exercise cuDNN on CUDA. Package smoke tests can use
 `--installed-only` with fixtures for just the selected backends; the full matrix
@@ -235,10 +238,14 @@ Options that change the session contract, such as `cuda_graph_replay`, are typed
 `SessionOptions` fields. A registration's `replay` flag admits replay, and a
 backend that can't replay a selected node fails loading.
 
-Prebuilt `.plan`/`.engine` TensorRT artifacts are Triton-only and require CUDA,
-a compatible GPU/TensorRT version, and matching port names, shapes, and dtypes.
-The adapter uses optimization profile 0; shape tensors, additional profiles,
-and external custom-plugin configuration are not exposed. Native caller-owned
+Prebuilt `.plan`/`.engine` TensorRT artifacts (`trt` nodes) run on Triton and,
+through the C++ plugin in `native/backends/tensorrt/`, on the native engine.
+Both require CUDA, a compatible GPU/TensorRT version, and matching port names,
+shapes, and dtypes, and use optimization profile 0; shape tensors, additional profiles,
+and external custom-plugin configuration are not exposed. The native plugin also
+rejects data-dependent output shapes. It admits `cuda_graph_replay`, capturing
+`enqueueV3` after an uncaptured first call; unlike ONNX replay, peers are
+allowed and capture their own graphs. Native caller-owned
 outputs can bind directly; Triton copies ensemble results into supplied buffers
 and still requires intermediate output storage. Peers have independent feedback
 and workspaces but can share mutable model state; guard Torch and Warp execution.
@@ -687,6 +694,7 @@ repository license.
 | `leapp-backend-onnx` | Native ONNX Runtime installation |
 | `leapp-backend-torchscript` | Native TorchScript plugin |
 | `leapp-backend-nativert` | NativeRT library and native plugin |
+| `leapp-backend-tensorrt` | Native TensorRT engine plugin and TensorRT runtime |
 | `leapp-triton-{backend}` | Selected backend's Triton adapter and server dependencies |
 | `leapp-onnx-cuda` | Optional ONNX Runtime CUDA provider and runtime dependencies |
 | `leapp-onnx-tensorrt` | Optional ONNX Runtime TensorRT provider and builder dependencies |
@@ -861,7 +869,7 @@ rattler-build still installs patchelf transitively, but this workflow does not
 invoke it. Neither relocation tool is included in consumer environments.
 
 `--backends onnx tensorrt --engines native triton` selects producer work.
-The `tensorrt` backend is packaged only for Triton. Backends and local bindings are
+The `tensorrt` backend is packaged for both engines. Backends and local bindings are
 opt-in; `--engines native` is the default. To package Warp,
 build the existing [Warp adapters](#warp-operators)
 against the same SDK, then pass `--warp /path/to/adapter-libraries`. Each adapter

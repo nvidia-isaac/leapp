@@ -1,7 +1,7 @@
 # Copyright 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build TensorRT engines and bundles for Triton tests on the target GPU."""
+"""Build TensorRT engines and bundles for engine tests on the target GPU."""
 
 import argparse
 import json

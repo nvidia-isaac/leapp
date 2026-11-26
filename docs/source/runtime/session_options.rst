@@ -2,8 +2,8 @@ Session Options
 ===============
 
 Set options when opening the session. Peers created by ``new_session`` inherit
-those options; CUDA graph replay sessions require an independent session instead
-of a peer. Per-call output buffers are configured on the run operation.
+those options; sessions that replay ONNX nodes as CUDA graphs require an
+independent session instead of a peer. Per-call output buffers are configured on the run operation.
 Defaults use CPU execution, preserve each output's backend storage location, and
 use internally managed CUDA streams when needed. On CUDA, ONNX nodes run through
 TensorRT and cache its engines beside the bundle; see :ref:`runtime-node-options`.
@@ -318,17 +318,46 @@ during inference is too slow. Make MIN and MAX valid inputs and keep inputs
 within them, and give int64 shape inputs the same OPT and MAX values, because
 ONNX Runtime applies the two in the wrong order.
 
+.. _runtime-native-tensorrt:
+
+TensorRT engine nodes
+---------------------
+
+Bundle nodes with backend ``trt`` run a serialized TensorRT engine (``.plan``
+or ``.engine``) directly with TensorRT, without ONNX Runtime. They use the
+``tensorrt`` backend plugin from the backends directory and require CUDA
+execution. Build each engine with the TensorRT version that the
+runtime loads, on a compatible GPU. ``trt`` nodes accept no
+:ref:`node options <runtime-node-options>` and support
+:ref:`CUDA graph replay <runtime-cuda-graph-replay>`.
+
+When the session opens, the runtime checks that the engine's inputs and
+outputs match the node's declared ports by name, direction, dtype and rank, and
+that fixed dimensions agree; a mismatched engine is rejected before it runs.
+
+* Execution uses the engine's first optimization profile. Inputs outside its
+  shape ranges fail that call.
+* Engines with shape inputs (integer inputs whose values set other tensors'
+  shapes) are rejected. Outputs whose shape depends on input values, such as
+  ``NonZero`` results, fail the call.
+* Each peer from ``new_session()`` has its own execution context and shares the
+  loaded engine.
+
 .. _runtime-cuda-graph-replay:
 
-ONNX CUDA graph replay
-----------------------
+CUDA graph replay
+-----------------
 
 CUDA graph replay reduces repeated launch work for selected nodes. Enable it
-with ``cuda_graph_replay`` using node names, not qualified port names. ONNX is
-currently the only backend that supports replay: it uses TensorRT, or the CUDA
-provider when the node's ``execution_provider`` option is ``cuda``. An
-unknown node, another backend, CPU execution, or the Triton engine is rejected
-when the session opens. Replay is off unless explicitly requested.
+with ``cuda_graph_replay`` using node names, not qualified port names. Two
+backends support replay:
+
+* ONNX nodes, through TensorRT or through the CUDA provider when the node's
+  ``execution_provider`` option is ``cuda``.
+* :ref:`TensorRT engine <runtime-native-tensorrt>` (``trt``) nodes.
+
+An unknown node, another backend, CPU execution, or the Triton engine is
+rejected when the session opens. Replay is off unless explicitly requested.
 
 .. tab-set::
 
@@ -383,14 +412,17 @@ when replay is disabled.
   ``run_into``. Omitted outputs from other nodes retain normal allocation rules.
   Private intermediate and fixed-shape feedback bindings stay in their prepared
   buffers; feedback retains its existing copies.
-* **Capture:** ONNX Runtime captures on the first call. Perform initial captures
-  serially, with no concurrent CUDA work on other host threads. All operations
-  must run on the selected GPU provider; fallback regions and control flow are
-  unsupported. Select the CUDA provider for a node when TensorRT can't run all
-  of its operations. Disable replay for constant or input-forwarding outputs whose
-  destination writes ONNX Runtime may skip.
-* **Session lifecycle:** ``new_session`` is unavailable when replay is enabled;
-  open an independent session instead. ``reset`` restores feedback without
+* **ONNX capture:** ONNX Runtime captures on the first call. Perform initial
+  captures serially, with no concurrent CUDA work on other host threads. All
+  operations must run on the selected GPU provider; fallback regions and control
+  flow are unsupported. Select the CUDA provider for a node when TensorRT can't
+  run all of its operations. Disable replay for constant or input-forwarding
+  outputs whose destination writes ONNX Runtime may skip.
+* **TensorRT engine capture:** The first call runs the engine normally, then
+  captures it for later calls.
+* **Session lifecycle:** ``new_session`` is unavailable when an ONNX node replays;
+  open an independent session instead. Peers of sessions that replay only
+  ``trt`` nodes capture their own graphs. ``reset`` restores feedback without
   discarding capture or relaxing the binding requirements. After a replay
   backend error, close and reopen the session before retrying.
 

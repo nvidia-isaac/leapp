@@ -140,8 +140,6 @@ def main():
         help="Immutable SDK image digest or artifact URL and SHA256",
     )
     args = parser.parse_args()
-    if "tensorrt" in args.backends and "triton" not in args.engines:
-        parser.error("precompiled TensorRT engines require --engines triton")
     if args.onnx_tensorrt and "onnx" not in args.backends:
         parser.error("--onnx-tensorrt requires --backends onnx")
     if args.onnx_tensorrt and not args.cuda:
@@ -298,12 +296,14 @@ def main():
         ]
         if torch and backend != "tensorrt":
             options += [f"-DTORCH_ROOT={torch}"]
+        if backend == "tensorrt":
+            options += [f"-DTENSORRT_ROOT={required('TENSORRT_ROOT')}"]
         if backend == "nativert":
             options += [
                 f"-DPYTORCH_SOURCE={pytorch}",
                 f"-DNATIVERT_LIBRARY={os.environ['NATIVERT_LIBRARY']}",
             ]
-        if "native" in args.engines and backend != "tensorrt":
+        if "native" in args.engines:
             cmake(
                 f"src/engines/native/backends/{backend}",
                 out / f"build-{backend}",

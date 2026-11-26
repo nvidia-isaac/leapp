@@ -254,8 +254,8 @@ Each session owns its feedback state and captures its initial values when opened
   reset retains the capture and requires the same input/output buffers.
 * **New session:** Share loaded models and construction options, but start with
   independent feedback initialized to the captured values. The source session's
-  current feedback is not copied. ONNX CUDA graph replay sessions reject this
-  operation; open an independent session instead.
+  current feedback is not copied. Sessions that replay ONNX nodes as CUDA graphs
+  reject this operation; open an independent session instead.
 
 Mutable state inside a backend model may remain shared between sessions;
 neither operation resets it.

@@ -552,10 +552,16 @@ fn unsupported_backends_are_rejected_before_any_model_is_loaded() {
     let mut data = policy_copy(directory.path());
     // The earlier ONNX model would fail to load if backend validation were late.
     fs::write(directory.path().join("policy/model.onnx"), b"invalid ONNX").unwrap();
+    // TensorRT engine nodes are registered but rejected on CPU before loading.
     for backend in ["unsupported-test-backend", "trt", "tensorrt"] {
         data["models"]["preprocess"]["parameters"]["backend"] = json!(backend);
         let bundle = write_bundle(&data, directory.path());
-        for device in devices() {
+        let devices = if backend == "unsupported-test-backend" {
+            &devices()[..]
+        } else {
+            &[ExecutionDevice::Cpu][..]
+        };
+        for &device in devices {
             let error = support::open(
                 &bundle,
                 SessionOptions {
@@ -569,11 +575,13 @@ fn unsupported_backends_are_rejected_before_any_model_is_loaded() {
             assert_eq!(error.code(), ErrorCode::Unsupported);
             assert_eq!(error.phase(), "load");
             assert!(error.to_string().contains("preprocess"));
-            assert!(error.to_string().contains(if backend == "tensorrt" {
-                "trt"
-            } else {
-                backend
-            }));
+            assert!(error
+                .to_string()
+                .contains(if backend == "unsupported-test-backend" {
+                    backend
+                } else {
+                    "TensorRT engines require CUDA"
+                }));
         }
     }
 }
@@ -772,6 +780,9 @@ fn onnx_outputs_are_forwarded_or_lent_without_copies() {
 
 #[path = "native/streams.rs"]
 mod streams;
+
+#[path = "native/tensorrt.rs"]
+mod tensorrt;
 
 #[path = "native/replay.rs"]
 mod replay;
