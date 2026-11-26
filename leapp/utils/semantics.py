@@ -186,7 +186,8 @@ class TensorSemantics:
         """error checking, auto conditioning"""
         existing_period_ms = self.temporal_period_ms
         self.temporal_period_ms = None
-        if not is_tracable_tensor_type(
+        # Strings are string-capture inputs; see leapp.utf8_axes().
+        if not isinstance(self.ref, str) and not is_tracable_tensor_type(
             self.ref
         ):  # this checks for both base types and traced types
             _get_logger().fatal(
@@ -256,6 +257,9 @@ class TensorSemantics:
         if self.axes is not None:
             if not isinstance(self.axes, list):
                 raise TypeError("axes must be a list or None")
+            if isinstance(self.ref, str):
+                # String capture checks these against its internal layout.
+                return
             _, shape = value_to_name_and_shape(
                 self.ref.tensor if isinstance(self.ref, TracedData) else self.ref
             )

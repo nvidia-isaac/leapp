@@ -43,6 +43,9 @@ def has_variable_inputs(node):
         if id(current) in seen:
             continue
         seen.add(id(current))
+        # Value-dependent native operators also require symbolic size queries.
+        if getattr(current, "_has_data_dependent_shapes", False):
+            return True
         for desc in current.inputs:
             if has_variable_axis_declaration(desc):
                 return True
