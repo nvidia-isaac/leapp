@@ -628,7 +628,7 @@ class TracedTensorNode(LeappNode):
                 surviving.aliases.append(name)
             merge_alias_axis_lengths(surviving, semantics, name)
             self._index_declared_ports([surviving], is_input=True)
-            self._apply_semantics_to_descriptions([surviving], semantics, "inputs")
+            self._record_semantics([surviving], semantics, "inputs")
             if isinstance(data, TracedData):
                 # Rebind the object the caller holds rather than returning a new
                 # carrier. A buffer promoted in place stays the same object on
@@ -864,7 +864,7 @@ class TracedTensorNode(LeappNode):
                         f"could not find input description for placeholder '{node.target}'"
                     )
                     continue
-                trimmed_inputs.add(input_description.name_str)
+                trimmed_inputs.update(input_description.declared_names)
 
             if len(node.users) == 0:
                 self.graph.erase_node(node)
