@@ -21,7 +21,6 @@ from leapp.utils.tensor_description import (
     validate_connection_compatibility,
 )
 from leapp.utils.logging import _get_logger
-from leapp.utils.node_semantics import NodeSemantics, save_node_semantics
 
 
 class NodeManager:
@@ -35,22 +34,12 @@ class NodeManager:
         self.has_variable_shapes = any(
             "dimension_ranges" in desc["_shape_contract"] for desc in inputs + outputs
         )
-        self._semantics = NodeSemantics(name)
-        self._semantics._load_ports("inputs", inputs)
-        self._semantics._load_ports("outputs", outputs)
-        self._semantics._sealed = True
 
         backend = self._create_backend(parameters["backend"], parameters)
         backend.load(model_path, parameters["sha256sum"])
         self.model = backend.compiled_model
 
         self.device = backend.runtime_device
-
-    def set_semantics(self, *, inputs=None, outputs=None, states=None):
-        """Replace metadata on existing ports without changing the loaded model."""
-        self._semantics.set_semantics(inputs=inputs, outputs=outputs, states=states)
-        self._semantics._update_descriptions("inputs", self.input_descriptions)
-        self._semantics._update_descriptions("outputs", self.output_descriptions)
 
     @property
     def input_names(self):
@@ -224,13 +213,6 @@ class InferenceManager:
                 )
             for desc in description["inputs"] + description["outputs"]:
                 desc["_shape_contract"] = parse_shape_contract(desc)
-
-    def save_semantics(self):
-        """Persist current port metadata to the loaded YAML without re-export."""
-        save_node_semantics(
-            self.model_path,
-            {name: node._semantics for name, node in self.nodes.items()},
-        )
 
     def _create_nodes(self):
         nodes = {}
