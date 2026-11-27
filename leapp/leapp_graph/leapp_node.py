@@ -537,7 +537,10 @@ class LeappNode:
                     io_description.shape,
                     f"{self.name}/{io_description.name_str}",
                 )
-            if io_description.name_str in self.trimmed_inputs:
+            if (
+                current_io_list is self.inputs
+                and io_description.name_str in self.trimmed_inputs
+            ):
                 # we skip validation for inputs that are not used in the model
                 continue
             existing_io_description = LeappNode.get_io_description_by_name(
