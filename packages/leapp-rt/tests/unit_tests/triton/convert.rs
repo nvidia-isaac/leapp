@@ -459,7 +459,7 @@ fn preserves_dynamic_shapes_and_selects_cuda_without_loading_it() {
 
 #[test]
 fn reports_unsupported_shapes_and_empty_graphs() {
-    for shape in ["[]", "[0]", "[-2]"] {
+    for shape in ["[]", "[0]"] {
         let mut f = Fixture::new();
         for model in f.value["models"].as_mapping_mut().unwrap().values_mut() {
             for direction in ["inputs", "outputs"] {
@@ -470,6 +470,11 @@ fn reports_unsupported_shapes_and_empty_graphs() {
         }
         f.unsupported("shape");
     }
+    // Bundle validation rejects a fixed edge with a negative size, so use an
+    // external input to reach Triton's "positive or -1" rule.
+    let mut f = Fixture::new();
+    f.value["models"]["z_observation"]["inputs"][0]["shape"] = yaml("[-2]");
+    f.unsupported("shape");
     let mut f = Fixture::new();
     f.value = yaml("models: {}\npipeline: {inputs: {}, outputs: {}}\nsystem information: {}\n");
     f.unsupported("require a model");
