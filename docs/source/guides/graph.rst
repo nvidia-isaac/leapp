@@ -38,6 +38,9 @@ A state value declared with ``state_tensors()`` connects to the matching value
 passed to ``update_state()``, and that connection is exported as feedback for
 the next invocation rather than as ordinary forward data flow.
 
+State and feedback dimensions must stay fixed, even when other node inputs
+have variable sizes. See :doc:`/semantics/variable_sizes` for that boundary.
+
 .. code-block:: python
 
    import torch

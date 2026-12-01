@@ -99,8 +99,8 @@ def export_shape_program(node, module=None) -> torch.export.ExportedProgram:
     ]
     if unsupported:
         _get_logger().fatal(
-            f"{node.name}: variable dimensions support Torch tensor ports only; "
-            f"NumPy and Warp ports are unsupported: {unsupported}",
+            f"{node.name}: variable dimensions on Warp ports are unsupported: "
+            f"{unsupported}",
             error_type=TypeError,
         )
     from leapp.backends.export_backend import prepare_tensors_for_export
@@ -283,16 +283,15 @@ def prepare_shape_contracts(node):
             inherit_shape_contract(source, desc, node.name)
         else:
             desc.shape_contract = build_declared_shape_contract(desc, node.name)
+    if not node.exports_model:
+        for desc in node.outputs:
+            desc.shape_contract = build_declared_shape_contract(desc, node.name)
+        return
     if output_requested or any(
         isinstance(size, str)
         for d in node.inputs
         for size in get_shape_contract(d)["shape"]
     ):
-        if not node.exports_model:
-            _get_logger().fatal(
-                "Variable axes require an executable export backend",
-                error_type=ValueError,
-            )
         if node.backend in {"executorch", "jit-script", "jit-trace"}:
             # That backend exports the captured shapes only.
             _get_logger().fatal(

@@ -39,7 +39,10 @@ that were captured as constants. ``max_cached_io`` limits the samples per node.
    leapp.compile_graph(validate=True, strict=True)
 
 Re-entry checks names, shapes, dtypes, and connectivity during tracing.
-Export validation checks the recorded values after compilation.
+Export validation checks the recorded values after compilation. It does not
+create additional input sizes or rerun decorated functions. For variable-size
+nodes, retain representative sizes in the cache and replay the saved model at
+other sizes the application needs; see :doc:`/semantics/variable_sizes`.
 
 When validation fails
 ---------------------
@@ -76,6 +79,16 @@ tolerances, and error statistics.
 
    Diagnostic hints suggest possible causes; they do not establish that a
    difference is harmless.
+
+Variable shape warnings
+-----------------------
+
+Warnings about a size used by Python mean the export may only work at the
+captured size. Comparisons, truth tests, numeric conversions and
+``range()`` can leave a branch or loop fixed at its captured behavior. Keep
+runtime size calculations in supported tensor/shape operations. Warnings do
+not detect every unsupported use, so replay at sizes that exercise the affected
+branch or boundary.
 
 Data-dependent shapes
 ---------------------

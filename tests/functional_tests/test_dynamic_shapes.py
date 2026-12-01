@@ -576,10 +576,6 @@ def test_graph_that_restricts_a_declared_range_is_rejected(
     assert "cannot honor requested variable-axis" in caplog.text
 
 
-def _without_export_backend(x):
-    annotate.output_tensors("node", {"y": x * 2})
-
-
 def _state_sized_by_variable_input(x):
     state = annotate.state_tensors("node", {"state": torch.zeros(2, 8)})
     updated = state + x
@@ -596,11 +592,6 @@ def _with_executorch_backend(x):
 @pytest.mark.parametrize(
     "finish,error",
     [
-        pytest.param(
-            _without_export_backend,
-            "require an executable export backend",
-            id="no-export-backend",
-        ),
         pytest.param(
             _with_executorch_backend,
             "unsupported by the executorch export backend",
@@ -781,28 +772,88 @@ def test_dynamo_preserves_aliased_inputs_and_outputs(dynamic_session, caplog):
         manager({port: _camera_frame(6, 8)})
 
 
-@pytest.mark.parametrize("port", ["input", "output"])
-def test_numpy_ports_cannot_have_variable_dimensions(dynamic_session, port):
-    """Variable dimensions are limited to Torch tensor ports.
+@pytest.mark.parametrize("backend", ["pt2", "onnx-dynamo"])
+def test_numpy_variable_ports_survive_reload(dynamic_session, backend):
+    """Replay changed sizes through saved NumPy-origin PT2 and ONNX models.
 
-    NumPy capture does not trace sizes, so a NumPy port in a variable node
-    must fail compilation instead of exporting captured sizes.
+    PT2 covers elementwise NumPy and ONNX also exercises Torch size operations
+    between NumPy ports, without exporting a backend-by-operation matrix.
     """
     sample = torch.ones(2, 8)
     x = annotate.input_tensors(
         "node",
         TensorSemantics(
             "x",
-            sample.numpy() if port == "input" else sample,
+            sample.numpy(),
             axes=[None, Axis(size=(32,))],
         ),
     )
     y = x * 2
-    annotate.output_tensors(
-        "node", {"y": y if port == "input" else y.numpy()}, export_with="pt2"
-    )
+    if backend == "onnx-dynamo":
+        y = torch.from_numpy(y)
+        y = y.reshape(y.numel()).numpy()
+    annotate.output_tensors("node", {"y": y}, export_with=backend)
     leapp.stop()
-    with pytest.raises(TypeError, match="Torch tensor ports only"):
+    leapp.compile_graph(visualize=False, validate=True, strict=True)
+    manager = InferenceManager(str(dynamic_session))
+    for length in (1, 12, 32):
+        fresh = torch.arange(2 * length, dtype=torch.float32).reshape(2, length)
+        expected = fresh * 2
+        if backend == "onnx-dynamo":
+            expected = expected.flatten()
+        torch.testing.assert_close(manager({"node/x": fresh})["node/y"], expected)
+
+
+@pytest.mark.parametrize("library", ["torch", "numpy", "warp"])
+def test_variable_ports_without_backend_save_declared_sizes(dynamic_session, library):
+    """Save array size declarations without invoking a model exporter.
+
+    Compile a real no-backend node to cover serialization and re-entry for
+    each array type; contract unit tests cannot establish that these ports
+    bypass executable shape inference. No Warp kernel or model is exported.
+    """
+    if library == "warp":
+        wp = pytest.importorskip("warp")
+    for length in (8, 4):
+        sample = torch.ones(length)
+        if library == "numpy":
+            sample = sample.numpy()
+        elif library == "warp":
+            sample = wp.array(sample.numpy(), dtype=wp.float32, device="cpu")
+        x = annotate.input_tensors(
+            "node", TensorSemantics("x", sample, axes=[Axis(size=(4, 16, 2))])
+        )
+        annotate.output_tensors(
+            "node",
+            TensorSemantics("y", x, axes=[Axis(size=(4, 16, 2))]),
+            static_outputs={"fixed": torch.ones(2)},
+            export_with=None,
+        )
+    leapp.stop()
+    leapp.compile_graph(visualize=False, validate=True, strict=True)
+    bundle = yaml.safe_load(dynamic_session.read_text())
+    assert bundle["system information"]["shape contract version"] == 2
+    node = bundle["models"]["node"]
+    assert node["parameters"]["model_path"] is None
+    assert node["inputs"][0]["shape"] == [-1]
+    assert node["outputs"][0]["shape"] == [-1]
+    for port in (node["inputs"][0], node["outputs"][0]):
+        assert port["example_shape"] == [8]
+        assert port["axes"] == [{"size": [4, 16, 2]}]
+    assert node["outputs"][1]["shape"] == [2]
+    assert "example_shape" not in node["outputs"][1]
+
+
+def test_warp_variable_export_remains_unsupported(dynamic_session):
+    """Accept Warp annotations but reject executable variable-size Warp export."""
+    wp = pytest.importorskip("warp")
+    x = annotate.input_tensors(
+        "node",
+        TensorSemantics("x", wp.ones(8, device="cpu"), axes=[Axis(size=(16,))]),
+    )
+    annotate.output_tensors("node", {"y": x}, export_with="pt2")
+    leapp.stop()
+    with pytest.raises(TypeError, match="Warp ports are unsupported"):
         leapp.compile_graph(visualize=False, validate=False)
     assert not dynamic_session.exists()
 

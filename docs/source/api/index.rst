@@ -200,7 +200,8 @@ Parameters
   compile step. ``None`` leaves the current setting unchanged.
 * ``validate`` (bool, optional): Validate exported models against all cached
   input/output samples, including exported state updates. Each sample uses
-  its recorded inputs and state; see :ref:`stateful-validation` for the
+  its recorded inputs and state. It does not generate additional samples or
+  rerun decorated functions; see :ref:`stateful-validation` for the
   distinction from sequential runtime replay. Validation then runs sample 0
   again and fails if the result differs, which usually means the export
   keeps undeclared state between calls. Defaults to ``True``.
@@ -336,7 +337,8 @@ Semantic metadata
 
 ``TensorSemantics`` describes a named tensor for
 :func:`~leapp.annotate.input_tensors` and
-:func:`~leapp.annotate.output_tensors`. Quantity helpers return the same class.
+:func:`~leapp.annotate.output_tensors`, and for top-level tensor arguments of
+:func:`~leapp.annotate.method`. Quantity helpers return the same class.
 
 .. code-block:: python
 
@@ -372,8 +374,10 @@ Semantic metadata
    Use ``extra`` only for project-specific integration data, and prefer
    standard LEAPP semantic fields whenever possible.
 
-Pass a single annotation or a homogeneous list or tuple directly, never inside
-a dict or mixed with raw tensors. See :doc:`/semantics/usage` for examples.
+For ``input_tensors()`` and ``output_tensors()``, pass a single annotation or a
+homogeneous list or tuple directly. Do not wrap annotations in a dict or mix
+them with raw tensors in a list. For ``method()``, pass an annotation in place
+of the corresponding tensor argument. See :doc:`/semantics/usage` for examples.
 
 ``Axis`` and quantity helpers
 -----------------------------
@@ -400,7 +404,9 @@ For example, ``size=(3, 12, 2)`` admits 3, 5, 7, 9 and 11. Every seen example
 must satisfy the declared bounds and step. With ``size=None``, external
 dimensions remain fixed and connected inputs inherit their producer's
 contract. Each declared axis is independent. A variable axis cannot supply
-``names``. See :ref:`variable-dimensions`.
+``names``. Variable-size model exports require a supported backend;
+``export_with=None`` saves declarations without a model. See
+:ref:`export-variable-sizes` and :ref:`variable-dimensions`.
 
 See :doc:`/semantics/kind_element_names` for the ``Kind`` catalog,
 :doc:`/semantics/spatial` for spatial fields,

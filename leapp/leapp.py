@@ -197,12 +197,12 @@ def compile_graph(
     _get_logger().info(f"- Total edges: {total_edges}")
 
     system_info = get_system_info()
-    if any(hasattr(n, "shape_program") for n in manager.get_nodes().values()):
-        specs = [
-            get_shape_contract(d)
-            for n in manager.get_nodes().values()
-            for d in n.inputs + n.outputs
-        ]
+    specs = [
+        get_shape_contract(d)
+        for n in manager.get_nodes().values()
+        for d in n.inputs + n.outputs
+    ]
+    if any(s.get("dimension_ranges") for s in specs):
         system_info["system information"]["shape contract version"] = (
             get_shape_contract_version(specs)
         )

@@ -229,8 +229,9 @@ The ``models`` mapping is deterministically ordered. LEAPP guarantees:
 
    These entries define the tensor ports for a node. Required fields are
    ``name``, ``dtype``, ``shape``, and ``type``. A deployment library should
-   use these fields to allocate buffers, validate incoming values, and preserve
-   backend input and output ordering.
+   use these fields to validate incoming values and preserve backend input and
+   output ordering. For variable ports, ``shape`` contains ``-1``; allocate
+   initial buffers from ``example_shape``. See :ref:`config-variable-dimensions`.
 
    Both lists are deterministically ordered. The order of ``inputs`` is the
    order the compiled model expects for its positional arguments, and the
@@ -280,7 +281,9 @@ be returned or published.
 
    Forward edges. Keys are ``node/output`` ports and values are lists of
    ``node/input`` ports. A deployment library should copy or bind each source
-   output to every listed target input in dependency order.
+   output to every listed target input in dependency order. Each consumer's
+   allowed sizes must include every size permitted by its producer; rank and
+   dtype must match.
 
 ``pipeline.feedback_flow``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -313,9 +316,9 @@ be returned or published.
 ----------------------
 
 Export provenance. Use this for debugging compatibility, support reports, and
-reproducibility. A deployment library should not need these fields for normal
-graph execution unless it intentionally gates behavior on LEAPP, PyTorch,
-Python, CUDA, or OS versions.
+reproducibility. ``shape contract version`` also gates runtime interpretation
+of variable-size ports. Other fields describe the export environment and can
+support compatibility checks for LEAPP, PyTorch, Python, CUDA, or OS versions.
 
 Semantic Fields
 ===============
@@ -382,7 +385,7 @@ no ``size`` entry.
      type: tensor
      axes:
      - null
-     - size: [4, 32, 2]
+     - {size: [4, 32, 2]}
    outputs:
    - name: doubled
      dtype: float32
@@ -391,16 +394,16 @@ no ``size`` entry.
      type: tensor
      axes:
      - null
-     - size: [8, 64, 4]
+     - {size: [8, 64, 4]}
 
 The output above concatenates the input with itself. Its permitted lengths
 are twice the input lengths, giving a step of 4. Inferred output bounds may
 conservatively admit extra sizes when an exact progression cannot be proved.
+Inferred output bounds may start at 0 for empty results, although Python
+``Axis.size`` declarations require positive entries.
 
-Saved ports expose independent size ranges. Compiler symbols, shared
-identities, roots and formulas stay internal to export and shape inference.
-The YAML does not express equality or derived-size relationships between
-ports. ``InferenceManager`` checks each port against its own bounds and step.
+``InferenceManager`` checks each port against its own bounds and step.
+The YAML does not require dimensions on different ports to have equal lengths.
 
 Variable dimensions use config version ``1.5``. A bundle that uses them also
 writes a ``shape contract version`` under ``system information``: ``1`` for

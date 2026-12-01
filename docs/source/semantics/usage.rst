@@ -35,7 +35,7 @@ to physical quantities. Descriptive metadata does not transform values.
 Use them when a downstream consumer needs this information; ordinary named
 raw tensors are sufficient when names, shapes, and dtypes already define the
 interface. To declare which dimension lengths an exported node accepts, use
-the ``Axis`` length options described in :doc:`variable_sizes`.
+``Axis.size`` as described in :doc:`variable_sizes`.
 
 Semantic annotations describe four parts of that contract:
 
@@ -252,7 +252,8 @@ also stored in ``extra`` and serialized this way.
 Passing conventions
 ===================
 
-``TensorSemantics`` are passed as a **single object**, a **list**, or a **tuple**. They
+For ``input_tensors()`` and ``output_tensors()``, pass ``TensorSemantics``
+as a **single object**, a **list**, or a **tuple**. They
 cannot be placed inside a dict --- use the standard dict format for raw
 tensors and a list or tuple for ``TensorSemantics``. The only supported
 top-level formats are:
@@ -262,7 +263,8 @@ top-level formats are:
 * a list or tuple of ``TensorSemantics``
 
 Bare top-level tensors and other unnamed top-level collections are not
-supported.
+supported by these two APIs. For ``annotate.method``, pass a ``TensorSemantics``
+object in place of each tensor argument that needs metadata.
 
 .. code-block:: python
 
@@ -318,7 +320,7 @@ Limitations
    behaves identically to passing a raw tensor with the same name.
 #. **Extra fields are flattened** --- keys in ``extra`` become top-level YAML
    fields on the tensor entry. Avoid keys that collide with built-in fields
-   such as ``name``, ``dtype``, ``shape``, ``type``, ``kind``,
+   such as ``name``, ``dtype``, ``shape``, ``example_shape``, ``type``, ``kind``,
    ``axes``, ``reference``, ``expressed_in``, or ``is_setpoint``.
 
 Graph-level semantics

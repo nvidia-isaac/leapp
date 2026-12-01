@@ -77,11 +77,10 @@ components expressed along the tool's own axes:
 Spatial fields in YAML
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Helpers export their accepted spatial arguments under ``spatial``, including
-global defaults as ``null``. A non-null ``expressed_in`` uses ``{frame: <name>}``
-or ``{selector: self/reference}``. Custom string kinds alone do not activate
-these defaults. Missing spatial fields also mean global for applicable
-quantities; see :ref:`yaml-minimum-contract` for the full field contract.
+In YAML, ``reference`` is a frame name or ``null`` for global.
+``expressed_in`` uses ``{frame: <name>}``, ``{selector: self}``,
+``{selector: reference}``, or ``null`` for global.
+See :ref:`yaml-minimum-contract` for the full field contract.
 
 Wrenches and the force application position
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

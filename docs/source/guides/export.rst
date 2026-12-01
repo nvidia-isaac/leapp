@@ -49,6 +49,36 @@ LEAPP supports these public backend names:
      - No compilation
 
 
+.. _export-variable-sizes:
+
+Variable input sizes
+====================
+
+Declare changing dimension lengths with :doc:`/semantics/variable_sizes`.
+Backend support differs from fixed-shape export:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - Backend
+     - Variable tensor dimensions
+   * - ``pt2`` / ``exported-program``
+     - Supported
+   * - ``onnx`` / ``onnx-dynamo``
+     - Supported
+   * - ``onnx-torchscript``
+     - Supported
+   * - ``None``
+     - Saves declared sizes for Torch, NumPy and Warp ports; no model is exported.
+   * - ``jit`` / ``jit-script`` / ``jit-trace``, ``executorch``
+     - Rejected when a node's input or output dimension is variable.
+
+Variable-size model exports support Torch and NumPy ports with fixed rank.
+Warp ports require ``export_with=None``. See the size guide for operation
+restrictions and validation recommendations.
+
+
 TorchScript export
 ==================
 

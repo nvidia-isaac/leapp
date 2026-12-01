@@ -34,7 +34,7 @@ with ``Axis(size=(max_size,))`` on the node input:
 
       The generated YAML includes these tensor descriptions. Model parameters
       and pipeline wiring are omitted. See :ref:`config-variable-dimensions`
-      for the shape contract fields.
+      for the field definitions.
 
       .. code-block:: yaml
 
@@ -61,8 +61,7 @@ with ``Axis(size=(max_size,))`` on the node input:
 
 The exported ``scale`` node accepts any length from 1 to 32. ``-1`` marks
 its variable dimension, and ``example_shape`` records the captured shape.
-The first dimension stays fixed at 2. Each port has its own ``size`` bounds;
-compiler symbols and formulas are not part of the YAML interface.
+The first dimension stays fixed at 2.
 
 Declaring a variable axis
 -------------------------
@@ -87,8 +86,7 @@ Size constraints:
   odd lengths. If the maximum is not on that progression, the last admitted
   length is the greatest one below it.
 * A one-entry tuple needs a trailing comma.
-* Every seen example must satisfy the bounds and step, even after the sample
-  cache is full.
+* Every example seen during capture must satisfy the bounds and step.
 
 Tensor layout and connections:
 
@@ -98,12 +96,10 @@ Tensor layout and connections:
 * The tensor rank stays fixed.
 * With ``size=None``, an external input dimension keeps its captured size.
   A connected input or output inherits or infers its shape.
-* Each declared axis has its own internal identity, even when two axes reuse
-  the same ``Axis`` object. Equal maximum lengths do not require equal runtime
-  lengths.
+* Reusing an ``Axis`` object or size tuple does not require equal runtime
+  lengths across tensors.
 * A connected input must accept every size permitted by its producer's output.
-  Rank and dtype must match. Fixed dimensions are single-size domains.
-  Explicit consumer bounds may be wider than the producer's bounds.
+  Its bounds may be wider. Rank and dtype must match.
 
 For a decorated function, pass the ``TensorSemantics`` as the argument. The
 port takes the ``TensorSemantics`` name, and the function receives the tensor:
@@ -121,22 +117,22 @@ port takes the ``TensorSemantics`` name, and the function receives the tensor:
        )
    )
 
-What stays variable during capture
-----------------------------------
+Supported size calculations
+---------------------------
 
 Inside a node with a variable input, ``tensor.shape[i]``, ``tensor.size(i)``,
-and ``tensor.numel()`` return traced sizes. The exported graph records a traced
-size when it is:
+and ``tensor.numel()`` can be used to calculate sizes that change with the
+input. You can use these sizes:
 
-* combined with another integer by ``+``, ``-``, ``*``, ``//`` or ``%``;
-* passed to an operation that also takes a traced tensor, such as
+* in integer arithmetic with ``+``, ``-``, ``*``, ``//`` or ``%``;
+* in an operation on the input or a tensor computed from it, such as
   ``x.reshape(...)``, ``x[:, :n]`` or ``torch.split(x, n)``;
-* passed to ``torch.tensor``, ``torch.zeros``, ``torch.ones``, ``torch.full``,
+* as arguments to ``torch.tensor``, ``torch.zeros``, ``torch.ones``, ``torch.full``,
   ``torch.arange`` or ``torch.eye``.
 
 .. warning::
 
-   Everywhere else a traced size is used as the size of the captured sample:
+   Other uses can fix the exported computation to the captured size:
 
    * Python conversions and control flow: ``int(...)``, ``len(tensor)``,
      comparisons such as ``if tensor.shape[1] == 8``, and
@@ -146,23 +142,25 @@ size when it is:
      ``round()``, and arithmetic between a size and a constant tensor.
    * Indexing a constant tensor, such as ``table[:, :n]``. Register the constant
      first with ``annotate.register_buffer()`` and index the returned tensor.
-   * Other factories that take no traced tensor, such as ``torch.rand`` and
-     ``torch.empty``.
-   * NumPy operations inside the node.
+   * Other tensor factories, such as ``torch.rand`` and ``torch.empty``.
 
-   LEAPP logs a warning when a traced size is consumed by Python comparison,
-   boolean conversion, integer conversion or ``range()``. The graph still
-   contains the captured branch or loop count. Other unsupported uses may
-   specialize silently. Check warnings and run representative sizes before
-   using the exported model.
+   LEAPP warns about Python comparisons, boolean tests, numeric conversions
+   and ``range()``, but not every unsupported use produces a warning. Keep size
+   calculations in the supported operations above, and test representative
+   sizes before deployment.
+
+NumPy inputs and outputs support variable-size export for supported operations
+such as ``x * 2``. NumPy size reads, including ``x.shape`` and
+``x.size``, still use the captured size. For changing reshape or slice sizes,
+convert with ``torch.from_numpy(x)`` and use the supported size calculations
+above.
 
 Variable dimensions between nodes
 ---------------------------------
 
 Declare a variable dimension once, on the input where the tensor enters the
 pipeline. LEAPP uses each producer's inferred shape to export its connected
-consumers, so they need no declaration. These relationships stay internal;
-each saved port exposes its own size bounds and optional step.
+consumers, so they need no declaration.
 
 Nothing else passes between nodes. Code between two nodes is not exported and
 runs once, on the captured sample:
@@ -174,14 +172,26 @@ runs once, on the captured sample:
   validation cannot detect this. To avoid it, do not carry a size from one
   node into another. Read it inside the node that uses it.
 
+Describing a node without exporting it
+----------------------------------------
+
+With ``export_with=None``, size declarations can describe Torch, NumPy and Warp
+inputs and outputs without exporting a model. Declare variable output sizes
+explicitly; undeclared output dimensions keep their captured sizes.
+The deployment runtime must supply the node's implementation.
+
 Limits
 ------
 
-``compile_graph()`` rejects a node with variable dimensions that has:
+When exporting a model, ``compile_graph()`` rejects a node with variable
+dimensions that has:
 
-* no export backend (``export_with``), or ``executorch``, which exports the
-  captured shapes only;
-* a NumPy or Warp input or output;
+* a TorchScript backend (``jit``, ``jit-script``, ``jit-trace``) or
+  ``executorch``. Use ``pt2``,
+  ``onnx-dynamo`` or ``onnx-torchscript`` for variable sizes; see
+  :ref:`export-variable-sizes`;
+* a Warp input or output when exporting a model. Variable-size Warp kernel
+  export is not supported yet;
 * an indexed assignment (``y[:, 0] = value``, ``y[mask] = value``) or
   ``copy_()`` into a tensor with a variable dimension, even when no output uses
   the assigned tensor. The error names the assignment. Build the result with
@@ -191,20 +201,19 @@ Limits
   range from ``torch.arange`` instead;
 * a tensor with a variable dimension fed back to an earlier node. A
   fixed-shape tensor can be fed back;
-* an output whose finite size bounds cannot be derived from the input domains.
-  Compiler shape reasoning supplies output bounds. These may conservatively
-  admit extra sizes when the exact set cannot be represented by bounds and a
-  step.
+* an output whose size depends on tensor values, such as ``nonzero(x)`` or
+  ``x[x > 0]``. Use a fixed-size result and a mask or count instead.
+  Other operations whose output size cannot be bounded from the input sizes
+  are also unsupported.
 
 Use a minimum or step when the computation requires them. For example,
 ``size=(4, 32, 2)`` lets a pairs reshape export across even lengths; declaring
 every length from 1 through 32 would also require it to work at odd lengths.
-The exporter receives symbolic constraints rather than a list of samples.
 
-The PT2 backend can reject the smallest admitted size when a derived root is
-0 or 1. For example, a pairs reshape with ``size=(2, 32, 2)`` can reject length
-2. Check the saved artifact at the sizes the application needs, particularly
-for manually annotated nodes.
+The PT2 backend can reject the smallest admitted size. For example, a pairs
+reshape with ``size=(2, 32, 2)`` can reject length 2. Test the saved model at the
+smallest required size. If the application does not need length 2, use
+``size=(4, 32, 2)`` instead.
 
 Validation
 ----------
@@ -214,7 +223,5 @@ input/output examples. Decorated functions are not re-executed during validation
 Capture representative sizes with ``max_cached_io`` set to retain them, then
 check the saved model at the sizes needed by the application.
 
-At runtime, each input and output is checked against its own rank, bounds and
-step. The YAML stores these independent domains rather than equations between
-ports. Connection validation requires the consumer's domain to encompass the
-producer's domain.
+At runtime, inputs and outputs must satisfy their configured shapes, bounds
+and step. See :doc:`/leapp_runtime` for running the model with new inputs.
