@@ -19,11 +19,15 @@ from leapp.leapp_graph.traced_node import TracedTensorNode
 from leapp.utils.shape_contracts import (
     build_declared_shape_contract,
     get_capture_shape,
+    merge_alias_axis_lengths,
     parse_shape_contract,
     serialize_shape_axes,
     validate_shape_contract,
 )
-from leapp.utils.tensor_description import validate_connection_compatibility
+from leapp.utils.tensor_description import (
+    TensorDescription,
+    validate_connection_compatibility,
+)
 
 
 class TestDynamicShapes(unittest.TestCase):
@@ -199,6 +203,32 @@ def test_axis_fixed_and_single_length_domains():
         assert contract(value, Axis(size=size)) == {"shape": [value]}
     with pytest.raises(ValueError, match="fixed exhaustive names"):
         Axis(names=["a"], size=(8,))
+
+
+@pytest.mark.parametrize(
+    "first,second,expected",
+    [
+        ((4, 32), (8, 16), (8, 16, 1)),
+        ((4, 32, 4), (2, 32, 6), (8, 32, 12)),
+        ((4, 10, 4), (6, 8, 2), (8, 8, 1)),
+        (None, (16,), (1, 16, 1)),
+    ],
+)
+def test_alias_axis_sizes_use_their_intersection(first, second, expected):
+    """Bounds, offset steps and missing declarations merge independently of order."""
+    for left, right in ((first, second), (second, first)):
+        value = torch.ones(2, 8)
+        original = Axis(size=left)
+        desc = TensorDescription(
+            "left",
+            value,
+            TensorSemantics("left", value, axes=[None, original]),
+        )
+        alias = TensorSemantics("right", value, axes=[None, Axis(size=right)])
+        desc.aliases.append("right")
+        merge_alias_axis_lengths(desc, alias, "right")
+        assert desc.semantics.axes[1].size_bounds == expected
+        assert original.size == left
 
 
 # =============================================================================

@@ -38,8 +38,7 @@ from leapp.utils.tensor_description import (
 # and exposes ``get_op``/``QUALIFIED_NAME`` used when emitting segment nodes.
 from leapp.leapp_graph.custom_operator_registry import warp_operator
 import collections
-from dataclasses import replace
-from leapp.utils.shape_contracts import has_variable_inputs
+from leapp.utils.shape_contracts import has_variable_inputs, merge_alias_axis_lengths
 
 if TYPE_CHECKING:
     from leapp.leapp_graph.datatypes.warp import WarpSegment
@@ -607,20 +606,28 @@ class TracedTensorNode(LeappNode):
         )
         adoptable = getattr(data, "output_port", None) is None and not foreign_active
         declared = self.find_declared_alias(data) if adoptable else None
+        if declared is None and adoptable:
+            candidate = self._layout_index.get(layout_key(data))
+            if (
+                candidate is not None
+                and candidate is data
+                and candidate.name != name
+                and candidate.proxy.node.op == "placeholder"
+            ):
+                declared = candidate
         if declared is not None:
             _get_logger().info(
                 f"Input '{name}' for node '{self.name}' shares memory with declared "
                 f"input '{declared.name}'. Both names describe one graph value, so "
                 f"'{declared.name}' will be the only port in the exported node interface."
             )
-            # Adoption skips add_input, which is where semantics are normally
-            # attached, so remember the alias and preserve any semantics the
-            # surviving port does not already have.
+            # Adoption skips add_input; merge its length constraints into the
+            # surviving port and retain checks for every declared alias.
             surviving = self.get_io_description_by_name(declared.name, self.inputs)
             if name not in surviving.aliases:
                 surviving.aliases.append(name)
-            if semantics is not None and surviving.semantics is None:
-                surviving.init_semantics(replace(semantics, name=None))
+            merge_alias_axis_lengths(surviving, semantics, name)
+            self._remember_axis_lengths([surviving], is_input=True)
             if isinstance(data, TracedData):
                 # Rebind the object the caller holds rather than returning a new
                 # carrier. A buffer promoted in place stays the same object on

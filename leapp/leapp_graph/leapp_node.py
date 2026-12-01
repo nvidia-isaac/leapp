@@ -398,7 +398,7 @@ class LeappNode:
                 desc, self.name, only_declared=True
             )
             for name in desc.aliases:
-                self._axis_length_contracts.setdefault((is_input, name), contract)
+                self._axis_length_contracts[is_input, name] = contract
 
     def state_feedback_pairs(self):
         """Input/output description pairs this node feeds back into itself.

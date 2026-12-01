@@ -7,6 +7,8 @@
 
 import copy
 import json
+import math
+from dataclasses import replace
 from typing import TypedDict
 
 from leapp.utils.logging import _get_logger
@@ -257,25 +259,79 @@ def inherit_shape_contract(source, target, prefix):
     target.shape_contract = result
 
 
+def _declared_axis_bounds(semantics):
+    return [
+        a.size_bounds if a is not None and a.is_variable else None
+        for a in getattr(semantics, "axes", None) or []
+    ]
+
+
+def merge_alias_axis_lengths(desc, semantics, alias):
+    """Intersect explicit alias declarations while preserving the port's metadata."""
+    previous = desc.semantics
+    old, new = _declared_axis_bounds(previous), _declared_axis_bounds(semantics)
+    if not any(limit is not None for limit in old + new):
+        if previous is None and semantics is not None:
+            desc.init_semantics(replace(semantics, name=None))
+        return
+    declarations = dict(
+        getattr(desc, "_axis_length_declarations", {name: old for name in desc.aliases})
+    )
+    declarations[alias] = new
+    axes = list(getattr(previous, "axes", None) or [None] * len(desc.shape))
+    for index, incoming in enumerate(getattr(semantics, "axes", None) or []):
+        if incoming is None or not incoming.is_variable:
+            continue
+        existing = axes[index]
+        bounds = incoming.size_bounds
+        if existing is not None and existing.is_variable:
+            offered = existing.size_bounds
+            if offered == bounds:
+                continue
+            minimum, maximum = max(offered[0], bounds[0]), min(offered[1], bounds[1])
+            step = math.lcm(offered[2], bounds[2])
+            # Both declarations admit this captured length, so it anchors their
+            # common progression without solving symbolic relationships.
+            example = desc.shape[index]
+            minimum += (example - minimum) % step
+            maximum -= (maximum - example) % step
+            if minimum > maximum:
+                raise ValueError(
+                    f"{desc.name}/{alias}: alias size bounds do not overlap"
+                )
+            bounds = (minimum, maximum, step if minimum != maximum else 1)
+            _get_logger().warning(
+                f"Aliased inputs '{desc.name}' and '{alias}' have different size "
+                f"bounds on axis {index}: {offered} and {incoming.size_bounds}; "
+                f"using intersected size bounds {bounds}"
+            )
+        axes[index] = replace(
+            existing if existing is not None else incoming, size=bounds
+        )
+    desc.init_semantics(
+        replace(
+            previous if previous is not None else semantics, axes=axes, name=desc.name
+        )
+    )
+    desc._axis_length_declarations = declarations
+
+
 def validate_reentry_variable_axes(metadata, descriptions):
     """Reject a re-entry that changes a port's variable declarations.
 
     Re-entry may add metadata; changing the accepted shapes needs a new capture.
     """
     for desc in descriptions:
-        current = metadata.get(desc.name)
-        if current is None:
-            continue
-        old = [
-            a.size_bounds if a is not None and a.is_variable else None
-            for a in getattr(desc.semantics, "axes", None) or []
-        ]
-        new = [
-            a.size_bounds if a is not None and a.is_variable else None
-            for a in current.axes or []
-        ]
-        if old != new and any(limit is not None for limit in old + new):
-            _get_logger().fatal(
-                f"{desc.name}: length declarations changed on re-entry; recapture the node",
-                error_type=ValueError,
+        for name in desc.aliases:
+            current = metadata.get(name)
+            if current is None:
+                continue
+            old = getattr(desc, "_axis_length_declarations", {}).get(
+                name, _declared_axis_bounds(desc.semantics)
             )
+            new = _declared_axis_bounds(current)
+            if old != new and any(limit is not None for limit in old + new):
+                _get_logger().fatal(
+                    f"{name}: length declarations changed on re-entry; recapture the node",
+                    error_type=ValueError,
+                )

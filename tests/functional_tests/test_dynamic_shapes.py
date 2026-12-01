@@ -728,28 +728,47 @@ def test_assignment_into_a_variable_tensor_is_rejected(
     assert not dynamic_session.exists()
 
 
-def test_dynamo_preserves_aliased_inputs_and_outputs(dynamic_session):
-    """Merged input aliases and distinct output names survive one ONNX export and reload."""
-    image = _camera_frame(8, 8)
-    left, right, view = annotate.input_tensors(
-        "aliases",
-        [
-            _annotated_frame(image, "left"),
-            _annotated_frame(image, "right"),
-            _annotated_frame(image.view_as(image), "view"),
-        ],
-    )
-    combined = left + right + view
-    annotate.output_tensors(
-        "aliases",
-        {"same": left, "first": combined, "second": combined},
-        export_with="onnx-dynamo",
-    )
+def test_dynamo_preserves_aliased_inputs_and_outputs(dynamic_session, caplog):
+    """Alias constraints intersect across capture, YAML and one reloaded ONNX artifact."""
+    _MANAGER.set_max_cached_io(1)
+    for height, width in ((8, 8), (4, 6)):
+        image = _camera_frame(height, width)
+        left, right, view = annotate.input_tensors(
+            "aliases",
+            [
+                _annotated_frame(image, "left"),
+                TensorSemantics(
+                    "right",
+                    image,
+                    axes=[None, None, Axis(size=(4, 10, 2)), Axis(size=(4, 12, 2))],
+                ),
+                TensorSemantics(
+                    "view",
+                    image.view_as(image),
+                    axes=[None, None, Axis(size=(4, 12, 4)), Axis(size=(12,))],
+                ),
+            ],
+        )
+        combined = left + right + view
+        annotate.output_tensors(
+            "aliases",
+            {"same": left, "first": combined, "second": combined},
+            export_with="onnx-dynamo",
+        )
+    assert "using intersected size bounds" in caplog.text
+    node = _MANAGER.get_nodes()["aliases"]
+    for alias in ("left", "right", "view"):
+        for height, error in ((10, "must be in"), (6, "must follow step")):
+            with pytest.raises(ValueError, match=error):
+                node.reentry_validate_inputs({alias: _camera_frame(height, 8)})
     manager = _compile_image_pipeline(dynamic_session)
+    with open(dynamic_session) as file:
+        port_desc = yaml.safe_load(file)["models"]["aliases"]["inputs"][0]
+    assert port_desc["axes"][2:] == [{"size": [4, 8, 4]}, {"size": [4, 12, 2]}]
     inputs = manager.get_mock_input()
     assert len(inputs) == 1
     port = next(iter(inputs))
-    for height, width in ((4, 7), (11, 5)):
+    for height, width in ((4, 10), (8, 12)):
         value = _camera_frame(height, width)
         actual = manager({port: value})
         for name, expected in (
@@ -758,6 +777,8 @@ def test_dynamo_preserves_aliased_inputs_and_outputs(dynamic_session):
             ("second", value * 3),
         ):
             torch.testing.assert_close(actual[f"aliases/{name}"], expected)
+    with pytest.raises(ValueError, match="must follow step"):
+        manager({port: _camera_frame(6, 8)})
 
 
 @pytest.mark.parametrize("port", ["input", "output"])
