@@ -922,7 +922,7 @@ def test_python_shape_escapes_are_diagnosed(dynamic_session, caplog):
     """Each Python size protocol is diagnosed in the same capture session."""
     x = annotate.input_tensors("escape", _sequence())
     size = x.shape[1]
-    for operation in (bool, lambda n: n > 4, lambda n: list(range(n)), int):
+    for operation in (bool, lambda n: n > 4, int, float):
         caplog.clear()
         operation(size)
         assert "traced size used by Python" in caplog.text

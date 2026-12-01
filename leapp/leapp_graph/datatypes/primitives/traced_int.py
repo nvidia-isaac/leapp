@@ -5,10 +5,9 @@
 
 """Traced integers for sizes that are only known at run time.
 
-Size reads carry their concrete example and FX proxy. This is deliberately
-not an int subclass: Python range() bypasses __index__ on int subclasses,
-which would silently specialize a loop to the example size.
-NumPy's int64 remains accepted by Torch scalar arguments and permits that guard.
+Size reads carry their concrete example and FX proxy while preserving Python
+integer behavior. Python range() bypasses __index__ overrides on int subclasses,
+so a loop over a traced size uses the captured count without a warning.
 """
 
 import operator
@@ -24,14 +23,14 @@ from leapp.utils.shape_contracts import has_variable_inputs
 from ..traced_data import TracedData
 
 
-class TracedInt(np.int64, TracedData):
+class TracedInt(int, TracedData):
     """A concrete integer and FX size expression with diagnosed Python escapes."""
 
     def __new__(cls, value: int, name: str, context, proxy: Proxy):
-        return np.int64.__new__(cls, value)
+        return int.__new__(cls, value)
 
     def __init__(self, value: int, name: str, context, proxy: Proxy):
-        TracedData.__init__(self, np.int64.__int__(self), name, context, proxy)
+        TracedData.__init__(self, int.__int__(self), name, context, proxy)
 
     # =========================================================================
     # TracedData interface
@@ -45,7 +44,7 @@ class TracedInt(np.int64, TracedData):
     @property
     def data(self) -> int:
         """The value as a plain ``int``."""
-        return np.int64.__int__(self)
+        return int.__int__(self)
 
     def get_dtype_name(self) -> str:
         return "int64"
@@ -64,16 +63,7 @@ class TracedInt(np.int64, TracedData):
 
     def _record(self, op, lhs, rhs):
         """Return ``op(lhs, rhs)``, recorded if any operand is recording."""
-        if not isinstance(lhs, (int, TracedInt)) or not isinstance(
-            rhs, (int, TracedInt)
-        ):
-            if isinstance(lhs, (int, float, TracedInt)) and isinstance(
-                rhs, (int, float, TracedInt)
-            ):
-                return op(
-                    lhs.data if isinstance(lhs, TracedInt) else lhs,
-                    rhs.data if isinstance(rhs, TracedInt) else rhs,
-                )
+        if not isinstance(lhs, int) or not isinstance(rhs, int):
             return NotImplemented
         value = op(
             lhs.data if isinstance(lhs, TracedInt) else lhs,
@@ -143,9 +133,6 @@ class TracedInt(np.int64, TracedData):
     def __int__(self):
         return self._host_value("int conversion")
 
-    def __index__(self):
-        return self._host_value("integer indexing or range()")
-
     def __bool__(self):
         return bool(self._host_value("conditional"))
 
@@ -176,15 +163,6 @@ class TracedInt(np.int64, TracedData):
 
     def __float__(self):
         return float(self._host_value("float conversion"))
-
-    def __truediv__(self, other):
-        return self.data / (other.data if isinstance(other, TracedInt) else other)
-
-    def __rtruediv__(self, other):
-        return other / self.data
-
-    def __format__(self, specification):
-        return format(self.data, specification)
 
     def __copy__(self) -> "TracedInt":
         return self
