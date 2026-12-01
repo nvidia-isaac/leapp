@@ -764,7 +764,11 @@ class TracedData(ABC):
         # at run time, even when traced indices select a data-dependent number of
         # positions. ONNX constant folding cannot fold an index_put that relies on
         # broadcasting a one-element source.
-        if one_element:
+        # A static single-position write needs no expansion, which could require
+        # an unprovable symbolic length guard for a masked source on older torch.
+        if one_element and (
+            math.prod(target_shape) != 1 or TracedData.find_traced_data(key) is not None
+        ):
             flat_source_proxy = self._context.tracer.create_proxy(
                 "call_method", "expand_as", (flat_source_proxy, indices_proxy), {}
             )

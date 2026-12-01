@@ -1364,6 +1364,7 @@ class TestCompiledGraphExecution(unittest.TestCase):
         """Constant masks and integer arrays support reads and functional writes."""
         for indices in (
             np.array([True, False, True, False]),
+            np.array([[True, False, False, False], [False, False, False, False]]),
             np.array([3, 1], dtype=np.int32)[::-1],
             np.array([0, -1], dtype=np.int64),
             np.array([False, False, False, False]),
@@ -1384,26 +1385,32 @@ class TestCompiledGraphExecution(unittest.TestCase):
 
     def test_constant_mask_normalization(self):
         """Normalization's masked reads/writes survive export and changed inputs."""
-        low = np.array([0.0, 2.0, 0.0])
-        high = np.array([3.0, 2.0, 7.0])
-        mask = ~np.isclose(high, low)
+        for low, high in (
+            (np.array([0.0, 2.0, 0.0]), np.array([3.0, 2.0, 7.0])),
+            # Per-step statistics leave exactly one value to copy unchanged.
+            (np.zeros((2, 3)), np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 0.0]])),
+        ):
+            with self.subTest(stats_shape=low.shape):
+                mask = ~np.isclose(high, low)
 
-        def normalize(x):
-            out = np.zeros_like(x)
-            out[..., mask] = (x[..., mask] - low[mask]) / (high[mask] - low[mask])
-            out[..., mask] = 2 * out[..., mask] - 1
-            out[..., ~mask] = x[..., ~mask]
-            return out
+                def normalize(x):
+                    out = np.zeros_like(x)
+                    out[..., mask] = (x[..., mask] - low[mask]) / (
+                        high[mask] - low[mask]
+                    )
+                    out[..., mask] = 2 * out[..., mask] - 1
+                    out[..., ~mask] = x[..., ~mask]
+                    return out
 
-        sample = np.arange(6, dtype=np.float32).reshape(2, 3)
-        model = _capture_numpy(normalize, sample)
-        fresh = sample + 5
-        self._validate_dynamic_setitem(
-            model,
-            (torch.from_numpy(fresh),),
-            torch.from_numpy(normalize(fresh)),
-            "constant_mask_normalization",
-        )
+                sample = np.arange(6, dtype=np.float32).reshape(2, 3)
+                model = _capture_numpy(normalize, sample)
+                fresh = sample + 5
+                self._validate_dynamic_setitem(
+                    model,
+                    (torch.from_numpy(fresh),),
+                    torch.from_numpy(normalize(fresh)),
+                    "constant_mask_normalization",
+                )
 
 
 @pytest.mark.parametrize("width", [1, 4])
