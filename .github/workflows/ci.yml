@@ -102,7 +102,22 @@ jobs:
           pixi run --locked cargo clippy --locked --workspace --all-targets -- -D warnings
           pixi run --locked cargo test --locked --test bundle --test dlpack
           pixi run --locked cargo test --locked -p leapp-rt-bindings --test binding_lifecycle
-          pixi run --locked cargo test --locked --lib engines::native::backend_plugin_tests -- --test-threads=1
+
+      # Build the library tests once; GPU jobs run this binary with their SDKs.
+      - name: Run fixture-free library tests and stage the test binary
+        run: |
+          binary=$(pixi run --locked cargo test --locked --lib --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "lrt" and .profile.test) | .executable')
+          bash "$GITHUB_WORKSPACE/.github/scripts/runtime-tests.sh" check "$binary"
+          bash "$GITHUB_WORKSPACE/.github/scripts/runtime-tests.sh" unit "$binary"
+          mkdir -p target/rust-tests
+          cp "$binary" target/rust-tests/lrt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-tests
+          path: packages/leapp-rt/target/rust-tests/lrt
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Test source and installed native backend SDK
         run: |
@@ -341,6 +356,10 @@ jobs:
         with:
           name: leapp-rt-core
           path: packages/leapp-rt/target/backend-ci/core
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-tests
+          path: packages/leapp-rt/target/backend-ci/tests
       - name: Isolate build caches
         run: |
           ci_root=$(mktemp -d "$RUNNER_TEMP/leapp-backends-XXXXXX")
@@ -364,6 +383,15 @@ jobs:
             --env XDG_CACHE_HOME=/ci/cache --env CARGO_HOME=/ci/cargo \
             "$SDK_IMAGE" bash ../../.github/scripts/runtime-backends.sh "$BACKEND"
 
+      - name: Run runtime Rust, C++, and Python tests
+        run: |
+          # Artifacts do not keep the executable bit.
+          chmod +x target/backend-ci/tests/lrt
+          docker run --rm --gpus all \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=$GITHUB_WORKSPACE" \
+            --workdir "$PWD" \
+            "$SDK_IMAGE" bash ../../.github/scripts/runtime-tests.sh "$BACKEND" target/backend-ci/tests/lrt
+
       - name: Audit supported engine consumers
         run: |
           for engine in native triton; do
@@ -377,8 +405,8 @@ jobs:
               --mount "type=bind,src=$PWD/target/backend-ci/core,dst=/wheels,readonly" \
               --mount "type=bind,src=$PWD/target/backend-ci/fixtures,dst=/fixtures,readonly" \
               --mount "type=bind,src=$PWD/tests/deployment,dst=/tests,readonly" \
-              --env LEAPP_TRITON_FIXTURES=/fixtures --env LEAPP_TORCHSCRIPT_FIXTURES=/fixtures \
-              --env LEAPP_TENSORRT_FIXTURES=/fixtures --env BACKEND --env ENGINE="$engine" \
+              --env LEAPP_TRITON_FIXTURES=/fixtures/onnx --env LEAPP_TORCHSCRIPT_FIXTURES=/fixtures/torchscript \
+              --env LEAPP_TENSORRT_FIXTURES=/fixtures/tensorrt --env BACKEND --env ENGINE="$engine" \
               ubuntu:24.04 bash -euc '
                 apt-get update
                 apt-get install -y --no-install-recommends ca-certificates
@@ -401,8 +429,8 @@ jobs:
               --mount "type=bind,src=$PWD/target/backend-ci/pip-packages/backend-wheels,dst=/backends,readonly" \
               --mount "type=bind,src=$PWD/target/backend-ci/fixtures,dst=/fixtures,readonly" \
               --mount "type=bind,src=$PWD/tests/deployment,dst=/tests,readonly" \
-              --env BACKEND --env EXTRA="$extra" --env LEAPP_TRITON_FIXTURES=/fixtures \
-              --env LEAPP_TORCHSCRIPT_FIXTURES=/fixtures --env LEAPP_PT2_FIXTURES=/fixtures \
+              --env BACKEND --env EXTRA="$extra" --env LEAPP_TRITON_FIXTURES=/fixtures/onnx \
+              --env LEAPP_TORCHSCRIPT_FIXTURES=/fixtures/torchscript --env LEAPP_PT2_FIXTURES=/fixtures/pt2 \
               ubuntu:24.04 bash -euc '
                 apt-get update
                 apt-get install -y --no-install-recommends ca-certificates python3-venv
@@ -414,7 +442,7 @@ jobs:
                 if [[ "$EXTRA" == nativert ]]; then backend=nativert; fi
                 /app/bin/python /tests/check_installation.py --backend "$backend" --engine native --cuda --installed-only --without-triton
                 if [[ "$EXTRA" == tensorrt ]]; then
-                  /app/bin/python /tests/check_onnx_tensorrt.py --fixtures /fixtures --cache /app/trt-cache --engine native
+                  /app/bin/python /tests/check_onnx_tensorrt.py --fixtures /fixtures/onnx --cache /app/trt-cache --engine native
                 fi
               '
           done

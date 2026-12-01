@@ -22,10 +22,11 @@ python="$PWD/$work/sdk/bin/python"
 
 export TRITON_ROOT=/opt/tritonserver CUDA_ROOT=/usr/local/cuda TENSORRT_ROOT=/usr
 export LD_LIBRARY_PATH="$PWD/.pixi/envs/default/lib:/opt/tritonserver/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"
+# Generators reuse bundle names, so each fixture family has its own directory.
 case "$backend" in
   onnx)
     export LD_LIBRARY_PATH="/opt/tritonserver/backends/onnxruntime:$LD_LIBRARY_PATH"
-    "$python" tests/generators/generate_models.py --output "$work/fixtures"
+    "$python" tests/generators/generate_models.py --output "$work/fixtures/onnx"
     ;;
   torchscript)
     "$python" -m pip install --report "$work/torch-sdk.json" \
@@ -37,18 +38,18 @@ case "$backend" in
     export CUDA_ROOT="$TORCH_ROOT/../nvidia/cu13"
     ln -sf libcudart.so.13 "$CUDA_ROOT/lib/libcudart.so"
     export LD_LIBRARY_PATH="$TORCH_ROOT/lib:$CUDA_ROOT/lib:$LD_LIBRARY_PATH"
-    "$python" tests/generators/generate_models.py --output "$work/fixtures"
-    "$python" tests/generators/generate_torchscript_models.py --output "$work/fixtures"
+    "$python" tests/generators/generate_models.py --output "$work/fixtures/onnx"
+    "$python" tests/generators/generate_torchscript_models.py --output "$work/fixtures/torchscript"
     export PYTORCH_SOURCE="$PWD/$work/pytorch"
     git clone --depth 1 --filter=blob:none --sparse --branch v2.12.1 \
       https://github.com/pytorch/pytorch.git "$PYTORCH_SOURCE"
     git -C "$PYTORCH_SOURCE" sparse-checkout set --skip-checks torch/nativert \
       torch/csrc/inductor/aoti_torch third_party/nlohmann third_party/concurrentqueue
     git -C "$PYTORCH_SOURCE" submodule update --init --depth 1 -- third_party/nlohmann
-    "$python" tests/generators/generate_pt2_models.py --output "$work/fixtures"
+    "$python" tests/generators/generate_pt2_models.py --output "$work/fixtures/pt2"
     ;;
   tensorrt)
-    "$python" tests/generators/generate_tensorrt_models.py --output "$work/fixtures" \
+    "$python" tests/generators/generate_tensorrt_models.py --output "$work/fixtures/tensorrt" \
       --trtexec /usr/src/tensorrt/bin/trtexec
     ;;
   *) exit 2 ;;
@@ -92,6 +93,36 @@ if [[ "$backend" != tensorrt ]]; then
     --backends "${pip_backends[@]}" --engines native --cuda --sdk-origin "$sdk_origin" "${pip_options[@]}"
   pixi run --locked package-wheels --input "$work/pip-packages" --allow-unreleased
 fi
+
+# Test-only builds for runtime-tests.sh. No package includes them.
+case "$backend" in
+  onnx)
+    # C++ binding tests, including CUDA inputs and outputs.
+    pixi run --locked cmake -S bindings/cxx -B "$work/build-cxx" -GNinja \
+      -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLEAPP_TEST_CUDA=ON -DCUDA_ROOT="$CUDA_ROOT"
+    pixi run --locked cmake --build "$work/build-cxx" --parallel 2
+    ;;
+  torchscript)
+    # Triton PT2 against the staged NativeRT library, so no package gains
+    # Triton payloads, and the TorchScript backend's own C++ test.
+    torch_options=(-GNinja -DCMAKE_BUILD_TYPE=Release -DTRITON_ROOT="$TRITON_ROOT"
+      -DTORCH_ROOT="$TORCH_ROOT" -DCUDAToolkit_ROOT="$CUDAToolkit_ROOT"
+      -DCUDA_cudart_LIBRARY="$CUDA_ROOT/lib/libcudart.so")
+    pixi run --locked cmake -S src/engines/triton/backends/torch/pt2 -B "$work/build-triton-pt2" \
+      "${torch_options[@]}" -DCMAKE_INSTALL_PREFIX="$PWD/$work/test-backends" \
+      -DNATIVERT_LIBRARY="$PWD/$work/pip-packages/stage/leapp-libs-nativert/lib/libleapp_nativert.so"
+    pixi run --locked cmake --build "$work/build-triton-pt2" --parallel 2
+    pixi run --locked cmake --install "$work/build-triton-pt2"
+    # The test executable links libtritonserver; resolve its libcurl from the
+    # SDK image, not the Pixi environment first on LD_LIBRARY_PATH.
+    pixi run --locked cmake -S src/engines/triton/backends/torch/jit -B "$work/build-triton-jit" \
+      "${torch_options[@]}" -DBUILD_TESTING=ON \
+      -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,/usr/lib/x86_64-linux-gnu"
+    pixi run --locked cmake --build "$work/build-triton-jit" --parallel 2 --target torchscript_backend_test
+    # Python binding tests use the packaging job's core wheel with PyTorch and CuPy.
+    "$python" -m pip install "$work"/core/*.whl pytest==9.1.1 cupy-cuda13x==14.2.0
+    ;;
+esac
 
 # Each consumer installs one engine and one backend. The core wheel is shared
 # with the SDK-free packaging job and is never rebuilt in this SDK environment.
