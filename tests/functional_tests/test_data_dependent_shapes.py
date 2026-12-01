@@ -28,7 +28,16 @@ UNSEEN = torch.tensor([[-1.0, -2.0, 5.0]])  # one positive
 def _shape_index(x):
     idx = torch.nonzero(x > 0)
     picked = x[idx[:, 0], idx[:, 1]]
-    return (picked.reshape(idx.shape[0], 1) * 2).sum(dim=0, keepdim=True)
+    picked = picked.reshape(idx.shape[0], 1)
+    viewed = picked.view(idx.shape[0], 1)
+    return torch.cat(
+        [
+            (picked * 2).sum(dim=0, keepdim=True),
+            picked.sum(dim=0, keepdim=True) / picked.shape[0],
+            (x.sum() * 0 + viewed.size(0)).reshape(1, 1),
+        ],
+        dim=1,
+    )
 
 
 def _size_arithmetic(x):
@@ -47,23 +56,9 @@ def _boolean_mask(x):
 def _shape_tensor(x):
     idx = torch.nonzero(x > 0)
     count = torch.tensor(idx.shape)[0:1].to(x.dtype)
-    return count.reshape(1, 1)
-
-
-def _size_after_reshape(x):
-    idx = torch.nonzero(x > 0)
-    picked = x[idx[:, 0], idx[:, 1]].reshape(idx.shape[0], 1)
-    viewed = picked.view(idx.shape[0], 1)
-    # The reshaped tensors keep a data-dependent size of their own.
-    return picked.sum(dim=0, keepdim=True) / picked.shape[0] + viewed.size(0)
-
-
-def _size_after_factory(x):
-    idx = torch.nonzero(x > 0)
     filled = torch.ones(idx.shape)[:, 0] + torch.arange(idx.shape[0])
-    # Factories take the traced count, alone or in a torch.Size, and so does a
-    # size read from their result.
-    return (x.sum() * 0 + filled.sum() + filled.shape[0]).reshape(1, 1)
+    factory_count = (x.sum() * 0 + filled.sum() + filled.shape[0]).reshape(1, 1)
+    return torch.cat([count.reshape(1, 1), factory_count], dim=1)
 
 
 class TestDataDependentShapes(LEAPPFunctionalTestBase):
@@ -90,12 +85,6 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
 
     def test_reshape_with_nonzero_count(self):
         self._export_and_check(_shape_index)
-
-    def test_size_read_after_reshape_and_view(self):
-        self._export_and_check(_size_after_reshape)
-
-    def test_size_read_after_factory(self):
-        self._export_and_check(_size_after_factory)
 
     def test_size_numel_and_arithmetic(self):
         self._export_and_check(_size_arithmetic)

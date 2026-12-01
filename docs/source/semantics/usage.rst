@@ -31,10 +31,11 @@ it can interpret those values correctly.
 
 Semantic annotations record this meaning alongside the tensor in the exported
 YAML. They help a robot runtime, simulator, or controller connect model ports
-to physical quantities. They do not change the computation or transform values.
+to physical quantities. Descriptive metadata does not transform values.
 Use them when a downstream consumer needs this information; ordinary named
 raw tensors are sufficient when names, shapes, and dtypes already define the
-interface.
+interface. To declare which dimension lengths an exported node accepts, use
+the ``Axis`` length options described in :doc:`variable_sizes`.
 
 Semantic annotations describe four parts of that contract:
 
@@ -66,10 +67,10 @@ annotations. Start with the controller example below, then see
 
 .. note::
 
-   Semantic annotation is only available for
-   :func:`~leapp.annotate.input_tensors` and
-   :func:`~leapp.annotate.output_tensors`. It is **not** supported for
-   :func:`~leapp.annotate.method` nodes.
+   Pass semantic annotations to :func:`~leapp.annotate.input_tensors` and
+   :func:`~leapp.annotate.output_tensors`. Decorated
+   :func:`~leapp.annotate.method` functions also accept ``TensorSemantics``
+   as top-level tensor arguments; see :doc:`variable_sizes`.
 
 General Usage
 =============
@@ -299,10 +300,9 @@ supported.
 Limitations
 ===========
 
-#. ``input_tensors`` and ``output_tensors`` only --- semantic annotations
-   are not available for :func:`~leapp.annotate.method` nodes. These
-   nodes derive their I/O descriptions automatically from function
-   signatures and traced values.
+#. **Decorated functions** --- :func:`~leapp.annotate.method` accepts
+   ``TensorSemantics`` as top-level tensor arguments. Output descriptions
+   are derived from traced return values.
 #. **No mixing** --- when using ``TensorSemantics``, all items must be
    ``TensorSemantics``. You cannot mix raw tensors and ``TensorSemantics``
    in the same list or tuple.

@@ -112,6 +112,10 @@ a consumer what the entries along that dimension represent:
 * ``names`` labels the individual entries in their tensor order. For example,
   joint names tell the consumer which value belongs to which joint.
 
+For changing dimension lengths, ``Axis`` also accepts ``size``.
+See :doc:`variable_sizes` for declarations, validation,
+and export limits.
+
 Here are two small examples:
 
 .. code-block:: python

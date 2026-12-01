@@ -380,8 +380,7 @@ a dict or mixed with raw tensors. See :doc:`/semantics/usage` for examples.
 
 .. code-block:: python
 
-   Axis(kind=None, names=None, period_ms=None, *, variable=None)
-   Variable(name, min=1, max=2**31 - 1, multiple_of=1)
+   Axis(kind=None, names=None, period_ms=None, *, size=None)
    joint_position(name, ref, *, axes=None, is_setpoint=None)
    joint_acceleration(name, ref, *, axes=None, is_setpoint=None)
    point_cloud(name, ref, *, reference=None, axes=None, is_setpoint=None)
@@ -394,12 +393,13 @@ a dict or mixed with raw tensors. See :doc:`/semantics/usage` for examples.
 Axis kinds also accept custom strings. Time axes require a finite, positive
 ``period_ms``; other axis kinds cannot supply a period.
 
-``variable`` accepts a ``Variable``, ``True``, ``False``, or ``None`` (the
-default, which leaves the dimension fixed unless a producer makes it
-variable). ``Variable`` gives the dimension a name, inclusive ``min`` and
-``max`` bounds, and an optional ``multiple_of``; axes that share a name must
-have the same size. ``True`` declares an independent dimension with the default
-bounds and ``False`` asserts a fixed dimension. A variable axis cannot supply
+``size`` accepts ``None`` or a tuple of positive integers: ``(max,)``,
+``(min, max)``, or ``(min, max, step)``. The maximum is inclusive; omitted
+minimum and step default to 1. The step is measured from the minimum.
+For example, ``size=(3, 12, 2)`` admits 3, 5, 7, 9 and 11. Every seen example
+must satisfy the declared bounds and step. With ``size=None``, external
+dimensions remain fixed and connected inputs inherit their producer's
+contract. Each declared axis is independent. A variable axis cannot supply
 ``names``. See :ref:`variable-dimensions`.
 
 See :doc:`/semantics/kind_element_names` for the ``Kind`` catalog,
@@ -523,13 +523,6 @@ Parameters
 * ``export_with`` (str | None, optional): Export backend. Common values
   ``"jit"``, ``"onnx"``, and ``"exported-program"`` (alias ``"pt2"``).
 * ``backend_params`` (dict, optional): Backend-specific parameters.
-* ``validation_inputs`` (callable | False | None, optional): Generate additional
-  inputs for shape validation. Called as ``factory(samples, shapes, seed)``;
-  return a dict of all explicit tensor parameters, keyed by function parameter
-  name (``arg_0``, ``arg_1``, ... for ``*args``). Preserve each sample's dtype
-  and device and use the requested shape. Defaults to ``None`` (automatic
-  generation for variable axes). ``False`` disables generated validation for
-  this function. See :ref:`generated-shape-validation`.
 
 Behavior
 ~~~~~~~~
@@ -543,8 +536,6 @@ Behavior
 * An argument may be a ``TensorSemantics``. Its name becomes the port name, its
   metadata (including variable axes) is recorded, and the function receives
   the tensor. See :ref:`variable-dimensions`.
-* With variable axes, ``compile_graph(validate=True)`` runs the original
-  function again on generated inputs. See :ref:`generated-shape-validation`.
 * Tensor-valued default arguments that are not explicitly passed are
   captured as node-local constants.
 

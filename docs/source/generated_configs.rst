@@ -184,10 +184,13 @@ tensor has a name or a particular shape.
    * - ``axes[i].period_ms``
      - Required for a ``TIME`` axis; otherwise omitted.
      - No sample period is declared.
-   * - ``axes[i].variable``
-     - The dimension accepts a range of sizes. See
-       :ref:`config-variable-dimensions`.
+   * - ``axes[i].size``
+     - The corresponding ``shape`` entry is ``-1``. Records its independent
+       size bounds and optional step. See :ref:`config-variable-dimensions`.
      - The dimension is fixed at the size in ``shape``.
+   * - ``example_shape``
+     - ``shape`` contains a ``-1``. Records concrete captured sizes for allocation.
+     - ``shape`` itself supplies the concrete sizes.
    * - ``is_setpoint``
      - Emitted when explicitly set to ``true`` or ``false``.
      - Unspecified (``None`` in Python); no setpoint purpose is declared.
@@ -359,74 +362,53 @@ See :ref:`semantics-time-axes`. Axis periods are independent of graph frequency.
 Variable dimensions
 -------------------
 
-A dimension declared with ``Axis(variable=...)``, or inferred from one, has a
-``variable`` mapping in its ``axes`` entry. ``shape`` still records the size of
-the captured sample, so the two must be read together:
+``shape`` is an integer list. Zero or a positive entry fixes a dimension.
+``-1`` marks a variable one. A variable port also carries ``example_shape``
+with its concrete captured sizes. A loader can use those sizes for initial
+buffers and mock inputs; it must not allocate a tensor using ``-1``.
+
+Each variable dimension has ``size: [min, max]`` in its matching ``axes``
+entry. A third value records a step when it differs from 1. Bounds are
+inclusive, and the step is measured from the minimum. Fixed dimensions need
+no ``size`` entry.
 
 .. code-block:: yaml
 
    inputs:
    - name: tokens
      dtype: float32
-     shape: [2, 8]
+     shape: [2, -1]
+     example_shape: [2, 8]
      type: tensor
      axes:
      - null
-     - variable:
-         symbol: length
-         min: 4
-         max: 32
-         multiple_of: 2
+     - size: [4, 32, 2]
    outputs:
-   - name: pairs
+   - name: doubled
      dtype: float32
-     shape: [2, 4]
+     shape: [2, -1]
+     example_shape: [2, 16]
      type: tensor
      axes:
      - null
-     - variable:
-         symbol: __leapp_derived_7061697273_7061697273_1
-         min: 2
-         max: 16
-         expression:
-           formula:
-             op: floordiv
-             args: [length, 2]
-         roots:
-           length: {min: 4, max: 32, multiple_of: 2}
+     - size: [8, 64, 4]
 
-.. list-table::
-   :header-rows: 1
-   :widths: 25 75
+The output above concatenates the input with itself. Its permitted lengths
+are twice the input lengths, giving a step of 4. Inferred output bounds may
+conservatively admit extra sizes when an exact progression cannot be proved.
 
-   * - Field
-     - Meaning
-   * - ``symbol``
-     - Name of the dimension. Every axis in the bundle with the same symbol
-       must have the same size in one ``run_policy()`` call. Symbols starting
-       with ``__leapp_`` are generated.
-   * - ``min``, ``max``
-     - Inclusive bounds on the size.
-   * - ``multiple_of``
-     - Present when the size must be a multiple of this value.
-   * - ``expression``
-     - Present on a derived dimension. Either ``terms`` (symbol to integer
-       coefficient) with an integer ``offset``, or a ``formula`` tree whose
-       nodes are integers, symbols, or ``{op, args}`` with ``op`` one of
-       ``add``, ``mul``, ``floordiv``, ``mod``.
-   * - ``roots``
-     - Present with ``expression``. The declared symbols the expression
-       depends on, with their bounds.
+Saved ports expose independent size ranges. Compiler symbols, shared
+identities, roots and formulas stay internal to export and shape inference.
+The YAML does not express equality or derived-size relationships between
+ports. ``InferenceManager`` checks each port against its own bounds and step.
 
-Variable dimensions were added in config version ``1.5``. A bundle that uses
-them also writes a ``shape contract version`` under ``system information``:
-``2`` when any dimension uses ``multiple_of`` or a ``formula``, otherwise ``1``.
-Bundles without variable dimensions have no ``shape contract version``.
+Variable dimensions use config version ``1.5``. A bundle that uses them also
+writes a ``shape contract version`` under ``system information``: ``1`` for
+bounds and ``2`` when any size range has a step. Bundles without variable
+dimensions have no ``shape contract version``.
 
-A consumer must validate inputs against these fields before running a model.
-``InferenceManager`` does this on every call, and refuses to load a bundle whose
-axes declare ``variable`` without a supported ``shape contract version``. LEAPP
-releases that predate config ``1.5`` ignore these fields.
+``InferenceManager`` refuses to load variable shapes without a supported
+contract version, a concrete ``example_shape``, or matching axis size bounds.
 
 ``spatial``
 -----------

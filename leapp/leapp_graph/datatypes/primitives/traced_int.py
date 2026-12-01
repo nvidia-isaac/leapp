@@ -5,14 +5,10 @@
 
 """Traced integers for sizes that are only known at run time.
 
-``torch.nonzero``, boolean masks, ``torch.unique`` and similar operations
-return tensors whose size depends on their input values. Reading such a size
-as a plain Python ``int`` would bake the traced value into the exported graph,
-so a later input with a different count fails (for example in ``Reshape``).
-:class:`TracedInt` is an ``int`` that is also a :class:`TracedData`: it carries
-the FX proxy of the size query, so shapes built from it stay symbolic in the
-exported graph, and LEAPP's generic structure traversal, unwrapping, proxy
-extraction and context validation recognize it like any other traced value.
+Size reads carry their concrete example and FX proxy. This is deliberately
+not an int subclass: Python range() bypasses __index__ on int subclasses,
+which would silently specialize a loop to the example size.
+NumPy's int64 remains accepted by Torch scalar arguments and permits that guard.
 """
 
 import operator
@@ -22,27 +18,20 @@ import torch
 import yaml
 from torch.fx.proxy import Proxy
 
-from ..traced_data import TracedData
 from leapp.utils.logging import _get_logger
 from leapp.utils.shape_contracts import has_variable_inputs
 
+from ..traced_data import TracedData
 
-class TracedInt(int, TracedData):
-    """An ``int`` that is also a graph value, such as a data-dependent size.
 
-    It behaves like the integer it holds. While its node is tracing, integer
-    arithmetic with other integers is recorded, so derived sizes stay symbolic
-    too. Once the node stops tracing, or its graph has been replaced,
-    arithmetic returns plain ``int`` results and records nothing. A size read
-    in a node with variable dimensions keeps its origin instead, so that
-    recording it while another node is recording is rejected.
-    """
+class TracedInt(np.int64, TracedData):
+    """A concrete integer and FX size expression with diagnosed Python escapes."""
 
     def __new__(cls, value: int, name: str, context, proxy: Proxy):
-        return super().__new__(cls, value)
+        return np.int64.__new__(cls, value)
 
     def __init__(self, value: int, name: str, context, proxy: Proxy):
-        TracedData.__init__(self, int(value), name, context, proxy)
+        TracedData.__init__(self, np.int64.__int__(self), name, context, proxy)
 
     # =========================================================================
     # TracedData interface
@@ -51,12 +40,12 @@ class TracedInt(int, TracedData):
     @property
     def tensor(self) -> torch.Tensor:
         """The value as a 0-d ``int64`` tensor."""
-        return torch.tensor(int(self), dtype=torch.int64)
+        return torch.tensor(self.data, dtype=torch.int64)
 
     @property
     def data(self) -> int:
         """The value as a plain ``int``."""
-        return int(self)
+        return np.int64.__int__(self)
 
     def get_dtype_name(self) -> str:
         return "int64"
@@ -75,9 +64,21 @@ class TracedInt(int, TracedData):
 
     def _record(self, op, lhs, rhs):
         """Return ``op(lhs, rhs)``, recorded if any operand is recording."""
-        if not isinstance(lhs, int) or not isinstance(rhs, int):
+        if not isinstance(lhs, (int, TracedInt)) or not isinstance(
+            rhs, (int, TracedInt)
+        ):
+            if isinstance(lhs, (int, float, TracedInt)) and isinstance(
+                rhs, (int, float, TracedInt)
+            ):
+                return op(
+                    lhs.data if isinstance(lhs, TracedInt) else lhs,
+                    rhs.data if isinstance(rhs, TracedInt) else rhs,
+                )
             return NotImplemented
-        value = op(int(lhs), int(rhs))
+        value = op(
+            lhs.data if isinstance(lhs, TracedInt) else lhs,
+            rhs.data if isinstance(rhs, TracedInt) else rhs,
+        )
         anchor = find_recording_int((lhs, rhs))
         if anchor is None:
             # Keep the origin of a variable size, so that a node recording
@@ -128,9 +129,63 @@ class TracedInt(int, TracedData):
     # Python protocols
     # =========================================================================
 
-    # ``int`` is immutable, so a copy is the same graph value. Without these
-    # hooks copying would rebuild the object through ``__new__`` without its
-    # tracing arguments.
+    def _host_value(self, operation):
+        from leapp.utils.shape_values import _DYNAMIC_SHAPE_TRACING_SUPPRESSED
+
+        if self.is_recording and not _DYNAMIC_SHAPE_TRACING_SUPPRESSED.get():
+            _get_logger().warning(
+                f"{self.context}: traced size used by Python {operation}; "
+                "the captured value will be fixed in the exported graph. "
+                "Use tensor/shape operations or fixed configuration instead."
+            )
+        return self.data
+
+    def __int__(self):
+        return self._host_value("int conversion")
+
+    def __index__(self):
+        return self._host_value("integer indexing or range()")
+
+    def __bool__(self):
+        return bool(self._host_value("conditional"))
+
+    def _compare(self, other, operation):
+        value = self._host_value("comparison/conditional")
+        return operation(value, other.data if isinstance(other, TracedInt) else other)
+
+    def __eq__(self, other):
+        return self._compare(other, operator.eq)
+
+    def __ne__(self, other):
+        return self._compare(other, operator.ne)
+
+    def __lt__(self, other):
+        return self._compare(other, operator.lt)
+
+    def __le__(self, other):
+        return self._compare(other, operator.le)
+
+    def __gt__(self, other):
+        return self._compare(other, operator.gt)
+
+    def __ge__(self, other):
+        return self._compare(other, operator.ge)
+
+    def __hash__(self):
+        return hash(self.data)
+
+    def __float__(self):
+        return float(self._host_value("float conversion"))
+
+    def __truediv__(self, other):
+        return self.data / (other.data if isinstance(other, TracedInt) else other)
+
+    def __rtruediv__(self, other):
+        return other / self.data
+
+    def __format__(self, specification):
+        return format(self.data, specification)
+
     def __copy__(self) -> "TracedInt":
         return self
 
@@ -139,28 +194,27 @@ class TracedInt(int, TracedData):
 
     def __reduce_ex__(self, protocol):
         # Serialize the value only; the tracer and graph are not picklable.
-        return (int, (int(self),))
+        return (int, (self.data,))
 
     def __array__(self, dtype=None, copy=None):
-        return np.asarray(int(self), dtype=dtype)
+        return np.asarray(self.data, dtype=dtype)
 
     def __fx_create_arg__(self, tracer):
-        # FX calls this for every recorded argument. Without it FX stores an
-        # ``int`` subclass as the constant it holds.
+        # Record the size expression rather than the scalar's example value.
         return tracer.create_arg(graph_value(self))
 
     def __repr__(self) -> str:
-        return f"TracedInt({int(self)})"
+        return f"TracedInt({self.data})"
 
     def __str__(self) -> str:
-        return str(int(self))
+        return str(self.data)
 
 
 # YAML looks representers up by exact type, so a TracedInt would otherwise be
 # rejected by ``safe_dump`` and written as a Python object by ``dump``.
-for _representer in (yaml.representer.SafeRepresenter, yaml.representer.Representer):
+for _representer in (yaml.SafeDumper, yaml.Dumper):
     _representer.add_representer(
-        TracedInt, yaml.representer.SafeRepresenter.represent_int
+        TracedInt, lambda dumper, value: dumper.represent_int(value.data)
     )
 
 
@@ -213,11 +267,11 @@ def settled_value(value: TracedInt) -> int:
                 _get_logger().fatal(
                     f"A size read in node '{value.context}' is used while node "
                     f"'{node.name}' is recording, which would store it there "
-                    f"as the constant {int(value)}. Read the size from a tensor "
+                    f"as the constant {value.data}. Read the size from a tensor "
                     f"of node '{node.name}'",
                     error_type=ValueError,
                 )
-    return int(value)
+    return value.data
 
 
 def _contains_traced_int(obj) -> bool:

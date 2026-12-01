@@ -91,7 +91,7 @@ def trace_factory(function, args, kwargs, *, shape):
                 )
             if proxy:
                 return item.proxy
-            return int(item) if isinstance(item, TracedInt) else item.tensor
+            return item.data if isinstance(item, TracedInt) else item.tensor
         return item
 
     value = function(

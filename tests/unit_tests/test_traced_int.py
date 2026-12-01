@@ -31,10 +31,10 @@ def _node_count(ctx):
 
 
 class TestTracedIntType(unittest.TestCase):
-    def test_is_int_and_traced_data(self):
+    def test_integer_protocol_and_traced_data(self):
         ctx, n = _traced_count()
         self.assertIsInstance(n, TracedInt)
-        self.assertIsInstance(n, int)
+        self.assertEqual(operator.index(n), 2)
         self.assertIsInstance(n, TracedData)
         self.assertEqual(n, 2)
         self.assertIs(n.context_obj, ctx)

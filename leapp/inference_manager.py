@@ -217,10 +217,12 @@ class InferenceManager:
                     error_type=ValueError,
                 )
             return
-        specs = [parse_shape_contract(d) for d in descriptions]
+        for desc in descriptions:
+            desc["_shape_contract"] = parse_shape_contract(desc)
+        specs = [d["_shape_contract"] for d in descriptions]
         if get_shape_contract_version(specs) == 2 and shape_version != 2:
             _get_logger().fatal(
-                "Integer shape formulas and divisibility require shape contract version 2",
+                "Stepped sizes require shape contract version 2",
                 error_type=ValueError,
             )
 
@@ -379,7 +381,7 @@ class InferenceManager:
                 if desc["name"] == source_output_name
             )
             dynamic = self.system_info.get("shape contract version") in (1, 2)
-            source_contract = parse_shape_contract(source_desc) if dynamic else None
+            source_contract = source_desc["_shape_contract"] if dynamic else None
             source_shape = (
                 source_contract["shape"] if dynamic else get_capture_shape(source_desc)
             )
@@ -412,16 +414,7 @@ class InferenceManager:
                         for d in self.nodes[target_node_name].input_descriptions
                         if d["name"] == target_input_name
                     )
-                    target_contract = parse_shape_contract(target_desc)
-                    for field in ("dimension_ranges", "dimension_expressions"):
-                        if source_contract.get(field, {}) != target_contract.get(
-                            field, {}
-                        ):
-                            _get_logger().fatal(
-                                f"Shape contract mismatch in connection {source} -> {target}",
-                                error_type=ValueError,
-                            )
-
+                    target_contract = target_desc["_shape_contract"]
                     target_shape = target_contract["shape"]
 
                 validate_connection_compatibility(
@@ -431,6 +424,8 @@ class InferenceManager:
                     target_name=target,
                     target_shape=target_shape,
                     target_dtype=target_tensor.dtype,
+                    source_contract=source_contract,
+                    target_contract=target_contract if dynamic else None,
                 )
 
     def _prepopulate_feedback_inputs(self):
@@ -471,7 +466,6 @@ class InferenceManager:
                 )
 
     def run_policy(self, inputs: dict[str, torch.Tensor]):
-        shape_bindings = {}
         dynamic = self.system_info.get("shape contract version") in (1, 2)
         provided = {}
         for key, input_value in inputs.items():
@@ -485,9 +479,7 @@ class InferenceManager:
                 )
             provided[node_name, input_name] = input_value
         if dynamic:
-            # A rejected call must not change the stored inputs, so the provided
-            # tensors are checked together with the stored ones they join.
-            bindings = {}
+            # Validate all external ports before changing stored inputs.
             for node_name, names in self.pipeline["inputs"].items():
                 for desc in self.nodes[node_name].input_descriptions:
                     name = desc["name"]
@@ -495,7 +487,7 @@ class InferenceManager:
                         value = provided.get(
                             (node_name, name), self.value_dict[node_name][name]
                         )
-                        self._validate_tensor(node_name, desc, value, bindings)
+                        self._validate_tensor(node_name, desc, value)
         # Update input tensors with provided values (keys are "node_name/input_name")
         for (node_name, input_name), input_value in provided.items():
             self.value_dict[node_name][input_name] = input_value
@@ -509,7 +501,7 @@ class InferenceManager:
 
             if dynamic:
                 for desc, value in zip(node.input_descriptions, node_inputs):
-                    self._validate_tensor(node_name, desc, value, shape_bindings)
+                    self._validate_tensor(node_name, desc, value)
             outputs = node(*node_inputs)
             output_order = node.output_names
             # Ensure outputs is always a tuple/list for consistent iteration
@@ -518,7 +510,7 @@ class InferenceManager:
 
             if dynamic:
                 for desc, value in zip(node.output_descriptions, outputs):
-                    self._validate_tensor(node_name, desc, value, shape_bindings)
+                    self._validate_tensor(node_name, desc, value)
             pipeline_map = self.organized_pipeline_connections[node_name]
             for output_name, output_value in zip(output_order, outputs):
                 targets = pipeline_map[output_name]
@@ -562,7 +554,7 @@ class InferenceManager:
         return keys
 
     @staticmethod
-    def _validate_tensor(node_name, desc, value, bindings):
+    def _validate_tensor(node_name, desc, value):
         if not isinstance(value, torch.Tensor) or value.dtype != map_to_torch_dtype(
             desc["dtype"]
         ):
@@ -574,12 +566,14 @@ class InferenceManager:
                 f"tensor, got {actual}",
                 error_type=ValueError,
             )
-        validate_shape_contract(
-            parse_shape_contract(desc),
-            value.shape,
-            bindings,
-            name=f"{node_name}/{desc['name']}",
-        )
+        try:
+            validate_shape_contract(
+                desc["_shape_contract"],
+                value.shape,
+                name=f"{node_name}/{desc['name']}",
+            )
+        except ValueError as error:
+            _get_logger().fatal(str(error), error_type=ValueError)
 
     def set_input_value(self, node_name: str, input_name: str, value: torch.Tensor):
         if self.system_info.get("shape contract version") in (1, 2):
@@ -595,7 +589,7 @@ class InferenceManager:
                 _get_logger().fatal(
                     f"Unknown input {node_name}/{input_name}", error_type=KeyError
                 )
-            self._validate_tensor(node_name, desc, value, {})
+            self._validate_tensor(node_name, desc, value)
             # ``reset()`` zeroes stored buffers, so never keep the caller's tensor.
             self.value_dict[node_name][input_name] = value.detach().to(
                 self.nodes[node_name].device, copy=True

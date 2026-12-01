@@ -17,7 +17,6 @@
 
 """Tensor semantics, axis descriptors, and experimental quantity helpers."""
 
-from leapp.utils.shape_contracts import Variable
 from leapp.leapp_graph.datatypes import TracedData
 
 import math
@@ -59,22 +58,28 @@ class Axis:
     """Experimental meaning and labels for one tensor dimension."""
 
     kind: AxisKind | str | None = None
-    variable: Variable | bool | None = field(default=None, kw_only=True)
     names: list[str] | None = None
     period_ms: float | None = None
+    size: tuple[int] | tuple[int, int] | tuple[int, int, int] | None = field(
+        default=None, kw_only=True
+    )
 
     def __post_init__(self):
-        if (
-            self.variable is not None
-            and type(self.variable) is not bool
-            and not isinstance(self.variable, Variable)
-        ):
-            raise TypeError("Axis.variable must be Variable, bool, or None")
-        if (
-            self.variable is not None
-            and self.variable is not False
-            and self.names is not None
-        ):
+        if self.size is not None:
+            if not isinstance(self.size, tuple) or not 1 <= len(self.size) <= 3:
+                raise TypeError(
+                    "Axis.size must be a tuple of (max,), (min, max), or (min, max, step)"
+                )
+            if any(type(value) is not int or value < 1 for value in self.size):
+                raise ValueError("Axis.size entries must be positive integers")
+            minimum, maximum = (
+                (1, self.size[0]) if len(self.size) == 1 else self.size[:2]
+            )
+            if minimum > maximum:
+                raise ValueError("Axis.size minimum must not exceed its maximum")
+            if maximum > 2**31 - 1:
+                raise ValueError("Axis.size maximum must be at most 2**31-1")
+        if self.is_variable and self.names is not None:
             raise ValueError("A variable axis cannot have fixed exhaustive names")
         if self.kind is not None and (not isinstance(self.kind, str) or not self.kind):
             raise TypeError("Axis.kind must be an AxisKind, non-empty string, or None")
@@ -106,13 +111,31 @@ class Axis:
             result["names"] = list(self.names)
         if self.period_ms is not None:
             result["period_ms"] = self.period_ms
-        if self.variable is not None:
-            result["variable"] = (
-                self.variable.to_dict()
-                if isinstance(self.variable, Variable)
-                else self.variable
-            )
+        if self.size is not None:
+            result["size"] = list(self.size)
         return result
+
+    @property
+    def is_variable(self):
+        """Whether this axis declares allowed sizes."""
+        return self.size is not None
+
+    @property
+    def size_bounds(self):
+        """Return the first and last admitted sizes and their positive step."""
+        minimum, maximum = (1, self.size[0]) if len(self.size) == 1 else self.size[:2]
+        step = self.size[2] if len(self.size) == 3 else 1
+        return minimum, minimum + (maximum - minimum) // step * step, step
+
+    def validate_length(self, size):
+        """Check an example size against the declared bounds and step."""
+        minimum, maximum, step = self.size_bounds
+        if not minimum <= size <= maximum:
+            raise ValueError(f"Example size {size} must be in [{minimum}, {maximum}]")
+        if (size - minimum) % step:
+            raise ValueError(
+                f"Example size {size} must follow step {step} from {minimum}"
+            )
 
 
 @dataclass
@@ -243,20 +266,8 @@ class TensorSemantics:
                     continue
                 if not isinstance(axis, Axis):
                     raise TypeError("axes entries must be Axis or None")
-                if (
-                    isinstance(axis.variable, Variable)
-                    and not axis.variable.min <= size <= axis.variable.max
-                ):
-                    raise ValueError(
-                        f"Example size {size} is outside {axis.variable.name} bounds"
-                    )
-                if (
-                    isinstance(axis.variable, Variable)
-                    and size % axis.variable.multiple_of
-                ):
-                    raise ValueError(
-                        f"Example size {size} must be a multiple of {axis.variable.multiple_of}"
-                    )
+                if axis.is_variable:
+                    axis.validate_length(size)
                 if axis.names is not None and len(axis.names) != size:
                     raise ValueError("Axis label count must match its tensor dimension")
             if sum(a is not None and a.kind == AxisKind.TIME for a in self.axes) > 1:

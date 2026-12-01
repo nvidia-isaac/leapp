@@ -166,7 +166,9 @@ class TorchPatchBackend:
             # must read them at run time, so the call itself is recorded.
             size = find_recording_int(data)
             if size is not None and size.validate_status((data,)):
-                result = original_func(data, *args, **kwargs)
+                result = original_func(
+                    TracedData.unwrap_traced_data(data), *args, **kwargs
+                )
                 proxy = _record_tensor_from_ints(
                     size.context_obj.tracer, data, result.dtype, result.device
                 )

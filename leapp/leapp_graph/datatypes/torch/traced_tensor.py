@@ -396,7 +396,11 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         """Recursively unwrap TracedTensors to get raw tensors."""
         return TracedData._map_structure(
             obj,
-            lambda item: item.tensor if isinstance(item, TracedTensor) else item,
+            lambda item: (
+                item.tensor
+                if isinstance(item, TracedTensor)
+                else (item.data if isinstance(item, TracedInt) else item)
+            ),
         )
 
     @staticmethod
@@ -1136,7 +1140,7 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         dim = None if is_shape else (args[1] if len(args) > 1 else kwargs.get("dim"))
         if dim is not None:
             return receiver._traced_dim(dim)
-        return torch.Size(receiver._traced_dim(d) for d in range(receiver.tensor.dim()))
+        return tuple(receiver._traced_dim(d) for d in range(receiver.tensor.dim()))
 
     def _traced_dim(self, dim: int) -> TracedInt:
         proxy = self._context.tracer.create_proxy(

@@ -52,7 +52,12 @@ from leapp.utils.yaml_utils import (
     CompactYamlList as CompactYamlList,
     CompactYamlDict as CompactYamlDict,
 )
-from leapp.utils.shape_contracts import serialize_shape_axes
+from leapp.utils.shape_contracts import (
+    get_shape_contract,
+    serialize_shape_axes,
+    size_bounds,
+    size_domain_contains,
+)
 
 
 @dataclass
@@ -195,6 +200,12 @@ class TensorDescription:
                 result[key] = value.value
             else:
                 result[key] = value
+        contract_shape = get_shape_contract(self)["shape"]
+        if any(isinstance(size, str) for size in contract_shape):
+            result["shape"] = CompactYamlList(
+                -1 if isinstance(size, str) else size for size in contract_shape
+            )
+            result["example_shape"] = CompactYamlList(self.shape)
         axes = serialize_shape_axes(self, result.get("axes", []))
         if axes:
             result["axes"] = axes
@@ -234,16 +245,46 @@ class ParameterFormat:
 
 
 def validate_connection_compatibility(
-    source_name, source_shape, source_dtype, target_name, target_shape, target_dtype
+    source_name,
+    source_shape,
+    source_dtype,
+    target_name,
+    target_shape,
+    target_dtype,
+    *,
+    source_contract=None,
+    target_contract=None,
 ):
     """Validate shape and dtype compatibility for a single pipeline edge."""
-    if list(source_shape) != list(target_shape):
+    source_contract = (
+        source_contract
+        if source_contract is not None
+        else {"shape": list(source_shape)}
+    )
+    target_contract = (
+        target_contract
+        if target_contract is not None
+        else {"shape": list(target_shape)}
+    )
+    if len(source_contract["shape"]) != len(target_contract["shape"]):
         _get_logger().fatal(
-            f"Shape mismatch in pipeline connection: "
+            f"Shape mismatch in pipeline connection (rank): "
             f"{source_name} {tuple(source_shape)} -> "
             f"{target_name} {tuple(target_shape)}",
             error_type=ValueError,
         )
+
+    for index in range(len(source_contract["shape"])):
+        offered = size_bounds(source_contract, index)
+        accepted = size_bounds(target_contract, index)
+        if not size_domain_contains(offered, accepted):
+            _get_logger().fatal(
+                f"Shape mismatch in pipeline connection {source_name} -> {target_name}, "
+                f"dimension {index}: output permits [{offered[0]}, {offered[1]}] "
+                f"with step {offered[2]}, but input accepts [{accepted[0]}, {accepted[1]}] "
+                f"with step {accepted[2]}; input does not encompass output",
+                error_type=ValueError,
+            )
 
     if target_dtype != source_dtype:
         _get_logger().fatal(

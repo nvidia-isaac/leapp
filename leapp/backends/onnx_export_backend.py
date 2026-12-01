@@ -11,11 +11,8 @@ from leapp.backends.export_backend import (
     SimplifiedONNXProgram,
 )
 from leapp.utils.logging import _get_logger
-from leapp.utils.shape_contracts import (
-    build_onnx_dynamic_axes,
-    export_shape_program,
-    get_shape_contract,
-)
+from leapp.utils.shape_contracts import get_shape_contract
+from leapp.utils.shape_export import build_onnx_dynamic_axes, export_shape_program
 from leapp.backends._onnxscript_compat import patch_onnxscript_matcher
 import os
 import onnx
