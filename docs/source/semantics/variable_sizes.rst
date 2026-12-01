@@ -144,10 +144,9 @@ input. You can use these sizes:
      first with ``annotate.register_buffer()`` and index the returned tensor.
    * Other tensor factories, such as ``torch.rand`` and ``torch.empty``.
 
-   LEAPP warns about Python comparisons, boolean tests and numeric conversions.
-   ``range()`` uses the captured iteration count without a warning. Other
-   unsupported uses can also be silent. Keep size calculations in the supported
-   operations above, and test representative sizes before deployment.
+   LEAPP warns about Python comparisons, boolean tests and numeric conversions,
+   but not every unsupported use produces a warning. Keep size calculations in
+   the supported operations above, and test representative sizes before deployment.
 
 NumPy inputs and outputs support variable-size export for supported operations
 such as ``x * 2``. NumPy size reads, including ``x.shape`` and
