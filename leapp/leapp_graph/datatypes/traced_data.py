@@ -18,6 +18,7 @@ from leapp.utils.dtype import dtype_to_name
 from .proxy import bind_proxy, update_proxy
 
 import torch
+import numpy as np
 
 
 class TracedData(ABC):
@@ -474,11 +475,17 @@ class TracedData(ABC):
 
     @staticmethod
     def _tensor_index_key(key):
-        """Replace traced indices with their torch graph-time values."""
-        return TracedData._map_structure(
-            key,
-            lambda item: item.tensor if isinstance(item, TracedData) else item,
-        )
+        """Replace traced and constant NumPy indices with torch values."""
+
+        def convert(item):
+            if isinstance(item, TracedData):
+                return item.tensor
+            if isinstance(item, np.ndarray):
+                dtype = torch.bool if item.dtype.kind == "b" else torch.int64
+                return torch.from_numpy(item.copy()).to(dtype=dtype)
+            return item
+
+        return TracedData._map_structure(key, convert)
 
     def _proxy_index_key(self, key):
         """Replace tensor indices with graph values or registered constants."""
@@ -486,6 +493,8 @@ class TracedData(ABC):
         def convert(item):
             if isinstance(item, TracedData):
                 return item.proxy
+            if isinstance(item, np.ndarray):
+                item = self._tensor_index_key(item)
             if isinstance(item, torch.Tensor):
                 return self._register_setitem_tensor(item, "_setitem_key")
             return item
@@ -509,6 +518,8 @@ class TracedData(ABC):
             return key.tensor.dtype in (torch.bool, torch.int32, torch.int64)
         if isinstance(key, torch.Tensor):
             return key.dtype in (torch.bool, torch.int32, torch.int64)
+        if isinstance(key, np.ndarray):
+            return key.dtype.kind in "biu"
         if isinstance(key, (list, tuple)):
             if not all(TracedData._is_supported_index_key(item) for item in key):
                 return False

@@ -51,7 +51,7 @@ _TF32_HINT = (
 _ROUNDING_HINT = (
     "The export can round differently than the capture, for example in ONNX "
     "Runtime. bfloat16 and float16 math round the most, also under "
-    "torch.autocast, which LEAPP does not record. For such math, try float32 "
+    "torch.autocast. For such math, try float32 "
     "without torch.autocast. A difference this small can also be a real bug."
 )
 _REPLAY_ROUNDING_HINT = (

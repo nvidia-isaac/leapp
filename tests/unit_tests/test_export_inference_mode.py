@@ -15,6 +15,37 @@ from leapp.utils.logging import _get_logger
 
 
 class TestExportInferenceMode(unittest.TestCase):
+    def test_validate_pt2_inference_buffer(self):
+        """PT2 validation can restore buffers allocated during inference mode."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _get_logger().configure(tmpdir, verbose=False)
+
+            class Policy(torch.nn.Module):
+                def __init__(self):
+                    super().__init__()
+                    with torch.inference_mode():
+                        self.register_buffer("gain", torch.arange(1.0, 5.0))
+
+                def forward(self, x):
+                    return x * self.gain
+
+            node = LeappNode("inference_buffer")
+            node.setup_backend("pt2", {})
+            node.m = Policy()
+            sample = torch.ones(2, 4)
+            node.add_input("x", "x", sample)
+            with torch.inference_mode():
+                node.add_output("y", "y", node.m(sample))
+            node.compile_model()
+            self.assertTrue(
+                any(b.is_inference() for b in node.compiled_model.buffers())
+            )
+            self.assertEqual(node.validate_compiled_model(), (True, None))
+            self.assertFalse(torch.is_inference_mode_enabled())
+            fresh = sample + 3
+            with torch.no_grad():
+                torch.testing.assert_close(node.compiled_model(fresh), node.m(fresh))
+
     def test_prepare_inputs_escapes_inference_mode(self):
         for ambient_mode in (False, True):
             for original_clone in (False, True):
