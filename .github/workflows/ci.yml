@@ -41,6 +41,7 @@ jobs:
               - 'scripts/leapp-build-runtime-backends'
               - '.github/scripts/runtime-backends.sh'
               - '.github/scripts/runtime-bazel.sh'
+              - '.github/scripts/runtime-tests.sh'
               - '.github/scripts/install-runtime-tool.sh'
               - '.github/workflows/ci.yml'
               - '.github/workflows/runtime-release.yml'

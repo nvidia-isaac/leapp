@@ -132,11 +132,13 @@ Native Torch tests also need `LEAPP_NATIVE_BACKENDS` with the TorchScript and
 NativeRT plugins, and `ORT_DYLIB_PATH` for bundles with ONNX nodes:
 
 ```sh
-cargo test --locked --lib engines::native::tests::replay engines::native::tests::streams::external_streams_support_onnx_tensorrt -- --ignored --test-threads=1
-cargo test --locked --lib engines::tests::torchscript public_pt2 -- --ignored --test-threads=1
-cargo test --locked --lib engines::native::tests::torch engines::native::tests::streams::external_streams_support_torch_ -- --ignored --test-threads=1
-cargo test --locked --lib engines::triton::tests::nativert -- --ignored --test-threads=1
-cargo test --locked --lib engines::tests::tensorrt -- --ignored --test-threads=1
+cargo test --locked --lib -- --ignored --test-threads=1 engines::native::tests::replay \
+  engines::native::tests::streams::external_streams_support_onnx_tensorrt
+cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::torchscript public_pt2
+cargo test --locked --lib -- --ignored --test-threads=1 engines::native::tests::torch \
+  engines::native::tests::streams::external_streams_support_torch_
+cargo test --locked --lib -- --ignored --test-threads=1 engines::triton::tests::nativert
+cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::tensorrt
 ```
 
 The first command needs ONNX Runtime's CUDA and TensorRT providers. Run the
