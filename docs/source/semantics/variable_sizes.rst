@@ -44,7 +44,6 @@ with ``Axis(size=(max_size,))`` on the node input:
              - name: tokens
                dtype: float32
                shape: [2, -1]
-               example_shape: [2, 8]
                type: tensor
                axes:
                - null
@@ -53,15 +52,13 @@ with ``Axis(size=(max_size,))`` on the node input:
              - name: scaled
                dtype: float32
                shape: [2, -1]
-               example_shape: [2, 8]
                type: tensor
                axes:
                - null
                - {size: [1, 32]}
 
 The exported ``scale`` node accepts any length from 1 to 32. ``-1`` marks
-its variable dimension, and ``example_shape`` records the captured shape.
-The first dimension stays fixed at 2.
+its variable dimension. The first dimension stays fixed at 2.
 
 Declaring a variable axis
 -------------------------

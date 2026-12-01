@@ -206,7 +206,6 @@ class TensorDescription:
             result["shape"] = CompactYamlList(
                 -1 if isinstance(size, str) else size for size in contract_shape
             )
-            result["example_shape"] = CompactYamlList(self.shape)
         axes = serialize_shape_axes(self, result.get("axes", []))
         if axes:
             result["axes"] = axes

@@ -60,10 +60,12 @@ and ``torch.Tensor`` values that match the generated config shapes and dtypes:
    outputs = manager.run_policy(inputs)
 
 ``get_mock_input()`` is a convenient starting point because it creates tensors
-with the captured example shape, dtype, and device. For a
-:doc:`variable-size input <semantics/variable_sizes>`, replace it with a tensor
-whose shape satisfies the configured bounds and step. Deployment code can also
-build the dictionary from scratch; the keys should match ``manager.inputs``.
+with the configured dtype and device. Fixed dimensions keep their configured
+sizes; variable dimensions use the largest size allowed by their bounds and
+step. Replace its values with application inputs. A
+:doc:`variable-size input <semantics/variable_sizes>` can use any shape within
+its bounds and step. Deployment code can also build the dictionary from
+scratch; the keys should match ``manager.inputs``.
 
 Reading Outputs
 ===============

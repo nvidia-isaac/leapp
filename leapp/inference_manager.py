@@ -7,7 +7,7 @@ import os
 import yaml
 from leapp.utils.shape_contracts import (
     declares_variable_axis,
-    get_capture_shape,
+    get_max_shape,
     parse_shape_contract,
     validate_shape_contract,
     get_shape_contract_version,
@@ -67,7 +67,7 @@ class NodeManager:
         input_values_to_populate = {}
         for input_val in self.input_descriptions:
             input_name = input_val["name"]
-            input_shape = get_capture_shape(input_val)
+            input_shape = get_max_shape(input_val)
             input_dtype = input_val["dtype"]
             input_value = torch.zeros(
                 tuple(input_shape), dtype=map_to_torch_dtype(input_dtype)
@@ -81,7 +81,7 @@ class NodeManager:
         output_values_to_populate = {}
         for output_val in self.output_descriptions:
             output_name = output_val["name"]
-            output_shape = get_capture_shape(output_val)
+            output_shape = get_max_shape(output_val)
             output_dtype = output_val["dtype"]
             output_value = torch.zeros(
                 tuple(output_shape), dtype=map_to_torch_dtype(output_dtype)
@@ -300,7 +300,7 @@ class InferenceManager:
 
             for output_name in output_names:
                 desc = output_descs[output_name]
-                output_shape = get_capture_shape(desc)
+                output_shape = get_max_shape(desc)
                 output_dtype = map_to_torch_dtype(desc["dtype"])
                 # Create cache tensor with unique key: node_name/output_name
                 cache_key = f"{node_name}/{output_name}"
@@ -383,7 +383,7 @@ class InferenceManager:
             dynamic = self.system_info.get("shape contract version") in (1, 2)
             source_contract = source_desc["_shape_contract"] if dynamic else None
             source_shape = (
-                source_contract["shape"] if dynamic else get_capture_shape(source_desc)
+                source_contract["shape"] if dynamic else get_max_shape(source_desc)
             )
             source_dtype = map_to_torch_dtype(source_desc["dtype"])
 
@@ -598,7 +598,7 @@ class InferenceManager:
             self.value_dict[node_name][input_name].copy_(value)
 
     def get_mock_input(self):
-        """Generate random tensors for all external pipeline inputs.
+        """Generate random external inputs at their largest configured shapes.
 
         Returns:
             dict: Mapping of 'node_name/input_name' to random tensors with correct dtype, device, and shape.
@@ -612,7 +612,7 @@ class InferenceManager:
 
             for input_name in input_names:
                 desc = input_descs[input_name]
-                shape = get_capture_shape(desc)
+                shape = get_max_shape(desc)
                 dtype = map_to_torch_dtype(desc["dtype"])
                 device = node.device
 

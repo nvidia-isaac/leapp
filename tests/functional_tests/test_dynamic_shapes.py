@@ -71,7 +71,7 @@ def test_axis_size_survives_connected_reload(dynamic_session, backend, size, cap
         bundle = yaml.safe_load(file)
     port = bundle["models"]["scale"]["inputs"][0]
     assert port["shape"] == [2, -1]
-    assert port["example_shape"] == [2, capture]
+    assert "example_shape" not in port
     assert port["axes"][0]["names"] == ["left", "right"]
     assert bundle["system information"]["shape contract version"] == 2
     external = port["axes"][1]
@@ -81,7 +81,10 @@ def test_axis_size_survives_connected_reload(dynamic_session, backend, size, cap
         {"size": [1, maximum + 4]} if backend == "onnx-dynamo" else external
     )
     manager = InferenceManager(str(dynamic_session))
-    for length in (minimum, minimum + step, maximum):
+    mock = manager.get_mock_input()
+    assert mock["scale/x"].shape == (2, maximum)
+    torch.testing.assert_close(manager(mock)["shift/result"], mock["scale/x"] * 2 + 1)
+    for length in (minimum, minimum + step):
         sample = torch.arange(2 * length, dtype=torch.float32).reshape(2, length)
         actual = manager({"scale/x": sample})["shift/result"]
         torch.testing.assert_close(actual, sample * 2 + 1)
@@ -535,7 +538,6 @@ def test_derived_output_dimension_is_enforced_downstream(dynamic_session):
     produced = bundle["models"]["grow"]["outputs"][0]
     consumed = bundle["models"]["halve"]["inputs"][0]
     assert produced["shape"] == [2, -1]
-    assert produced["example_shape"] == [2, 17]
     assert produced["axes"][1] == {"size": [3, 65, 2]}
     assert consumed["axes"] == produced["axes"]
     assert bundle["models"]["halve"]["outputs"][0]["axes"][1] == {"size": [1, 32]}
@@ -838,10 +840,8 @@ def test_variable_ports_without_backend_save_declared_sizes(dynamic_session, lib
     assert node["inputs"][0]["shape"] == [-1]
     assert node["outputs"][0]["shape"] == [-1]
     for port in (node["inputs"][0], node["outputs"][0]):
-        assert port["example_shape"] == [8]
         assert port["axes"] == [{"size": [4, 16, 2]}]
     assert node["outputs"][1]["shape"] == [2]
-    assert "example_shape" not in node["outputs"][1]
 
 
 def test_warp_variable_export_remains_unsupported(dynamic_session):

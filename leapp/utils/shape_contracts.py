@@ -131,7 +131,6 @@ def parse_shape_contract(description) -> ShapeContract:
     result: ShapeContract = {"shape": shape}
     if ranges:
         result["dimension_ranges"] = ranges
-    validate_shape_contract(result, get_capture_shape(description))
     return result
 
 
@@ -200,26 +199,12 @@ def validate_shape_contract(contract, actual, *, name="tensor"):
             )
 
 
-def get_capture_shape(specification):
-    """Return concrete allocation sizes, using example_shape for variable ports."""
-    shape = specification["shape"]
-    shape = json.loads(shape) if isinstance(shape, str) else shape
-    if -1 not in shape:
-        return shape
-    example = specification.get("example_shape")
-    if (
-        not isinstance(example, (list, tuple))
-        or len(example) != len(shape)
-        or any(type(size) is not int or size < 0 for size in example)
-        or any(
-            expected != -1 and expected != actual
-            for expected, actual in zip(shape, example)
-        )
-    ):
-        raise ValueError(
-            "Variable shape requires a concrete example_shape matching its rank and fixed dimensions"
-        )
-    return example
+def get_max_shape(specification):
+    """Return concrete sizes using each variable axis's largest admitted length."""
+    contract = specification.get("_shape_contract") or parse_shape_contract(
+        specification
+    )
+    return [size_bounds(contract, index)[1] for index in range(len(contract["shape"]))]
 
 
 def inherit_shape_contract(source, target, prefix):

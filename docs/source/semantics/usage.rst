@@ -320,7 +320,7 @@ Limitations
    behaves identically to passing a raw tensor with the same name.
 #. **Extra fields are flattened** --- keys in ``extra`` become top-level YAML
    fields on the tensor entry. Avoid keys that collide with built-in fields
-   such as ``name``, ``dtype``, ``shape``, ``example_shape``, ``type``, ``kind``,
+   such as ``name``, ``dtype``, ``shape``, ``type``, ``kind``,
    ``axes``, ``reference``, ``expressed_in``, or ``is_setpoint``.
 
 Graph-level semantics

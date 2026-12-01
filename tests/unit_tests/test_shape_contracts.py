@@ -18,7 +18,7 @@ from leapp.backends.onnx_export_backend import ONNXDynamoExportBackend
 from leapp.leapp_graph.traced_node import TracedTensorNode
 from leapp.utils.shape_contracts import (
     build_declared_shape_contract,
-    get_capture_shape,
+    get_max_shape,
     merge_alias_axis_lengths,
     parse_shape_contract,
     serialize_shape_axes,
@@ -131,8 +131,13 @@ def test_yaml_axes_preserve_bounds_and_metadata():
         {"kind": "custom"},
     ]
     assert declared == [{"kind": "custom"} for _ in range(3)]
-    description = {"shape": [2, -1, 3], "example_shape": [2, 8, 3], "axes": axes}
-    assert get_capture_shape(description) == [2, 8, 3]
+    description = {"shape": [2, -1, 3], "axes": axes}
+    assert get_max_shape(description) == [2, 32, 3]
+    assert get_max_shape({"shape": [2, -1], "axes": [None, {"size": [3, 12, 2]}]}) == [
+        2,
+        11,
+    ]
+    assert get_max_shape({"shape": [2, 8, 3]}) == [2, 8, 3]
     public = parse_shape_contract(description)
     for length in (4, 32):
         validate_shape_contract(public, (2, length, 3))
@@ -252,24 +257,6 @@ def test_alias_axis_sizes_use_their_intersection(first, second, expected):
             None, {}, "require shape contract version 1 or 2", id="missing-version"
         ),
         pytest.param(
-            1,
-            {"example_shape": None},
-            "requires a concrete example_shape",
-            id="missing-example",
-        ),
-        pytest.param(
-            1,
-            {"example_shape": [3, 8]},
-            "requires a concrete example_shape",
-            id="wrong-fixed-example",
-        ),
-        pytest.param(
-            1,
-            {"example_shape": [2, -1]},
-            "requires a concrete example_shape",
-            id="negative-example",
-        ),
-        pytest.param(
             1, {"axes": [None, None]}, "requires an axis size range", id="missing-size"
         ),
         pytest.param(
@@ -288,7 +275,6 @@ def test_loader_rejects_invalid_size_contracts(
         "name": "x",
         "dtype": "float32",
         "shape": [2, -1],
-        "example_shape": [2, 8],
         "type": "tensor",
         "axes": [None, {"size": [4, 32]}],
         **changes,

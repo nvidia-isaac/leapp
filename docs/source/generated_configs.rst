@@ -188,9 +188,6 @@ tensor has a name or a particular shape.
      - The corresponding ``shape`` entry is ``-1``. Records its independent
        size bounds and optional step. See :ref:`config-variable-dimensions`.
      - The dimension is fixed at the size in ``shape``.
-   * - ``example_shape``
-     - ``shape`` contains a ``-1``. Records concrete captured sizes for allocation.
-     - ``shape`` itself supplies the concrete sizes.
    * - ``is_setpoint``
      - Emitted when explicitly set to ``true`` or ``false``.
      - Unspecified (``None`` in Python); no setpoint purpose is declared.
@@ -230,8 +227,8 @@ The ``models`` mapping is deterministically ordered. LEAPP guarantees:
    These entries define the tensor ports for a node. Required fields are
    ``name``, ``dtype``, ``shape``, and ``type``. A deployment library should
    use these fields to validate incoming values and preserve backend input and
-   output ordering. For variable ports, ``shape`` contains ``-1``; allocate
-   initial buffers from ``example_shape``. See :ref:`config-variable-dimensions`.
+   output ordering. For variable ports, ``shape`` contains ``-1``; initial
+   buffer sizes come from the axis bounds. See :ref:`config-variable-dimensions`.
 
    Both lists are deterministically ordered. The order of ``inputs`` is the
    order the compiled model expects for its positional arguments, and the
@@ -366,9 +363,9 @@ Variable dimensions
 -------------------
 
 ``shape`` is an integer list. Zero or a positive entry fixes a dimension.
-``-1`` marks a variable one. A variable port also carries ``example_shape``
-with its concrete captured sizes. A loader can use those sizes for initial
-buffers and mock inputs; it must not allocate a tensor using ``-1``.
+``-1`` marks a variable one. For initial buffers and mock inputs,
+``InferenceManager`` uses the largest size permitted by each variable axis's
+bounds and step. Fixed dimensions keep their sizes from ``shape``.
 
 Each variable dimension has ``size: [min, max]`` in its matching ``axes``
 entry. A third value records a step when it differs from 1. Bounds are
@@ -381,7 +378,6 @@ no ``size`` entry.
    - name: tokens
      dtype: float32
      shape: [2, -1]
-     example_shape: [2, 8]
      type: tensor
      axes:
      - null
@@ -390,7 +386,6 @@ no ``size`` entry.
    - name: doubled
      dtype: float32
      shape: [2, -1]
-     example_shape: [2, 16]
      type: tensor
      axes:
      - null
@@ -411,7 +406,7 @@ bounds and ``2`` when any size range has a step. Bundles without variable
 dimensions have no ``shape contract version``.
 
 ``InferenceManager`` refuses to load variable shapes without a supported
-contract version, a concrete ``example_shape``, or matching axis size bounds.
+contract version or matching axis size bounds.
 
 ``spatial``
 -----------
