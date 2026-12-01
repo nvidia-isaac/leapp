@@ -74,7 +74,8 @@ python packaging/check_release.py
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --test bundle --test dlpack
 cargo test --locked -p leapp-rt-bindings --test binding_lifecycle
-cargo test --locked --lib engines::memory:: -- --test-threads=1
+cargo test --locked --lib -- --test-threads=1 --skip engines::tests:: \
+  --skip engines::native::tests:: --skip engines::triton::tests:: --skip session::native_tests::
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
 ```
 
@@ -101,6 +102,9 @@ lockfile matches Maturin's reduced workspace.
 Runtime versions remain independent of the exporter; update the manifests,
 CMake version and Cargo lock together when preparing a requested release.
 
+The skipped library modules are the functional tests under `tests/functional_tests/`;
+they need generated fixtures.
+
 For execution coverage, install the selected runtimes and generate fixtures:
 
 ```sh
@@ -118,18 +122,38 @@ when their required libraries or devices are unavailable.
 
 Optional backend fixtures use `generate_pt2_models.py`,
 `generate_torchscript_models.py`, and `generate_tensorrt_models.py` under
-`tests/generators/`, each with `--output`. TensorRT fixtures are for Triton only.
-Its generator accepts `--trtexec /usr/bin/trtexec`; build its fixtures on the
-target GPU.
+`tests/generators/`, each with `--output`. Give each generator its own output
+directory: they reuse bundle names such as `dynamic` and `policy`. TensorRT
+fixtures are for Triton only. Its generator accepts `--trtexec /usr/bin/trtexec`;
+build its fixtures on the target GPU.
 Set `LEAPP_PT2_FIXTURES`, `LEAPP_TORCHSCRIPT_FIXTURES`, or
-`LEAPP_TENSORRT_FIXTURES` and run the matching ignored integration tests:
+`LEAPP_TENSORRT_FIXTURES` and run the matching ignored integration tests.
+Native Torch tests also need `LEAPP_NATIVE_BACKENDS` with the TorchScript and
+NativeRT plugins, and `ORT_DYLIB_PATH` for bundles with ONNX nodes:
 
 ```sh
-cargo test --locked public_pt2 -- --ignored --test-threads=1
-cargo test --locked engines::triton::tests::nativert -- --ignored --test-threads=1
-cargo test --locked engines::triton::tests::torchscript -- --ignored --test-threads=1
-cargo test --locked engines::tests::tensorrt -- --ignored --test-threads=1
+cargo test --locked --lib -- --ignored --test-threads=1 engines::native::tests::replay \
+  engines::native::tests::streams::external_streams_support_onnx_tensorrt
+cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::torchscript public_pt2
+cargo test --locked --lib -- --ignored --test-threads=1 engines::native::tests::torch \
+  engines::native::tests::streams::external_streams_support_torch_
+cargo test --locked --lib -- --ignored --test-threads=1 engines::triton::tests::nativert
+cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::tensorrt
 ```
+
+The first command needs ONNX Runtime's CUDA and TensorRT providers. Run the
+`engines::tests::` session tests with each `LEAPP_TEST_ENGINE`, and the ONNX
+stream test with `LEAPP_TEST_ENGINE=triton` to cover its Triton half.
+
+CI builds the library test binary once in `runtime-packaging`, runs the
+fixture-free tests there, and runs it in each GPU backend job through
+`../../.github/scripts/runtime-tests.sh`. The ONNX job runs all default
+tests and the C++ binding tests for both engines. The TorchScript job also runs
+the Triton TorchScript backend test and the Python binding tests for both
+engines, failing on any skip other than the two-GPU case. That script assigns
+each ignored test to the job that has its SDK and fixtures. When adding or renaming an ignored test, update its
+assignment; `runtime-tests.sh check <binary>` fails on unassigned tests and
+on filters that select none. Warp tests are assigned but not yet run in CI.
 
 For Warp, install the adapters as described in
 `../../docs/source/runtime/installation.rst`.
