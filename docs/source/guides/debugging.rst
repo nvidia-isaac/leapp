@@ -83,12 +83,9 @@ tolerances, and error statistics.
 Variable shape warnings
 -----------------------
 
-Warnings about a size used by Python mean the export may only work at the
-captured size. Comparisons, truth tests, numeric conversions and
-``range()`` can leave a branch or loop fixed at its captured behavior. Keep
-runtime size calculations in supported tensor/shape operations. Warnings do
-not detect every unsupported use, so replay at sizes that exercise the affected
-branch or boundary.
+Warnings about a size used by Python mean the computation may be fixed to the
+captured size. See :doc:`/semantics/variable_sizes` for supported size
+calculations and restrictions.
 
 Data-dependent shapes
 ---------------------

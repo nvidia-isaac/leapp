@@ -65,13 +65,6 @@ The :doc:`convenience` helpers provide a concise way to construct these
 annotations. Start with the controller example below, then see
 :doc:`kind_element_names` for the meaning of individual fields.
 
-.. note::
-
-   Pass semantic annotations to :func:`~leapp.annotate.input_tensors` and
-   :func:`~leapp.annotate.output_tensors`. Decorated
-   :func:`~leapp.annotate.method` functions also accept ``TensorSemantics``
-   as top-level tensor arguments; see :doc:`variable_sizes`.
-
 General Usage
 =============
 
@@ -302,9 +295,6 @@ object in place of each tensor argument that needs metadata.
 Limitations
 ===========
 
-#. **Decorated functions** --- :func:`~leapp.annotate.method` accepts
-   ``TensorSemantics`` as top-level tensor arguments. Output descriptions
-   are derived from traced return values.
 #. **No mixing** --- when using ``TensorSemantics``, all items must be
    ``TensorSemantics``. You cannot mix raw tensors and ``TensorSemantics``
    in the same list or tuple.

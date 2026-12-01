@@ -3,8 +3,8 @@
 Variable input sizes
 ====================
 
-By default an exported node accepts only the tensor shapes seen during
-capture. To accept a range of sizes along a dimension, declare that dimension
+By default an exported node accepts only the captured tensor shapes.
+To accept a range of sizes along a dimension, declare that dimension
 with ``Axis(size=(max_size,))`` on the node input:
 
 .. tabs::
