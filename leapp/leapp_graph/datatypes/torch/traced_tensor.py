@@ -82,6 +82,27 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
     # source, so a finished boundary value survives them intact. ``to`` is
     # handled separately because device moves and dtype casts share one method.
     _EQUIVALENT_COPY_NAMES = frozenset({"clone", "detach", "contiguous", "cpu", "cuda"})
+    # These pure conversions may return their receiver when nothing changes.
+    _NON_MUTATING_CONVERSION_NAMES = _EQUIVALENT_COPY_NAMES | frozenset(
+        {
+            "to",
+            "type",
+            "type_as",
+            "float",
+            "double",
+            "half",
+            "bfloat16",
+            "long",
+            "int",
+            "short",
+            "char",
+            "byte",
+            "bool",
+            "cfloat",
+            "cdouble",
+            "chalf",
+        }
+    )
     _NATIVE_TYPE = torch.Tensor
     # Ops whose output size depends on input values. Their results, and every
     # tensor computed from them, answer size queries with TracedInt so the
@@ -847,6 +868,7 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             receiver_version is None
             and isinstance(tensor_out, torch.Tensor)
             and tensor_out is real_receiver
+            and getattr(func, "__name__", "") not in cls._NON_MUTATING_CONVERSION_NAMES
         )
 
         # Inactive contexts execute eagerly. A mutated receiver is returned as
