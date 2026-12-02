@@ -68,9 +68,11 @@ def functionalize_graph(graph, root, inputs):
     with torch.inference_mode(False):
         samples = tuple(value.detach().clone() for value in inputs)
     try:
-        program = torch.export.export(
-            capture, samples, strict=False
-        ).run_decompositions({})
+        # Replay inference capture without trying to build backward state.
+        with torch.no_grad():
+            program = torch.export.export(
+                capture, samples, strict=False
+            ).run_decompositions({})
     except GuardOnDataDependentSymNode:
         if has_autocast:
             # The native-mutation fallback below cannot retain autocast scopes.
