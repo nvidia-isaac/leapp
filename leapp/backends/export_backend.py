@@ -83,6 +83,7 @@ class SimplifiedONNXProgram:
             torch.int32: np.int32,
             torch.int64: np.int64,
             torch.float16: np.float16,
+            torch.bfloat16: onnx.TensorProto.BFLOAT16,
             torch.float32: np.float32,
             torch.float64: np.float64,
         }
@@ -98,6 +99,7 @@ class SimplifiedONNXProgram:
             "tensor(int32)": torch.int32,
             "tensor(int64)": torch.int64,
             "tensor(float16)": torch.float16,
+            "tensor(bfloat16)": torch.bfloat16,
             "tensor(float)": torch.float32,
             "tensor(double)": torch.float64,
         }

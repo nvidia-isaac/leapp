@@ -119,6 +119,73 @@ class TestOnnxProviderSelection(unittest.TestCase):
         self.assertEqual(tuple(outputs[0].shape), (2, 3))
         self.assertEqual(outputs[0].dtype, torch.float32)
 
+    def test_bfloat16_cuda_iobinding_preserves_dtype(self):
+        program = SimplifiedONNXProgram("fake.onnx")
+        program._session = mock.Mock()
+        program._input_names = ["input"]
+        program._active_provider = "CUDAExecutionProvider"
+        output_meta = mock.Mock()
+        output_meta.name, output_meta.shape = "output", [2, 3]
+        output_meta.type = "tensor(bfloat16)"
+        program._output_metas = [output_meta]
+        cuda_tensor = mock.Mock(
+            spec=torch.Tensor, is_cuda=True, device=torch.device("cuda:0")
+        )
+        self.assertTrue(program._can_use_cuda_iobinding((cuda_tensor,)))
+
+        # CPU tensors exercise binding arguments without launching GPU work.
+        sample = torch.arange(6, dtype=torch.bfloat16).reshape(3, 2).T
+        outputs = program._run_with_cuda_iobinding((sample,))
+        binding = program._session.io_binding.return_value
+        for bind in (binding.bind_input, binding.bind_output):
+            self.assertEqual(
+                bind.call_args.kwargs["element_type"], onnx.TensorProto.BFLOAT16
+            )
+        self.assertEqual(outputs[0].dtype, torch.bfloat16)
+        self.assertEqual(tuple(outputs[0].shape), (2, 3))
+        program._session.run_with_iobinding.assert_called_once_with(binding)
+
+    def test_bfloat16_binding_types_replay_with_real_ort(self):
+        """Real CPU buffers verify BF16 type IDs without needing CUDA kernels."""
+        value_info = onnx.helper.make_tensor_value_info
+        model = onnx.helper.make_model(
+            onnx.helper.make_graph(
+                [onnx.helper.make_node("Identity", ["x"], ["y"])],
+                "bf16",
+                [value_info("x", onnx.TensorProto.BFLOAT16, [2, 3])],
+                [value_info("y", onnx.TensorProto.BFLOAT16, [2, 3])],
+            ),
+            opset_imports=[onnx.helper.make_opsetid("", 19)],
+            ir_version=10,
+        )
+        session = ort.InferenceSession(
+            model.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        program = SimplifiedONNXProgram("unused.onnx")
+        for offset in (-3, 10):
+            x = (torch.arange(6, dtype=torch.bfloat16) + offset).reshape(2, 3)
+            dtype = program._onnx_type_to_torch_dtype(session.get_outputs()[0].type)
+            y = torch.empty_like(x, dtype=dtype)
+            binding = session.io_binding()
+            binding.bind_input(
+                "x",
+                "cpu",
+                0,
+                program._torch_dtype_to_numpy_dtype(x.dtype),
+                tuple(x.shape),
+                x.data_ptr(),
+            )
+            binding.bind_output(
+                "y",
+                "cpu",
+                0,
+                program._torch_dtype_to_numpy_dtype(y.dtype),
+                tuple(y.shape),
+                y.data_ptr(),
+            )
+            session.run_with_iobinding(binding)
+            torch.testing.assert_close(y, x, rtol=0, atol=0)
+
     def test_onnx_program_uses_iobinding_when_cuda_provider_is_active(self):
         program = SimplifiedONNXProgram("fake.onnx")
         fake_session = mock.Mock()
