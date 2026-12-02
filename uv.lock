@@ -910,7 +910,7 @@ wheels = [
 
 [[package]]
 name = "leapp"
-version = "0.8.1"
+version = "0.8.2"
 source = { editable = "." }
 dependencies = [
     { name = "fast-sugiyama", marker = "python_full_version >= '3.11'" },
