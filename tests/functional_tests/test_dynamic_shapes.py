@@ -183,7 +183,6 @@ def dynamic_session(tmp_path):
     finally:
         if ExportManager.is_interpret_graph_enabled():
             leapp.stop()
-        _MANAGER.reset_tracing_lock()
         _MANAGER.reset_nodes()
         _MANAGER.set_dry_run_and_non_traced(False, [])
 
@@ -283,6 +282,8 @@ def test_factories_and_fixed_buffers_follow_runtime_shape(dynamic_session):
         bias = torch.tensor([3.0])
         x = annotate.input_tensors("factory", _sequence())
         outputs = factories(x.shape[1])
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            outputs["projected"] = x.T @ torch.ones(2, 3)
         outputs["biased"] = x + bias
         totals = x.sum(dim=1)
         totals[0] = -1
@@ -299,6 +300,8 @@ def test_factories_and_fixed_buffers_follow_runtime_shape(dynamic_session):
         value = _ramp((2, length))
         actual = manager({"factory/x": value})
         expected = factories(length)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            expected["projected"] = value.T @ torch.ones(2, 3)
         expected["biased"] = value + bias
         expected["totals"] = torch.stack((torch.tensor(-1.0), value[1].sum()))
         expected["peak"] = torch.tensor([0.0, value.max(), 0.0])
@@ -388,6 +391,7 @@ def test_shape_operations_after_fresh_process_reload(dynamic_session):
                 "batch": x.reshape(x.shape[0], -1),
                 "full": (x + 1).reshape(-1).reshape(x.shape),
                 "flat": x.reshape(x.numel()),
+                "mean": x.sum() / torch.numel(input=x),
             },
             export_with=backend,
         )
@@ -402,7 +406,8 @@ nodes = sys.argv[2:]
 for shape in ((1,3,1),(5,3,8),(2,3,11),(5,3,14),(8,3,32)):
     value = torch.arange(shape[0]*shape[1]*shape[2],dtype=torch.float32).reshape(shape)
     actual = manager({f"{node}/x":value for node in nodes})
-    expected = {"batch":value.reshape(shape[0],-1),"full":value+1,"flat":value.flatten()}
+    expected = {"batch":value.reshape(shape[0],-1),"full":value+1,
+                "flat":value.flatten(),"mean":value.mean()}
     for node in nodes:
         for name,reference in expected.items():
             torch.testing.assert_close(actual[f"{node}/{name}"],reference,
@@ -774,8 +779,8 @@ def test_dynamo_preserves_aliased_inputs_and_outputs(dynamic_session, caplog):
 def test_numpy_variable_ports_survive_reload(dynamic_session, backend):
     """Replay changed sizes through saved NumPy-origin PT2 and ONNX models.
 
-    PT2 covers elementwise NumPy and ONNX also exercises Torch size operations
-    between NumPy ports, without exporting a backend-by-operation matrix.
+    PT2 covers elementwise NumPy. ONNX combines Torch size operations and a
+    constant cast with variable NumPy ports in the same saved model.
     """
     sample = torch.ones(2, 8)
     x = annotate.input_tensors(
@@ -787,10 +792,12 @@ def test_numpy_variable_ports_survive_reload(dynamic_session, backend):
         ),
     )
     y = x * 2
+    outputs = {"y": y}
     if backend == "onnx-dynamo":
         y = torch.from_numpy(y)
-        y = y.reshape(y.numel()).numpy()
-    annotate.output_tensors("node", {"y": y}, export_with=backend)
+        constant = torch.ones(1).type_as(y)
+        outputs = {"y": (y + constant).reshape(y.numel()).numpy(), "constant": constant}
+    annotate.output_tensors("node", outputs, export_with=backend)
     leapp.stop()
     leapp.compile_graph(visualize=False, validate=True, strict=True)
     manager = InferenceManager(str(dynamic_session))
@@ -798,8 +805,11 @@ def test_numpy_variable_ports_survive_reload(dynamic_session, backend):
         fresh = torch.arange(2 * length, dtype=torch.float32).reshape(2, length)
         expected = fresh * 2
         if backend == "onnx-dynamo":
-            expected = expected.flatten()
-        torch.testing.assert_close(manager({"node/x": fresh})["node/y"], expected)
+            expected = (expected + 1).flatten()
+        actual = manager({"node/x": fresh})
+        torch.testing.assert_close(actual["node/y"], expected)
+        if backend == "onnx-dynamo":
+            torch.testing.assert_close(actual["node/constant"], torch.ones(1))
 
 
 @pytest.mark.parametrize("library", ["torch", "numpy", "warp"])
@@ -852,6 +862,64 @@ def test_warp_variable_export_remains_unsupported(dynamic_session):
     with pytest.raises(TypeError, match="Warp ports are unsupported"):
         leapp.compile_graph(visualize=False, validate=False)
     assert not dynamic_session.exists()
+
+
+def test_deep_static_pipeline_preserves_variable_detection(dynamic_session):
+    """Ordinary capture does not consume Python stack per producer node."""
+    value = torch.ones(1)
+    for index in range(1100):
+        name = f"node_{index}"
+        x = annotate.input_tensors(name, {"x": value})
+        value = annotate.output_tensors(name, {"y": x + 1}, export_with=None)
+    torch.testing.assert_close(value.tensor, torch.full((1,), 1101.0))
+
+
+def test_output_only_sizes_propagate_to_unannotated_consumer(dynamic_session):
+    """A no-backend producer's declared output drives consumer capture/export."""
+    x = annotate.input_tensors("external", {"x": torch.ones(8)})
+    y = annotate.output_tensors(
+        "external",
+        TensorSemantics("y", x * 2, axes=[Axis(size=(4, 16, 2))]),
+        export_with=None,
+    )
+    z = annotate.input_tensors("consumer", {"z": y})
+    annotate.output_tensors("consumer", {"result": z + z.shape[0]}, export_with="pt2")
+    leapp.stop()
+    leapp.compile_graph(visualize=False, validate=True, strict=True)
+    bundle = yaml.safe_load(dynamic_session.read_text())
+    producer = bundle["models"]["external"]["outputs"][0]
+    consumer = bundle["models"]["consumer"]
+    assert consumer["inputs"][0]["shape"] == [-1]
+    assert consumer["inputs"][0]["axes"] == producer["axes"]
+    model_path = dynamic_session.parent / consumer["parameters"]["model_path"]
+    model = torch.export.load(str(model_path)).module()
+    for length in (4, 12):
+        fresh = torch.arange(length, dtype=torch.float32)
+        torch.testing.assert_close(model(fresh), fresh + length)
+
+
+def test_variable_bundle_preserves_static_filter_outputs(dynamic_session, monkeypatch):
+    """An independent variable node must not fix a filter's output count."""
+    x = annotate.input_tensors("filter", {"x": torch.tensor([1.0, -1.0, 2.0])})
+    annotate.output_tensors("filter", {"y": x[x > 0]}, export_with="jit-trace")
+    x = annotate.input_tensors(
+        "scale",
+        TensorSemantics("x", torch.ones(2, 8), axes=[None, Axis(size=(4, 16))]),
+    )
+    annotate.output_tensors(
+        "scale", {"y": x * 2, "summary": x.sum(dim=1)}, export_with="pt2"
+    )
+    manager = _compile_image_pipeline(dynamic_session)
+    inputs = {"filter/x": torch.tensor([1.0, 3.0, 2.0]), "scale/x": torch.ones(2, 4)}
+    actual = manager(inputs)
+    torch.testing.assert_close(actual["filter/y"], inputs["filter/x"])
+    torch.testing.assert_close(actual["scale/y"], inputs["scale/x"] * 2)
+    torch.testing.assert_close(actual["scale/summary"], torch.full((2,), 4.0))
+    monkeypatch.setattr(
+        manager.nodes["scale"], "model", lambda x: (x * 2, torch.ones(3))
+    )
+    with pytest.raises(ValueError, match="expected fixed dimension 2, got 3"):
+        manager(inputs)
 
 
 def test_runtime_checks_every_call_and_assigned_input(dynamic_session, caplog):

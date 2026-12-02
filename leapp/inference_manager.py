@@ -31,6 +31,9 @@ class NodeManager:
         self.model_path = model_path
         self.input_descriptions = inputs
         self.output_descriptions = outputs
+        self.has_variable_shapes = any(
+            declares_variable_axis(desc) for desc in inputs + outputs
+        )
 
         backend = self._create_backend(parameters["backend"], parameters)
         backend.load(model_path, parameters["sha256sum"])
@@ -508,7 +511,7 @@ class InferenceManager:
             if len(output_order) == 1:
                 outputs = (outputs,)
 
-            if dynamic:
+            if dynamic and node.has_variable_shapes:
                 for desc, value in zip(node.output_descriptions, outputs):
                     self._validate_tensor(node_name, desc, value)
             pipeline_map = self.organized_pipeline_connections[node_name]

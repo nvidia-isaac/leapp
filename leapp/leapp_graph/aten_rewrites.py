@@ -72,7 +72,12 @@ def functionalize_graph(graph, root, inputs, *, dynamic_shapes=None):
         # Replay inference capture without trying to build backward state.
         with torch.no_grad():
             program = torch.export.export(
-                capture, samples, strict=False, dynamic_shapes=dynamic_shapes
+                capture,
+                samples,
+                strict=False,
+                dynamic_shapes=(dynamic_shapes,)
+                if has_autocast and dynamic_shapes is not None
+                else dynamic_shapes,
             ).run_decompositions({})
     except GuardOnDataDependentSymNode:
         if has_autocast:

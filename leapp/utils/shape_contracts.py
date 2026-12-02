@@ -35,17 +35,26 @@ def has_variable_axis_declaration(desc):
     return any(a is not None and a.is_variable for a in axes)
 
 
-def has_variable_inputs(node, seen=None):
-    """Whether an input of the node, or of any producer, declares a variable axis."""
-    seen = set() if seen is None else seen
-    if id(node) in seen:
-        return False
-    seen.add(id(node))
-    return any(
-        has_variable_axis_declaration(d)
-        or (d.has_source and has_variable_inputs(d.source_node, seen))
-        for d in node.inputs
-    )
+def has_variable_inputs(node):
+    """Whether inputs or their connected producers declare variable axes."""
+    pending, seen = [node], set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        for desc in current.inputs:
+            if has_variable_axis_declaration(desc):
+                return True
+            if desc.has_source:
+                producer = desc.source_node
+                if any(
+                    output.port == desc.port and has_variable_axis_declaration(output)
+                    for output in producer.outputs
+                ):
+                    return True
+                pending.append(producer)
+    return False
 
 
 def get_shape_contract(desc) -> ShapeContract:

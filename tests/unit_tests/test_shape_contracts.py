@@ -307,6 +307,7 @@ def test_loader_rejects_invalid_size_contracts(
         pytest.param(lambda x: torch.split(x, x.shape[1] // 2, dim=1), id="split"),
         pytest.param(lambda x: x.split(x.shape[1] // 2, dim=1), id="method-split"),
         pytest.param(lambda x: torch.topk(x, x.shape[1] // 2, dim=1), id="topk"),
+        pytest.param(lambda x: x.sum() / torch.numel(input=x), id="keyword-numel"),
     ],
 )
 def test_shape_consumers_use_runtime_shape(operation):

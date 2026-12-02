@@ -608,6 +608,7 @@ class ONNXDynamoExportBackend(ONNXExportBackend):
 
     def compile(self, m: torch.nn.Module):
         m = m.eval()
+        original = m
         m = self._canonicalize_type_as(m)
         aliased_outputs = self._clone_aliased_outputs(m)
         try:
@@ -633,8 +634,8 @@ class ONNXDynamoExportBackend(ONNXExportBackend):
                 "node that returns its inputs unchanged; use another backend",
                 error_type=ValueError,
             )
-        if program is not None and aliased_outputs:
-            # The shape program predates the clones that separate the outputs.
+        if program is not None and (m is not original or aliased_outputs):
+            # Export the prepared graph with the same input constraints.
             program = export_shape_program(self.node_context, m)
         onnx_program = torch.onnx.export(
             program if program is not None else m,

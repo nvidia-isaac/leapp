@@ -92,6 +92,9 @@ Prefer ``input_tensors()`` / ``output_tensors()`` when:
 * you want explicit tensor names
 * you want explicit semantic metadata on both inputs and outputs
 
+For variable input dimensions and shape validation, see
+:doc:`/semantics/variable_sizes`.
+
 Migrating private source-capture annotations
 ============================================
 
@@ -111,9 +114,6 @@ flow by these interfaces. Keep that control flow outside the exported node or
 express supported tensor selection with ``torch.where``. Replacing the
 decorator alone does not preserve source-captured control flow or implicit state.
 Saved model artifacts continue to load through :class:`~leapp.InferenceManager`.
-
-For variable input dimensions and shape validation, see
-:doc:`/semantics/variable_sizes`.
 
 Nested data connections
 =======================

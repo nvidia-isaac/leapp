@@ -34,6 +34,7 @@ from ..primitives.traced_int import (
     TracedInt,
     graph_sizes,
     settled_value,
+    find_recording_int,
 )
 from leapp.utils.caller_identity import get_caller_location
 from leapp.utils.shape_contracts import has_variable_inputs
@@ -877,7 +878,7 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         is_shape = getattr(func, "__self__", None) is torch._C.TensorBase.shape
         if not is_shape and func not in _SIZE_READS:
             return None
-        receiver = args[0] if args else None
+        receiver = args[0] if args else kwargs.get("input")
         if not isinstance(receiver, TracedTensor) or not enabled(receiver):
             return None
         if is_shape:
