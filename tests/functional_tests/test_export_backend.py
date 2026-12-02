@@ -1454,6 +1454,36 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
 
     """
 
+    def test_runtime_slice_step_export(self):
+        """Saved JIT must replay a sample-identity step; PT2 must reject it safely."""
+        sample = torch.tensor([1.0, 2.0, -1.0, -1.0])
+        for backend in ("jit-script", "pt2"):
+            with self.subTest(backend=backend):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                try:
+                    x = annotate.input_tensors("slice", {"x": sample.clone()})
+                    step = torch.nonzero(x > 0).shape[0] - 1
+                    annotate.output_tensors(
+                        "slice", {"y": x[::step].sum()}, export_with=backend
+                    )
+                finally:
+                    leapp.stop()
+                if backend == "pt2":
+                    with self.assertRaisesRegex(RuntimeError, "data-dependent"):
+                        leapp.compile_graph(visualize=False, validate=True, strict=True)
+                    continue
+                leapp.compile_graph(visualize=False, validate=True, strict=True)
+                manager = leapp.InferenceManager(
+                    f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+                )
+                for fresh in (
+                    torch.tensor([1.0, 2.0, 3.0, -1.0]),
+                    torch.tensor([1.0, 2.0, 3.0, 4.0]),
+                ):
+                    step = torch.nonzero(fresh > 0).shape[0] - 1
+                    actual = manager.run_policy({"slice/x": fresh})["slice/y"]
+                    torch.testing.assert_close(actual, fresh[::step].sum())
+
     def test_torch_trace_backend(self):
         @annotate.method(export_with="jit-trace")
         def funcA(inputA: torch.Tensor):

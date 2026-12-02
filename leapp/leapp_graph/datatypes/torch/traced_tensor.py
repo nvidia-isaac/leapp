@@ -30,7 +30,7 @@ from ..proxy import (
     conversion_proxy,
 )
 from ..traced_data import TracedData
-from ..primitives.traced_int import TracedInt
+from ..primitives.traced_int import TracedInt, find_recording_int
 
 
 # torch dtype object -> common name string. Lives with the torch node library
@@ -1506,9 +1506,9 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         if not self.validate_status(args=(key,)):
             return result_tensor
 
-        # A key covering the whole tensor, such as ``[:]``, selects nothing and
-        # yields the same value. A narrowing key does not and keeps its node.
-        if is_same_value(self, result_tensor):
+        # Literal identity slices can reuse the handle. Recording bounds must
+        # remain in the graph even when the capture sample selects every value.
+        if find_recording_int(key) is None and is_same_value(self, result_tensor):
             return self._new_alias(result_tensor)
 
         proxy_out = self._context.tracer.create_proxy(
