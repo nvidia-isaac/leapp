@@ -1524,6 +1524,50 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                         torch.stack((fresh, fresh + 3)),
                     )
 
+    def test_plain_buffer_overlapping_tile_updates(self):
+        """Saved models retain slice writes, root reads, and a live sibling view."""
+
+        def compute(x, y):
+            root = torch.full((1, 2, 1, 5, 7), -3.0)
+            root[:, :, :, 1:4, 1:5] += x
+            sibling = root[:, :, :, 2:4, 2:5]
+            root[:, :, :, 2:5, 2:6] += y
+            return {"root": root, "sibling": sibling, "sum": root.sum()}
+
+        for backend in ("pt2", "jit-script", "onnx"):
+            with self.subTest(backend=backend):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                try:
+                    with torch.no_grad():
+                        x, y = annotate.input_tensors(
+                            "tiles",
+                            {
+                                "x": torch.ones(1, 2, 1, 3, 4),
+                                "y": torch.full((1, 2, 1, 3, 4), 2.0),
+                            },
+                        )
+                        annotate.output_tensors(
+                            "tiles", compute(x, y), export_with=backend
+                        )
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(
+                    visualize=False, validate=True, strict=True, rtol=0, atol=0
+                )
+                manager = leapp.InferenceManager(
+                    f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+                )
+                for a, b in ((3.0, 5.0), (-2.0, 7.0)):
+                    fresh_x = torch.arange(24.0).reshape(1, 2, 1, 3, 4) + a
+                    fresh_y = torch.full_like(fresh_x, b)
+                    actual = manager.run_policy(
+                        {"tiles/x": fresh_x, "tiles/y": fresh_y}
+                    )
+                    for key, expected in compute(fresh_x, fresh_y).items():
+                        torch.testing.assert_close(
+                            actual[f"tiles/{key}"], expected, rtol=0, atol=0
+                        )
+
     def test_runtime_numpy_mask_assignment(self):
         """Public replay retains an index-only dependency and the promoted mask output."""
         values = torch.arange(24, dtype=torch.float32).reshape(8, 3)

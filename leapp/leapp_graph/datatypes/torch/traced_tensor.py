@@ -531,6 +531,47 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         return self._update_setitem_proxy(key, value_proxy, real_value=real_value)
 
     @classmethod
+    def _plain_view_proxy(cls, target, source):
+        """Capture a plain parent's basic slice before its first traced write."""
+        if not source.is_tracing:
+            return None
+        parent = target._base
+        if (
+            type(parent) is not torch.Tensor
+            or parent.ndim != target.ndim
+            or parent.dtype != target.dtype
+            or not parent.is_contiguous()
+            or parent.storage_offset() != 0
+            or parent.numel() == 0
+            or any(stride <= 0 for stride in parent.stride())
+            or parent.numel() * parent.element_size()
+            != parent.untyped_storage().nbytes()
+            or tuple(target.stride()) != tuple(parent.stride())
+        ):
+            return None
+
+        offset = target.storage_offset()
+        key = []
+        for size, stride, extent in zip(parent.shape, parent.stride(), target.shape):
+            start, offset = divmod(offset, stride)
+            if start + extent > size:
+                return None
+            key.append(slice(start, start + extent))
+        if offset:
+            return None
+        # Existing captured aliases retain their stricter provenance checks.
+        # Only introduce a root for an otherwise uncaptured native parent.
+        if cls._plain_destination_proxy(parent, source) is not None:
+            return None
+        proxy = source._register_setitem_tensor(
+            parent.clone().detach(), "_view_destination"
+        )
+        cls._promote_plain_tensor(parent, source.name, source.context_obj, proxy)
+        # Native slicing keeps the existing copy_/functionalization lowering;
+        # as_strided would introduce unsupported ONNX scatter operations.
+        return parent[tuple(key)].proxy
+
+    @classmethod
     def _plain_destination_proxy(cls, target, source):
         """Resolve exact aliases; reject shared storage with an uncaptured view."""
         if not source.is_tracing or target.numel() == 0:
@@ -616,7 +657,9 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             and tuple(target.shape) == tuple(value.shape)
             and target.dtype == value.dtype
         )
-        existing_proxy = cls._plain_destination_proxy(target, anchor)
+        existing_proxy = cls._plain_view_proxy(target, anchor)
+        if existing_proxy is None:
+            existing_proxy = cls._plain_destination_proxy(target, anchor)
         if existing_proxy is not None:
             dest_proxy = existing_proxy
         elif full_replacement:
@@ -692,9 +735,11 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             if anchor is None:
                 return False, None
             anchor.validate_status(operands, kwargs)
-            dest_proxy = anchor._register_setitem_tensor(
-                target.clone().detach(), "_inplace_destination"
-            )
+            dest_proxy = cls._plain_view_proxy(target, anchor)
+            if dest_proxy is None:
+                dest_proxy = anchor._register_setitem_tensor(
+                    target.clone().detach(), "_inplace_destination"
+                )
             cls._promote_plain_tensor(
                 target, anchor.name, anchor.context_obj, dest_proxy
             )

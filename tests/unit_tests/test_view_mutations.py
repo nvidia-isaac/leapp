@@ -199,6 +199,56 @@ def test_torch_full_layout_alias_mutation_replay(make_alias):
         check_replay(replay, apply, "torch")
 
 
+@pytest.mark.parametrize("operation", ["augmented", "add_", "copy_", "setitem", "once"])
+def test_plain_slice_promotion_replay(operation):
+    def apply(x, delta):
+        root = torch.full((5, 7), -3.0)
+        tile = x.reshape(3, 4) + delta
+        if operation in ("augmented", "once"):
+            root[1:4, 1:5] += tile
+        elif operation == "add_":
+            root[1:4, 1:5].add_(tile)
+        elif operation == "copy_":
+            root[1:4, 1:5].copy_(tile)
+        else:
+            view = root[1:4, 1:5]
+            view[...] = tile
+        sibling = root[2:4, 2:5]
+        if operation != "once":
+            root[2:5, 2:6] += tile + delta
+        return root, sibling, root.sum()
+
+    check_replay(capture(apply, "torch"), apply, "torch")
+
+
+@pytest.mark.parametrize(
+    "make_parent,key,inference",
+    [
+        pytest.param(lambda: torch.zeros(6), slice(None, None, 2), False, id="step"),
+        pytest.param(lambda: torch.zeros(2, 3), 0, False, id="reduced_rank"),
+        pytest.param(lambda: torch.zeros(6), slice(1, 4), True, id="inference"),
+        pytest.param(
+            lambda: torch.empty_strided((1, 6), (0, 1)).zero_(),
+            (slice(None), slice(1, 4)),
+            False,
+            id="zero_stride",
+        ),
+    ],
+)
+def test_plain_slice_promotion_preserves_alias_guard(make_parent, key, inference):
+    patcher = TracingPatcher()
+    patcher.install()
+    try:
+        node = TracedTensorNode("unsupported_plain_view")
+        x = node.create_input(torch.ones(3), "x")
+        with torch.inference_mode(inference):
+            root = make_parent()
+            with pytest.raises(RuntimeError, match="captured view relationship"):
+                root[key] += x
+    finally:
+        patcher.uninstall()
+
+
 @pytest.mark.parametrize(
     "function,library",
     [
