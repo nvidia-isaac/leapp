@@ -56,8 +56,8 @@ and ``CUDAToolkit_ROOT`` for a nonstandard CUDA Toolkit:
    cmake --build target/tensorrt -j4
    cmake --install target/tensorrt
 
-The deployed TensorRT and CUDA runtime libraries must be available to the
-dynamic loader.
+The dynamic loader needs the CUDA runtime, TensorRT's ``libnvinfer``, and its
+standard plugin library ``libnvinfer_plugin``.
 
 ONNX needs no LEAPP plugin build. Point ``ORT_DYLIB_PATH`` at a compatible ONNX
 Runtime shared library, or place it under

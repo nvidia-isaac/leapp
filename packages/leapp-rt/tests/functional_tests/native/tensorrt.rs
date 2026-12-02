@@ -39,34 +39,45 @@ fn tensorrt_options() -> SessionOptions {
 #[test]
 #[ignore = "requires the native TensorRT backend, GPU, and generated engines"]
 fn tensorrt_engines_run_prepared_peers_streams_and_replay() {
-    let mut transfers = Transfers::new(
-        MemoryLocation::Cuda { device_id: 0 },
-        &SessionOptions::default(),
-    )
-    .unwrap();
     let bundle = Bundle::open(tensorrt_root().join("policy.yaml")).unwrap();
     let owner = crate::engines::memory::cuda::HandoffStream::new(0).unwrap();
     let stream = unsafe { crate::CudaStream::from_raw(owner.address() as *mut _) };
     // Fixed shapes take the prepared path, binding CUDA inputs directly. Peers
     // own execution contexts, and with replay each captures its own graph.
-    for stream in [None, Some(stream)] {
-        for replay in [false, true] {
-            let options = SessionOptions {
-                cuda_graph_replay: ["preprocess", "policy"]
-                    .into_iter()
-                    .filter(|_| replay)
-                    .map(Into::into)
-                    .collect(),
-                cuda_streams: stream.map(|stream| (0, stream)).into_iter().collect(),
-                ..tensorrt_options()
-            };
-            let mut session = Session::open(&bundle, options).unwrap();
-            let mut peer = session.new_session().unwrap();
-            for (session, base) in [(&mut session, 1f32), (&mut peer, 3.)] {
-                let mut input = slot(&mut transfers, 0.);
-                let bias = slot(&mut transfers, 1.);
-                // Ordinary calls bind each destination per call; replay keeps one.
-                let targets = [slot(&mut transfers, 99.), slot(&mut transfers, 99.)];
+    // The legacy stream is a valid caller stream but CUDA forbids capturing it.
+    let legacy = unsafe { crate::CudaStream::from_raw(std::ptr::null_mut()) };
+    for (stream, replay) in [
+        (None, false),
+        (Some(stream), false),
+        (None, true),
+        (Some(stream), true),
+        (Some(legacy), true),
+    ] {
+        let options = SessionOptions {
+            cuda_graph_replay: ["preprocess", "policy"]
+                .into_iter()
+                .filter(|_| replay)
+                .map(Into::into)
+                .collect(),
+            cuda_streams: stream.map(|stream| (0, stream)).into_iter().collect(),
+            ..tensorrt_options()
+        };
+        let session = Session::open(&bundle, options).unwrap();
+        let peer = session.new_session().unwrap();
+        let start = std::sync::Barrier::new(2);
+        let prepare_peer = |mut session: Session, base: f32| {
+            let mut transfers = Transfers::new(
+                MemoryLocation::Cuda { device_id: 0 },
+                &SessionOptions::default(),
+            )
+            .unwrap();
+            let mut input = slot(&mut transfers, 0.);
+            let bias = slot(&mut transfers, 1.);
+            // Ordinary calls bind each destination per call; replay keeps one.
+            let targets = [slot(&mut transfers, 99.), slot(&mut transfers, 99.)];
+            let start = &start;
+            move || {
+                start.wait();
                 for step in 0..4 {
                     let value = base + step as f32;
                     unsafe {
@@ -120,8 +131,42 @@ fn tensorrt_engines_run_prepared_peers_streams_and_replay() {
                         .unwrap();
                     assert!(error.to_string().contains("addresses changed"), "{error}");
                 }
+                session.close();
             }
+        };
+        let first = prepare_peer(session, 1.);
+        let mut second = prepare_peer(peer, 3.);
+        std::thread::scope(|scope| {
+            scope.spawn(first);
+            second();
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires the native TensorRT backend, GPU, and generated engines"]
+fn empty_outputs_accept_workspace_and_caller_destinations() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut data = tensorrt_fixture("dynamic");
+    let input = placed::<f32>(&[], &[0], MemoryLocation::Cuda { device_id: 0 }).unwrap();
+    let inputs = HashMap::from([("dynamic/input", input.view())]);
+    for dim in [-1, 0] {
+        // Reuse one engine to exercise both dynamic and prepared bindings.
+        for ports in ["inputs", "outputs"] {
+            data["models"]["dynamic"][ports][0]["shape"] = json!([dim]);
         }
+        let bundle = write_bundle(&data, directory.path());
+        let mut session = Session::open(&bundle, tensorrt_options()).unwrap();
+        let result = session.run(&inputs).unwrap();
+        assert_eq!(result.get("dynamic/output").unwrap().shape(), [0]);
+
+        let mut empty = *input.view().descriptor();
+        empty.data = std::ptr::null_mut();
+        // A zero-byte destination has no writable storage to borrow.
+        let target = unsafe { OutputBuffer::new(&empty).unwrap() };
+        session
+            .run_into(&inputs, &mut HashMap::from([("dynamic/output", target)]))
+            .unwrap();
     }
 }
 

@@ -340,6 +340,9 @@ that fixed dimensions agree; a mismatched engine is rejected before it runs.
 * Engines with shape inputs (integer inputs whose values set other tensors'
   shapes) are rejected. Outputs whose shape depends on input values, such as
   ``NonZero`` results, fail the call.
+* TensorRT's standard plugins are registered when the backend loads. Engines
+  that require an output to share writable storage with an input, such as an
+  in-place ``KVCacheUpdate`` layer, are rejected when the session opens.
 * Each peer from ``new_session()`` has its own execution context and shares the
   loaded engine.
 
@@ -418,8 +421,9 @@ when replay is disabled.
   flow are unsupported. Select the CUDA provider for a node when TensorRT can't
   run all of its operations. Disable replay for constant or input-forwarding
   outputs whose destination writes ONNX Runtime may skip.
-* **TensorRT engine capture:** The first call runs the engine normally, then
-  captures it for later calls.
+* **TensorRT engine capture:** On the first call, each session waits for any
+  caller-supplied stream, then runs and captures the node on a private stream.
+  Later calls launch the graph on the configured execution stream.
 * **Session lifecycle:** ``new_session`` is unavailable when an ONNX node replays;
   open an independent session instead. Peers of sessions that replay only
   ``trt`` nodes capture their own graphs. ``reset`` restores feedback without

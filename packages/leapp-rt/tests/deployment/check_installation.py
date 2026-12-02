@@ -71,11 +71,22 @@ def execute(backend, engine, device, inspect):
             assert "libonnxruntime" in mappings
             if device.startswith("cuda"):
                 assert "libonnxruntime_providers_cuda.so" in mappings
+        if backend == "tensorrt" and engine == "native":
+            assert "libnvinfer_plugin.so" in Path("/proc/self/maps").read_text()
         inspect()
     with peer:
         np.testing.assert_array_equal(
             np.from_dlpack(peer.run(inputs)[output]), expected
         )
+        if (
+            backend == "tensorrt"
+            and engine == "native"
+            and xp.cuda.runtime.getDeviceCount() > 1
+        ):
+            with xp.cuda.Device(1):
+                # Release the final context and shared engine on another device.
+                peer.close()
+                assert xp.cuda.runtime.getDevice() == 1
     np.testing.assert_array_equal(retained, expected)
     np.testing.assert_array_equal(
         xp.asnumpy(values) if xp is not np else values, [1, 2, 3, 4]

@@ -32,7 +32,7 @@ def generate(root, trtexec):
         ]
         if name == "dynamic":
             command += [
-                "--minShapes=input:1",
+                "--minShapes=input:0",
                 "--optShapes=input:2",
                 "--maxShapes=input:4",
             ]

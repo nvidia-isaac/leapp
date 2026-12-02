@@ -4,10 +4,9 @@
 
 // Native TensorRT engine backend for bundle nodes with backend `trt`.
 //
-// Each node deserializes its engine once; peers share it and own an execution
-// context, a stream (unless the session supplies one) and their buffers. The
-// engine's I/O tensors must match the declared ports by name, direction, dtype
-// and rank, which is checked when the session opens.
+// Each node deserializes its engine once. Peers share the engine and own their
+// execution contexts and buffers. The engine's I/O tensors must match the
+// declared ports by name, direction, dtype and rank when the session opens.
 //
 // - Execution uses optimization profile 0, like Triton's TensorRT adapter.
 //   Shape inputs and outputs whose shape depends on input values are rejected.
@@ -16,9 +15,10 @@
 // - Fixed bindings use the prepared path and bind the engine's buffers
 //   directly; misaligned dynamic inputs are staged.
 // - With LoadContext::cuda_graph_replay, the first run executes normally and
-//   then captures enqueueV3 as a CUDA graph; later runs launch that graph. The
-//   engine keeps binding addresses fixed and aligned.
+//   then captures enqueueV3 on a private stream. Later runs launch that graph
+//   on the configured stream with the same fixed, aligned bindings.
 
+#include <NvInferPlugin.h>
 #include <NvInferRuntime.h>
 #include <cuda_runtime_api.h>
 
@@ -28,6 +28,8 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -149,20 +151,31 @@ std::optional<DataType> data_type(nvinfer1::DataType type) {
 
 class DeviceGuard {
  public:
-  explicit DeviceGuard(int device) {
-    cuda(cudaGetDevice(&previous_), "query CUDA device");
-    if (previous_ != device) {
-      cuda(cudaSetDevice(device), "select CUDA device");
+  DeviceGuard(int device, std::nothrow_t) noexcept {
+    status_ = cudaGetDevice(&previous_);
+    if (status_ == cudaSuccess && previous_ != device) {
+      status_ = cudaSetDevice(device);
+      changed_ = status_ == cudaSuccess;
     }
   }
 
-  ~DeviceGuard() { cudaSetDevice(previous_); }
+  explicit DeviceGuard(int device) : DeviceGuard(device, std::nothrow) {
+    cuda(status_, "select CUDA device");
+  }
+
+  ~DeviceGuard() {
+    if (changed_) {
+      cudaSetDevice(previous_);
+    }
+  }
 
   DeviceGuard(const DeviceGuard&) = delete;
   DeviceGuard& operator=(const DeviceGuard&) = delete;
 
  private:
   int previous_ = 0;
+  cudaError_t status_;
+  bool changed_ = false;
 };
 
 // Growable device allocation reused across calls; cudaMalloc returns addresses
@@ -215,11 +228,20 @@ struct Engine {
   bool replay = false;
 
   ~Engine() {
-    cudaSetDevice(device);
+    DeviceGuard guard(device, std::nothrow);
     engine.reset();
     runtime.reset();
   }
 };
+
+// Older TensorRT headers predate engines with required I/O aliases.
+template <typename CudaEngine>
+const char* aliased_input(const CudaEngine& engine, const char* output) {
+  if constexpr (requires { engine.getAliasedInputTensor(output); }) {
+    return engine.getAliasedInputTensor(output);
+  }
+  return nullptr;
+}
 
 std::vector<Port> describe(const nvinfer1::ICudaEngine& engine,
                            std::span<const native::PortSpec> specs,
@@ -265,6 +287,13 @@ std::vector<Port> describe(const nvinfer1::ICudaEngine& engine,
     if (mode == TensorIOMode::kINPUT && engine.isShapeInferenceIO(name)) {
       fault(ErrorCode::kUnsupported, "TensorRT shape inputs are unsupported");
     }
+    if (mode == TensorIOMode::kOUTPUT) {
+      if (const char* input = aliased_input(engine, name)) {
+        fault(ErrorCode::kUnsupported,
+              std::string("requires writable storage shared with input ") +
+                  input + " but native inputs are read-only");
+      }
+    }
     if (engine.getTensorLocation(name) == nvinfer1::TensorLocation::kHOST) {
       fault(ErrorCode::kUnsupported,
             "host-resident engine tensors are unsupported");
@@ -290,6 +319,12 @@ std::shared_ptr<const Engine> load_engine(const native::LoadContext& context) {
     fail(ErrorCode::kNotFound, "load", "open TensorRT engine " + path);
   }
   const std::vector<char> blob((std::istreambuf_iterator<char>(file)), {});
+  static std::once_flag register_plugins;
+  std::call_once(register_plugins, [] {
+    if (!initLibNvInferPlugins(&Logger::instance(), "")) {
+      trt_fail("load", "register the standard TensorRT plugins");
+    }
+  });
   engine->runtime.reset(nvinfer1::createInferRuntime(Logger::instance()));
   if (!engine->runtime) {
     trt_fail("load", "create the TensorRT runtime");
@@ -342,26 +377,29 @@ class Plugin final : public native::BackendPlugin {
         owned_(engine_->outputs.size()),
         lent_(engine_->outputs.size()) {
     DeviceGuard guard(engine_->device);
-    context_.reset(engine_->engine->createExecutionContext());
-    if (!context_) {
+    std::unique_ptr<nvinfer1::IExecutionContext> context(
+        engine_->engine->createExecutionContext());
+    if (!context) {
       trt_fail("load", "create a TensorRT execution context");
     }
-    stream_ = engine_->stream;
-    if (!stream_) {
-      cuda(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking),
+    if (!engine_->stream || engine_->replay) {
+      cuda(cudaStreamCreateWithFlags(&owned_stream_, cudaStreamNonBlocking),
            "create TensorRT stream");
-      owned_stream_ = true;
     }
+    stream_ = engine_->stream ? engine_->stream : owned_stream_;
+    context_ = std::move(context);
   }
 
   ~Plugin() override {
-    cudaSetDevice(engine_->device);
+    DeviceGuard guard(engine_->device, std::nothrow);
     if (graph_) {
       cudaGraphExecDestroy(graph_);
     }
     context_.reset();
+    staged_.clear();
+    owned_.clear();
     if (owned_stream_) {
-      cudaStreamDestroy(stream_);
+      cudaStreamDestroy(owned_stream_);
     }
   }
 
@@ -410,7 +448,7 @@ class Plugin final : public native::BackendPlugin {
     if (engine_->replay) {
       replay(in, targets);
     } else {
-      execute(in, targets);
+      execute(in, targets, stream_);
     }
     return {};
   }
@@ -442,7 +480,7 @@ class Plugin final : public native::BackendPlugin {
       targets.at(binding.position) = &binding.tensor.descriptor();
     }
     DeviceGuard guard(engine_->device);
-    execute(in, targets);
+    execute(in, targets, stream_);
     // Supplied outputs were written; the others are lent.
     *result = native::DynamicOutputs(engine_->outputs.size());
     return {};
@@ -462,15 +500,20 @@ class Plugin final : public native::BackendPlugin {
   }
 
   void execute(std::span<const DLTensor* const> inputs,
-               std::span<const DLTensor* const> targets) {
+               std::span<const DLTensor* const> targets, cudaStream_t stream) {
     release_outputs();
-    bind_inputs(inputs);
-    bind_outputs(targets);
-    // The engine calls release_outputs() after failures, too.
-    if (!context_->enqueueV3(stream_)) {
-      trt_fail("execute", "enqueue the TensorRT engine");
+    try {
+      bind_inputs(inputs, stream);
+      bind_outputs(targets);
+      if (!context_->enqueueV3(stream)) {
+        trt_fail("execute", "enqueue the TensorRT engine");
+      }
+    } catch (...) {
+      // A staging copy or partial enqueue can still be using borrowed buffers.
+      cudaStreamSynchronize(stream);
+      throw;
     }
-    cuda(cudaStreamSynchronize(stream_), "synchronize TensorRT execution");
+    cuda(cudaStreamSynchronize(stream), "synchronize TensorRT execution");
   }
 
   // The engine checks before each run that binding addresses are unchanged,
@@ -478,18 +521,27 @@ class Plugin final : public native::BackendPlugin {
   void replay(std::span<const DLTensor* const> inputs,
               std::span<const DLTensor* const> targets) {
     if (graph_) {
-      cuda(cudaGraphLaunch(graph_, stream_), "launch the TensorRT CUDA graph");
-      cuda(cudaStreamSynchronize(stream_), "synchronize TensorRT execution");
+      const auto launched = cudaGraphLaunch(graph_, stream_);
+      const auto completed = cudaStreamSynchronize(stream_);
+      cuda(launched, "launch the TensorRT CUDA graph");
+      cuda(completed, "synchronize TensorRT execution");
       return;
     }
     // The first enqueue after binding applies TensorRT's deferred shape and
     // address updates. Run it outside the capture; its results are this call's.
-    execute(inputs, targets);
-    cuda(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal),
-         "begin TensorRT CUDA graph capture");
-    const bool enqueued = context_->enqueueV3(stream_);
+    // Peers can share a caller stream, including cudaStreamLegacy. Warm up and
+    // capture on this context's private stream. The warm-up finishes before
+    // return, and subsequent graph launches use the configured stream.
+    if (engine_->stream) {
+      cuda(cudaStreamSynchronize(stream_), "wait for the caller's CUDA stream");
+    }
+    execute(inputs, targets, owned_stream_);
+    cuda(
+        cudaStreamBeginCapture(owned_stream_, cudaStreamCaptureModeThreadLocal),
+        "begin TensorRT CUDA graph capture");
+    const bool enqueued = context_->enqueueV3(owned_stream_);
     cudaGraph_t graph = nullptr;
-    const auto ended = cudaStreamEndCapture(stream_, &graph);
+    const auto ended = cudaStreamEndCapture(owned_stream_, &graph);
     if (!enqueued) {
       if (graph) {
         cudaGraphDestroy(graph);
@@ -505,7 +557,8 @@ class Plugin final : public native::BackendPlugin {
     }
   }
 
-  void bind_inputs(std::span<const DLTensor* const> inputs) {
+  void bind_inputs(std::span<const DLTensor* const> inputs,
+                   cudaStream_t stream) {
     const auto& ports = engine_->inputs;
     if (inputs.size() != ports.size()) {
       fail(ErrorCode::kInternal, "execute", "input count mismatch");
@@ -526,7 +579,7 @@ class Plugin final : public native::BackendPlugin {
         auto* staged = staged_[i].reserve(bytes);
         if (bytes) {
           cuda(cudaMemcpyAsync(staged, address, bytes, cudaMemcpyDeviceToDevice,
-                               stream_),
+                               stream),
                "stage TensorRT input");
         }
         address = staged;
@@ -567,7 +620,11 @@ class Plugin final : public native::BackendPlugin {
                "output " + port.name + " has shape " + format(shape) +
                    ", but its destination has shape " + format(expected));
         }
-        address = target.data();
+        // Empty DLPack destinations can have a null pointer or a sentinel.
+        // TensorRT still needs a distinct device allocation for each output.
+        address = std::find(shape.begin(), shape.end(), 0) != shape.end()
+                      ? owned_[i].reserve(1)
+                      : target.data();
       } else {
         const auto dtype = native::dl_type(port.dtype);
         address = owned_[i].reserve(volume(shape) * dtype.bits / 8);
@@ -601,7 +658,7 @@ class Plugin final : public native::BackendPlugin {
   std::shared_ptr<const Engine> engine_;
   std::unique_ptr<nvinfer1::IExecutionContext> context_;
   cudaStream_t stream_ = nullptr;
-  bool owned_stream_ = false;
+  cudaStream_t owned_stream_ = nullptr;
   std::vector<DeviceBuffer> staged_;
   std::vector<DeviceBuffer> owned_;
   std::vector<std::optional<Descriptor>> lent_;

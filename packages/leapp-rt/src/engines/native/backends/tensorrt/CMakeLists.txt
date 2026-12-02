@@ -14,10 +14,13 @@ find_path(TENSORRT_INCLUDE_DIR NvInferRuntime.h
 find_library(TENSORRT_LIBRARY nvinfer
   HINTS "${TENSORRT_ROOT}/lib" "${TENSORRT_ROOT}/lib/${CMAKE_LIBRARY_ARCHITECTURE}"
   REQUIRED)
+find_library(TENSORRT_PLUGIN_LIBRARY nvinfer_plugin
+  HINTS "${TENSORRT_ROOT}/lib" "${TENSORRT_ROOT}/lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+  REQUIRED)
 add_subdirectory(../cxx native-backend-sdk)
 add_library(leapp_tensorrt_backend SHARED plugin.cc)
 target_link_libraries(leapp_tensorrt_backend PRIVATE
-  lrt::native_backend CUDA::cudart "${TENSORRT_LIBRARY}")
+  lrt::native_backend CUDA::cudart "${TENSORRT_LIBRARY}" "${TENSORRT_PLUGIN_LIBRARY}")
 target_include_directories(leapp_tensorrt_backend SYSTEM PRIVATE "${TENSORRT_INCLUDE_DIR}")
 target_compile_features(leapp_tensorrt_backend PRIVATE cxx_std_20)
 target_compile_options(leapp_tensorrt_backend PRIVATE -Wall -Wextra -Wno-unused-parameter)
