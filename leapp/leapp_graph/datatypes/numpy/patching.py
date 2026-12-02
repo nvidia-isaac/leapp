@@ -8,8 +8,62 @@
 import functools
 
 import numpy as np
+import torch
 
+from leapp.utils.logging import _get_logger
 from .._attribute_patching import AttributePatchRegistry
+from ..traced_data import TracedData
+from .aten_adapter import _failed_numpy_capture
+from .traced_np_array import TracedNpArray, _torch_dtype_for
+
+
+def _nested_array(original, data, args, kwargs):
+    """Record rectangular numeric construction without converting leaves to lists."""
+    active = []
+    TracedData._map_structure(
+        data,
+        lambda x: active.append(x) if isinstance(x, TracedData) and x.is_tracing else x,
+    )
+    if not active:
+        return original(TracedData.unwrap_traced_data(data), *args, **kwargs)
+    source = active[0]
+    source.validate_status((data,), kwargs)
+    # NumPy owns constructor validation, promotion, and eager allocation/layout.
+    result = original(TracedData.unwrap_traced_data(data), *args, **kwargs)
+    dtype = _torch_dtype_for(result.dtype)
+    tracer = source._context.tracer
+    if dtype is None:
+        message = (
+            f"NumPy {original.__name__}: unsupported constructor dtype {result.dtype}"
+        )
+        _get_logger().error(message)
+        proxy = tracer.create_proxy(
+            "call_function",
+            _failed_numpy_capture,
+            (message, *(x.proxy for x in active)),
+            {},
+        )
+        proxy.node.meta["leapp_capture_error"] = message
+    else:
+
+        def stack(value):
+            if isinstance(value, (list, tuple)) and value:
+                children = [stack(x) for x in value]
+                return tracer.create_proxy(
+                    "call_function", torch.stack, (tuple(x[0] for x in children),), {}
+                ), children[0][1] + 1
+            if isinstance(value, TracedData) and value.is_tracing:
+                return tracer.create_proxy(
+                    "call_method", "to", (value.proxy,), {"dtype": dtype}
+                ), value.data.ndim
+            value = TracedData.unwrap_traced_data(value)
+            constant = torch.from_numpy(np.array(value, dtype=result.dtype, copy=True))
+            return constant, constant.ndim
+
+        proxy, ndim = stack(data)
+        for _ in range(result.ndim - ndim):
+            proxy = tracer.create_proxy("call_method", "unsqueeze", (proxy, 0), {})
+    return TracedNpArray(result, source._name, source._context, proxy)
 
 
 class NumpyPatchBackend:
@@ -59,6 +113,8 @@ class NumpyPatchBackend:
         def patched(data, *args, **kwargs):
             from leapp.leapp_graph.datatypes import is_traced_type
 
+            if isinstance(data, (list, tuple)):
+                return _nested_array(original_func, data, args, kwargs)
             if not is_traced_type(data):
                 return original_func(data, *args, **kwargs)
 

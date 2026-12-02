@@ -257,6 +257,105 @@ def test_conversion_patches_during_capture():
     )
 
 
+@pytest.fixture
+def numpy_constructor_patch(request):
+    patch = NumpyPatchBackend()
+    patch.install()
+    request.addfinalizer(patch.uninstall)
+
+
+@pytest.mark.parametrize("constructor", [np.array, np.asarray])
+@pytest.mark.parametrize(
+    "case", ["list", "nested", "mixed", "dtype", "scalar", "empty"]
+)
+def test_nested_numpy_constructor(constructor, case, numpy_constructor_patch):
+    # Resolve after installation: the parameter names the original NumPy function.
+    constructor = getattr(np, constructor.__name__)
+    x = np.array([1.25, -2.0, 3.5], dtype=np.float32)
+    y = np.array([16777217, -3, 4], dtype=np.int64)
+    if case == "scalar":
+        x, y = x.reshape(-1)[:1].reshape(()), y[:1].reshape(())
+    elif case == "empty":
+        x, y = x[:0], y[:0]
+
+    def operation(a, b):
+        if case == "nested":
+            return constructor(((a, b), (b, a)))
+        if case == "mixed":
+            return constructor([a, b, [0.1, 2.2, 3.3]])
+        if case == "dtype":
+            return constructor([a, b], dtype=np.float32, order="F")
+        if case == "empty":
+            return constructor([a, b, []])
+        return constructor([a, b])
+
+    ctx = TracedTensorNode("nested_constructor")
+    tx, ty = ctx.create_input(x.copy(), "x"), ctx.create_input(y.copy(), "y")
+    result = operation(tx, ty)
+    np.testing.assert_array_equal(result.data, operation(x, y))
+    assert result.dtype == operation(x, y).dtype
+    result += 1
+    ctx.compile_trace({"x": tx, "y": ty, "constructed": result})
+    for fresh_x, fresh_y in ((x + 2, y - 3), (-x, y + 5)):
+        fresh_x, fresh_y = (
+            np.asarray(fresh_x, dtype=x.dtype),
+            np.asarray(fresh_y, dtype=y.dtype),
+        )
+        actual_x, actual_y, actual = ctx.m(
+            torch.from_numpy(fresh_x), torch.from_numpy(fresh_y)
+        )
+        torch.testing.assert_close(actual_x, torch.from_numpy(fresh_x))
+        torch.testing.assert_close(actual_y, torch.from_numpy(fresh_y))
+        torch.testing.assert_close(
+            actual, torch.from_numpy(operation(fresh_x, fresh_y) + 1)
+        )
+
+
+def test_nested_constructor_contexts_and_transit(numpy_constructor_patch):
+    one, two = TracedTensorNode("one"), TracedTensorNode("two")
+    x = one.create_input(np.ones(3, dtype=np.float32), "x")
+    y = two.create_input(np.ones(3, dtype=np.float32) * 2, "y")
+    with pytest.raises(Exception, match="multiple .* contexts"):
+        np.array([x, y])
+    one.compile_trace({"x": x})
+    result = np.array([x, y])  # The first leaf is inactive; the second owns capture.
+    two.compile_trace({"y": result})
+    torch.testing.assert_close(
+        two.m(torch.full((3,), 4.0)), torch.tensor([[1.0] * 3, [4.0] * 3])
+    )
+    assert type(np.array([x, x])) is np.ndarray
+    assert type(np.array([[1, 2], [3, 4]])) is np.ndarray
+
+
+@pytest.mark.parametrize("dependent", [None, False, True])
+def test_nested_constructor_unsupported_dtype_is_deferred(
+    dependent, numpy_constructor_patch
+):
+    ctx = TracedTensorNode("unsupported_constructor")
+    x = ctx.create_input(np.ones(3, dtype=np.float32), "x")
+    unused = np.array([x, x + 1], dtype=object)
+    assert unused.dtype == object
+    if dependent is None:
+        ctx.compile_trace({"x": x + 1})
+        torch.testing.assert_close(ctx.m(torch.full((3,), 4.0)), torch.full((3,), 5.0))
+    else:
+        error = NotImplementedError if dependent else TypeError
+        message = (
+            "declared output depends on a failed capture"
+            if dependent
+            else "numpy.object_"
+        )
+        with pytest.raises(error, match=message):
+            ctx.compile_trace({"y": unused.astype(np.float32) if dependent else unused})
+
+
+def test_nested_constructor_native_shape_errors(numpy_constructor_patch):
+    ctx = TracedTensorNode("ragged_constructor")
+    x = ctx.create_input(np.ones(3, dtype=np.float32), "x")
+    with pytest.raises(ValueError, match="inhomogeneous"):
+        np.array([x, [1, 2]])
+
+
 def test_public_lifecycle_export_and_replay(tmp_path):
     x = np.arange(1, 7, dtype=np.float32).reshape(2, 3)
     leapp.start(name="numpy_aten", save_path=str(tmp_path))

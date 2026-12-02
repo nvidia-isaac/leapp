@@ -1470,6 +1470,12 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                             "tensor": torch.tensor(x, dtype=torch.float64),
                             "as_tensor": torch.as_tensor(x, dtype=torch.float64),
                             "array": np.array(x, dtype=np.float64, ndmin=2),
+                            "nested": np.array(
+                                ((x, x + 1), (x + 2, [0.1, 2.2, 3.3])),
+                                dtype=np.float64,
+                                ndmin=4,
+                            ),
+                            "nested_asarray": np.asarray([np.array(x), x + 3]),
                         },
                         export_with=backend,
                     )
@@ -1494,6 +1500,28 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     )
                     torch.testing.assert_close(
                         actual["constructor/array"], fresh.double().unsqueeze(0)
+                    )
+                    torch.testing.assert_close(
+                        actual["constructor/nested"],
+                        torch.stack(
+                            (
+                                torch.stack((fresh.double(), (fresh + 1).double())),
+                                torch.stack(
+                                    (
+                                        (fresh + 2).double(),
+                                        torch.tensor(
+                                            [0.1, 2.2, 3.3], dtype=torch.float64
+                                        ),
+                                    )
+                                ),
+                            )
+                        ).unsqueeze(0),
+                        rtol=0,
+                        atol=0,
+                    )
+                    torch.testing.assert_close(
+                        actual["constructor/nested_asarray"],
+                        torch.stack((fresh, fresh + 3)),
                     )
 
     def test_runtime_numpy_mask_assignment(self):
