@@ -32,10 +32,9 @@ pub(super) fn bundle(backend: &str, name: &str, device: ExecutionDevice) -> Bund
 }
 
 fn engine(bundle: &Bundle, device: ExecutionDevice) -> NativeEngine {
-    NativeEngine::load(
+    load_engine(
         bundle,
-        &Graph::new(bundle).unwrap(),
-        &SessionOptions {
+        SessionOptions {
             engine: crate::EngineKind::Native,
             device,
             ..Default::default()
@@ -206,7 +205,7 @@ fn nativert_peers_preserve_shared_persistent_state() {
             ExecutionDevice::Cuda { device_id } => MemoryLocation::Cuda { device_id },
         };
         let bundle = bundle("pt2", "stateful", device);
-        let mut parent = Session::open(
+        let mut parent = support::open(
             &bundle,
             SessionOptions {
                 engine: crate::EngineKind::Native,
@@ -284,7 +283,7 @@ fn torch_bounded_shapes_and_supplied_outputs_recover_after_errors() {
             }
             // Recompile the edited contracts, as loading does.
             crate::bundle::shapes::compile(description).unwrap();
-            let original = Session::open(
+            let original = support::open(
                 &bundle,
                 SessionOptions {
                     device,
@@ -359,7 +358,7 @@ fn torch_bounded_shapes_and_supplied_outputs_recover_after_errors() {
 fn nativert_input_mutation_is_isolated_across_concurrent_sessions() {
     for device in devices() {
         let bundle = bundle("pt2", "mutating", device);
-        let session = Session::open(
+        let session = support::open(
             &bundle,
             SessionOptions {
                 engine: crate::EngineKind::Native,
@@ -468,7 +467,7 @@ fn torch_scalars_empty_tensors_and_dynamic_dtype_transport() {
 fn retained_inputs_and_pt2_buffer_updates_preserve_model_state() {
     for device in devices() {
         let saved = bundle("jit", "retaining", device);
-        let mut session = Session::open(
+        let mut session = support::open(
             &saved,
             SessionOptions {
                 engine: crate::EngineKind::Native,
@@ -496,7 +495,7 @@ fn retained_inputs_and_pt2_buffer_updates_preserve_model_state() {
             previous = data;
         }
         let stateful = bundle("pt2", "stateful", device);
-        let mut session = Session::open(
+        let mut session = support::open(
             &stateful,
             SessionOptions {
                 engine: crate::EngineKind::Native,
@@ -539,7 +538,7 @@ fn nativert_places_archive_weights_on_the_selected_device() {
         (ExecutionDevice::Cuda { device_id: 0 }, ExecutionDevice::Cpu),
     ] {
         let bundle = bundle("pt2", "weighted", exported);
-        let mut session = Session::open(
+        let mut session = support::open(
             &bundle,
             SessionOptions {
                 engine: crate::EngineKind::Native,

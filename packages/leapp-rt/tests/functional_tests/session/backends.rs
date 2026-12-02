@@ -215,7 +215,7 @@ fn unrelated_backends_do_not_affect_onnx_execution() {
             devices.push(ExecutionDevice::Cuda { device_id: 0 });
         }
         for device in devices {
-            let mut session = Session::open(
+            let mut session = support::open(
                 &bundle,
                 SessionOptions {
                     device,

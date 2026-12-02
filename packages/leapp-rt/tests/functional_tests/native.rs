@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::engines::tests::support::{placed, TestTensor};
+use crate::engines::tests::support::{self, cuda_provider, placed, TestTensor};
 use crate::{ErrorCode, Session};
 use serde_json::{json, Value};
 use std::{collections::HashMap, fs, path::PathBuf};
@@ -12,6 +12,16 @@ fn execution_location(engine: &NativeEngine) -> MemoryLocation {
         ExecutionDevice::Cpu => MemoryLocation::Cpu,
         ExecutionDevice::Cuda { device_id } => MemoryLocation::Cuda { device_id },
     }
+}
+
+/// `NativeEngine::load` with ONNX nodes kept on the CUDA provider; see
+/// `support::cuda_provider`.
+fn load_engine(bundle: &Bundle, options: SessionOptions) -> Result<NativeEngine, RuntimeError> {
+    NativeEngine::load(
+        bundle,
+        &Graph::new(bundle).unwrap(),
+        &cuda_provider(options),
+    )
 }
 
 fn fixtures() -> PathBuf {
@@ -106,10 +116,9 @@ fn assert_private_peer(engine: &NativeEngine) -> NativeEngine {
 fn onnx_peers_share_models_and_run_with_independent_workspaces() {
     for device in devices() {
         let bundle = Bundle::open(fixtures().join("slice.yaml")).unwrap();
-        let engine = NativeEngine::load(
+        let engine = load_engine(
             &bundle,
-            &Graph::new(&bundle).unwrap(),
-            &SessionOptions {
+            SessionOptions {
                 engine: crate::EngineKind::Native,
                 device,
                 ..Default::default()
@@ -217,10 +226,9 @@ fn fixed_buffers_and_ort_metadata_survive_changing_cpu_and_cuda_controls() {
         .reverse();
     let bundle = write_bundle(&data, directory.path());
     for device in devices() {
-        let engine = NativeEngine::load(
+        let engine = load_engine(
             &bundle,
-            &Graph::new(&bundle).unwrap(),
-            &SessionOptions {
+            SessionOptions {
                 engine: crate::EngineKind::Native,
                 device,
                 ..Default::default()
@@ -312,7 +320,7 @@ fn onnx_port_names_and_metadata_are_validated_at_load() {
                 data["pipeline"][ports]["slice"][index] = value;
             }
             let bundle = write_bundle(&data, directory.path());
-            let error = Session::open(
+            let error = support::open(
                 &bundle,
                 SessionOptions {
                     engine: crate::EngineKind::Native,
@@ -333,10 +341,9 @@ fn onnx_port_names_and_metadata_are_validated_at_load() {
 fn forward_edges_and_feedback_use_existing_fixed_storage() {
     let bundle = Bundle::open(fixtures().join("policy.yaml")).unwrap();
     for device in devices() {
-        let engine = NativeEngine::load(
+        let engine = load_engine(
             &bundle,
-            &Graph::new(&bundle).unwrap(),
-            &SessionOptions {
+            SessionOptions {
                 engine: crate::EngineKind::Native,
                 device,
                 ..Default::default()
@@ -357,10 +364,9 @@ fn forward_edges_and_feedback_use_existing_fixed_storage() {
         drop(workspace);
 
         let bundle = Bundle::open(fixtures().join("feedback.yaml")).unwrap();
-        let engine = NativeEngine::load(
+        let engine = load_engine(
             &bundle,
-            &Graph::new(&bundle).unwrap(),
-            &SessionOptions {
+            SessionOptions {
                 device,
                 ..Default::default()
             },
@@ -404,10 +410,9 @@ fn private_terminal_outputs_are_not_published() {
         data["pipeline"]["data_flow"] = json!({"arithmetic/difference": []});
         data["pipeline"]["outputs"] = json!({"arithmetic": ["sum"]});
         let bundle = write_bundle(&data, directory.path());
-        let engine = NativeEngine::load(
+        let engine = load_engine(
             &bundle,
-            &Graph::new(&bundle).unwrap(),
-            &SessionOptions {
+            SessionOptions {
                 engine: crate::EngineKind::Native,
                 device,
                 ..Default::default()
@@ -443,10 +448,9 @@ fn scalar_and_empty_outputs_use_the_prepared_path() {
             ("empty", &[][..], &[0][..]),
         ] {
             let bundle = Bundle::open(fixtures().join(format!("{name}.yaml"))).unwrap();
-            let engine = NativeEngine::load(
+            let engine = load_engine(
                 &bundle,
-                &Graph::new(&bundle).unwrap(),
-                &SessionOptions {
+                SessionOptions {
                     engine: crate::EngineKind::Native,
                     device,
                     ..Default::default()
@@ -504,7 +508,7 @@ fn new_sessions_and_reset_do_not_reopen_models_or_external_weights() {
         let directory = tempfile::tempdir().unwrap();
         let data = policy_copy(directory.path());
         let bundle = write_bundle(&data, directory.path());
-        let mut original = Session::open(
+        let mut original = support::open(
             &bundle,
             SessionOptions {
                 engine: crate::EngineKind::Native,
@@ -552,7 +556,7 @@ fn unsupported_backends_are_rejected_before_any_model_is_loaded() {
         data["models"]["preprocess"]["parameters"]["backend"] = json!(backend);
         let bundle = write_bundle(&data, directory.path());
         for device in devices() {
-            let error = Session::open(
+            let error = support::open(
                 &bundle,
                 SessionOptions {
                     engine: crate::EngineKind::Native,
@@ -606,7 +610,7 @@ fn dynamic_outputs_feed_fixed_and_dynamic_nodes_and_recover_after_shape_errors()
         data["models"]["fixed"]["inputs"][0]["shape"] = json!(output_shape);
         data["models"]["last"]["inputs"][0]["shape"] = json!([4]);
         let bundle = write_bundle(&data, directory.path());
-        let mut session = Session::open(
+        let mut session = support::open(
             &bundle,
             SessionOptions {
                 engine: crate::EngineKind::Native,
@@ -673,7 +677,7 @@ fn bounded_outputs_validate_downstream_shapes_before_execution() {
         data["pipeline"]["data_flow"] = json!({"dynamic/output":["consumer/input"]});
         data["pipeline"]["outputs"] = json!({"consumer":["output"]});
         let bundle = write_bundle(&data, directory.path());
-        let mut session = Session::open(
+        let mut session = support::open(
             &bundle,
             SessionOptions {
                 device,
@@ -714,7 +718,7 @@ fn onnx_outputs_are_forwarded_or_lent_without_copies() {
                 device,
                 ..Default::default()
             };
-            NativeEngine::load(bundle, &Graph::new(bundle).unwrap(), &options).unwrap()
+            load_engine(bundle, options).unwrap()
         };
         // Prepared: a published intermediate reaches its consumer without a copy back.
         let engine = load(&policy);

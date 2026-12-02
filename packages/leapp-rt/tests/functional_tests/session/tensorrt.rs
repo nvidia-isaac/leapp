@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::support;
-use lrt::{Bundle, ExecutionDevice, MemoryLocation, Session, SessionOptions};
+use lrt::{Bundle, ExecutionDevice, MemoryLocation, SessionOptions};
 use std::{env, path::PathBuf};
 use support::{placed, TestTensor};
 
@@ -33,7 +33,7 @@ fn locations() -> [MemoryLocation; 2] {
 #[ignore = "requires TensorRT backend, GPU, and generated engines"]
 fn ensembles_support_host_and_device_buffers_and_retained_results() {
     for name in ["policy", "mixed"] {
-        let runtime = Session::open(&bundle(name), options()).unwrap();
+        let runtime = support::open(&bundle(name), options()).unwrap();
 
         let mut retained = None;
         for location in locations() {
@@ -41,7 +41,7 @@ fn ensembles_support_host_and_device_buffers_and_retained_results() {
             let bias = placed(&[10f32, 20., 30., 40.], &[4], location).unwrap();
             let mut options = options();
             options.output_placement.default_location = Some(location);
-            let mut session = Session::open(runtime.bundle(), options).unwrap();
+            let mut session = support::open(runtime.bundle(), options).unwrap();
             let result = session
                 .run(&std::collections::HashMap::from([
                     ("preprocess/observation", observation.view()),
@@ -65,7 +65,7 @@ fn ensembles_support_host_and_device_buffers_and_retained_results() {
 #[test]
 #[ignore = "requires TensorRT backend, GPU, and generated engines"]
 fn dynamic_profile_bounds_report_errors_without_poisoning_session() {
-    let runtime = Session::open(&bundle("dynamic"), options()).unwrap();
+    let runtime = support::open(&bundle("dynamic"), options()).unwrap();
     let mut session = runtime.new_session().unwrap();
     // Triton uses optimization profile 0.
     for size in [1, 2, 4, 9, 4] {

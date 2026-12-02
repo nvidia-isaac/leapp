@@ -220,8 +220,9 @@ a compatible NVIDIA driver, rather than the exporter environment or build tools.
 
       Backend wheels include the required SDK libraries. Torch backends do not
       require the Python ``torch`` package. Embedded Warp operators still need
-      Pixi or manual adapter installation. Installing TensorRT enables its
-      libraries; configure individual ONNX nodes using :doc:`session_options`.
+      Pixi or manual adapter installation. ONNX nodes on CUDA use TensorRT by
+      default: install the ``tensorrt`` extra, or select the CUDA provider for
+      every node as described in :ref:`runtime-node-options`.
 
       Backend wheels are discovered when a session opens and need neither Pixi
       activation nor ``LD_LIBRARY_PATH``. Explicit ``LEAPP_NATIVE_BACKENDS`` or
@@ -234,7 +235,10 @@ a compatible NVIDIA driver, rather than the exporter environment or build tools.
       The consumer generator selects the required packages from a matching local
       channel. Add ``--cuda`` for ONNX CUDA execution, ``--onnx-tensorrt`` for
       TensorRT acceleration, or ``--warp onnx`` for embedded Warp operators.
-      ONNX TensorRT and Warp both require ``--cuda``. Select multiple models with, for example,
+      ONNX TensorRT and Warp both require ``--cuda``. ONNX nodes on CUDA use
+      TensorRT by default; without ``--onnx-tensorrt``, select the CUDA provider
+      for every node as described in :ref:`runtime-node-options`. Select multiple
+      models with, for example,
       ``--backends onnx torchscript nativert``. Omit GPU options and use a CPU-only
       ONNX channel when CUDA is unnecessary.
 

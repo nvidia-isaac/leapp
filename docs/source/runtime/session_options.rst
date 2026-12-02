@@ -5,7 +5,8 @@ Set options when opening the session. Peers created by ``new_session`` inherit
 those options; CUDA graph replay sessions require an independent session instead
 of a peer. Per-call output buffers are configured on the run operation.
 Defaults use CPU execution, preserve each output's backend storage location, and
-use ordinary ONNX execution with internally managed CUDA streams when needed.
+use internally managed CUDA streams when needed. On CUDA, ONNX nodes run through
+TensorRT and cache its engines beside the bundle; see :ref:`runtime-node-options`.
 
 Placement and execution options
 -------------------------------
@@ -34,17 +35,21 @@ Placement and execution options
        overrides the default location. An unset value preserves backend placement
        for that output even when the default requests a transfer. Unknown names
        fail session construction. Caller-supplied buffers choose their own locations.
-   * - ONNX TensorRT acceleration
-     - ``onnx_tensorrt`` in all languages
-     - Empty by default. Maps ONNX node names to string-valued provider options.
-       An entry enables TensorRT; an empty parameter map uses SDK defaults.
-       Nodes absent from the map retain ordinary execution. Requires CUDA.
-   * - ONNX CUDA graph replay
+   * - Default node options
+     - ``options`` in all languages
+     - Empty by default. String options for every node; each node takes the
+       keys its backend defines. See :ref:`runtime-node-options`.
+   * - Node options
+     - ``node_options`` in all languages
+     - Empty by default. Maps node names to string options interpreted by each
+       node's backend, replacing default node options with the same key; see
+       :ref:`runtime-node-options`. ONNX nodes can select the CUDA provider
+       instead of TensorRT or configure either provider.
+   * - CUDA graph replay
      - ``cuda_graph_replay`` in all languages
-     - Empty by default. Select ONNX node names for CUDA graph replay. Uses the
-       CUDA provider unless the node is also listed in ``onnx_tensorrt``. Requires
-       fixed CUDA bindings and caller-owned public outputs; see
-       :ref:`runtime-cuda-graph-replay`.
+     - Empty by default. Selects node names whose backend replays a captured
+       CUDA graph. Requires fixed CUDA bindings and caller-owned public outputs;
+       see :ref:`runtime-cuda-graph-replay`.
    * - Caller-owned CUDA streams
      - Not exposed / not exposed / ``cuda_streams``
      - Empty by default. Rust maps CUDA device IDs to borrowed stream handles.
@@ -105,18 +110,102 @@ CPU-buffer examples in :doc:`getting_started`.
          };
 
 
-ONNX TensorRT options
----------------------
+.. _runtime-node-options:
 
-Set ``SessionOptions.onnx_tensorrt`` to a map from ONNX node names to
-string-valued provider options. CUDA execution is required. Each entry enables
-TensorRT for that node; an empty option map uses provider defaults. Unknown
-nodes and non-ONNX models are rejected.
+Node options
+------------
+
+Set ``SessionOptions.node_options`` to a map from node names to string-valued
+options interpreted by each node's backend; nodes without an entry use the
+default options described below and their backend's defaults. Keys are ``name`` or ``namespace.name``. Each backend
+defines its keys and namespaces: bare keys are settings the backend interprets,
+and namespaces, which can nest as in ``ort.tensorrt``, group options for the
+backend's own library. Unknown nodes, keys, and namespaces are rejected when the
+session opens. ONNX is currently the only backend that accepts options.
+
+ONNX node options require CUDA execution:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Key
+     - Behavior
+   * - ``execution_provider``
+     - ``tensorrt`` (default) or ``cuda``. TensorRT falls back to the CUDA
+       provider for operations it does not run and requires its libraries; see
+       :doc:`installation`. ``cuda`` uses the CUDA provider alone; select it for
+       a node when TensorRT can't build an engine for it.
+   * - ``ort.tensorrt.<option>``
+     - ONNX Runtime TensorRT provider option, such as ``trt_fp16_enable``,
+       forwarded unchanged; requires ``tensorrt``. It overrides the engine cache
+       defaults below.
+   * - ``ort.cuda.<option>``
+     - ONNX Runtime CUDA provider option, forwarded unchanged. It also applies
+       when the CUDA provider is TensorRT's fallback.
+
+Within the namespaces, ``device_id``, ``user_compute_stream``, and
+``has_user_compute_stream`` are controlled by session options, and
+``trt_cuda_graph_enable`` and ``enable_cuda_graph`` by
+:ref:`cuda_graph_replay <runtime-cuda-graph-replay>`; setting them is rejected.
+Keys and values must not contain NUL.
+
+``SessionOptions.options`` sets defaults for every node in the same form. Each
+node takes the keys its backend defines, and its ``node_options`` entry replaces
+keys with the same name. A node that selects the CUDA provider itself skips
+inherited ``ort.tensorrt.`` options. Default options follow the same device and
+engine rules as node options, and a key that no backend defines is rejected even
+when the bundle has no node that uses it.
+
+This example keeps every ONNX node on the CUDA provider except ``control``:
+
+.. tab-set::
+
+   .. tab-item:: Python
+      :sync: python
+
+      .. code-block:: python
+
+         options = lrt.SessionOptions(
+             device="cuda:0",
+             options={"execution_provider": "cuda"},
+             node_options={"control": {"execution_provider": "tensorrt"}},
+         )
+
+   .. tab-item:: C++
+      :sync: cpp
+
+      .. code-block:: cpp
+
+         lrt::SessionOptions options;
+         options.device = lrt::ExecutionDevice::kCuda;
+         options.device_id = 0;
+         options.options["execution_provider"] = "cuda";
+         options.node_options["control"]["execution_provider"] = "tensorrt";
+
+   .. tab-item:: Rust
+      :sync: rust
+
+      .. code-block:: rust
+
+         use std::collections::HashMap;
+
+         let options = lrt::SessionOptions {
+             device: lrt::ExecutionDevice::Cuda { device_id: 0 },
+             options: HashMap::from([("execution_provider".into(), "cuda".into())]),
+             node_options: HashMap::from([(
+                 "control".into(),
+                 HashMap::from([("execution_provider".into(), "tensorrt".into())]),
+             )]),
+             ..Default::default()
+         };
 
 Use the documentation matching your installed ONNX Runtime and TensorRT versions:
 
 * `ONNX Runtime TensorRT provider reference
   <https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html#execution-provider-options>`_
+  and `CUDA provider reference
+  <https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html>`_
   for option names, accepted values, defaults, and compatibility requirements.
 * `NVIDIA TensorRT documentation
   <https://docs.nvidia.com/deeplearning/tensorrt/latest/>`_
@@ -130,8 +219,39 @@ AutoCast before deployment, as described in the
 Precision is encoded in the model rather than selected by a session provider
 option. Use a compatible ONNX Runtime and TensorRT combination.
 
-These snippets enable TensorRT and engine caching for the getting-started node;
-they do not change the model's precision:
+TensorRT engine cache
+~~~~~~~~~~~~~~~~~~~~~
+
+Building a TensorRT engine can take minutes, so by default the runtime caches
+engines in a ``leapp-cache`` folder beside the bundle YAML:
+
+.. code-block:: text
+
+   my_bundle/
+     pipeline.yaml
+     control.onnx
+     leapp-cache/
+       README.txt
+       control/              one folder per ONNX node
+         tensorrt/
+           MODEL.txt         the model these engines were built from
+           *.engine
+           *.profile
+
+Deleting ``leapp-cache`` or a node's folder is always safe; the next session
+rebuilds the engines. Delete it after changing TensorRT options, upgrading
+TensorRT or ONNX Runtime, or a failed engine build. Re-exporting a bundle needs
+no cleanup: the runtime clears a node's engines when its model files change.
+Leave ``leapp-cache`` out of copies and version control.
+
+If the folder can't be created, for example in a read-only bundle, the session
+doesn't open. ``ort.tensorrt.trt_engine_cache_path`` selects another folder,
+which the runtime never clears, and ``ort.tensorrt.trt_engine_cache_enable``
+set to ``0`` turns caching off. Set in ``options``, they apply to every
+TensorRT node; ONNX Runtime names engines after the model file and tensor
+names, so nodes whose model files share a name need their own folders.
+
+These snippets move the getting-started node's cache to an application folder:
 
 .. tab-set::
 
@@ -142,9 +262,8 @@ they do not change the model's precision:
 
          options = lrt.SessionOptions(
              device="cuda:0",
-             onnx_tensorrt={"control": {
-                 "trt_engine_cache_enable": "1",
-                 "trt_engine_cache_path": "/var/cache/my-app/control",
+             node_options={"control": {
+                 "ort.tensorrt.trt_engine_cache_path": "/var/cache/my-app/control",
              }},
          )
 
@@ -156,9 +275,8 @@ they do not change the model's precision:
          lrt::SessionOptions options;
          options.device = lrt::ExecutionDevice::kCuda;
          options.device_id = 0;
-         options.onnx_tensorrt["control"] = {
-             {"trt_engine_cache_enable", "1"},
-             {"trt_engine_cache_path", "/var/cache/my-app/control"},
+         options.node_options["control"] = {
+             {"ort.tensorrt.trt_engine_cache_path", "/var/cache/my-app/control"},
          };
 
    .. tab-item:: Rust
@@ -168,61 +286,49 @@ they do not change the model's precision:
 
          let options = lrt::SessionOptions {
              device: lrt::ExecutionDevice::Cuda { device_id: 0 },
-             onnx_tensorrt: std::collections::HashMap::from([
+             node_options: std::collections::HashMap::from([
                  ("control".into(), std::collections::HashMap::from([
-                     ("trt_engine_cache_enable".into(), "1".into()),
-                     ("trt_engine_cache_path".into(), "/var/cache/my-app/control".into()),
+                     ("ort.tensorrt.trt_engine_cache_path".into(), "/var/cache/my-app/control".into()),
                  ])),
              ]),
              ..Default::default()
          };
 
-
-``device_id``, ``user_compute_stream``, and ``has_user_compute_stream`` are
-controlled by session options and cannot be set in the provider map. Keys and
-values must not contain NUL. ``trt_cuda_graph_enable=1`` (or ``true``) also enables
-replay for a TensorRT-configured node; it has the same buffer and lifecycle
-requirements as ``cuda_graph_replay``. ``0`` and ``false`` disable that provider
-option; other values are rejected. Replay is off unless explicitly requested.
-
 Optimization profiles
 ~~~~~~~~~~~~~~~~~~~~~
 
 TensorRT builds each engine for an optimization profile: MIN, OPT and MAX values
-for every dynamic dimension and every shape input, an integer input whose values
-set other tensors' shapes. Set it with ``trt_profile_min_shapes``,
-``trt_profile_opt_shapes`` and ``trt_profile_max_shapes``, using public input
-names: dimensions for ordinary inputs and values for shape inputs, for example
-``data:12,grid:1x2x6``.
+for every dynamic dimension and shape input (an integer input whose values set
+other tensors' shapes). Set it with ``ort.tensorrt.trt_profile_min_shapes``,
+``ort.tensorrt.trt_profile_opt_shapes`` and
+``ort.tensorrt.trt_profile_max_shapes``, giving dimensions for ordinary inputs
+and values for shape inputs by public input name: ``data:12,grid:1x2x6``.
 
-Without these options, ONNX Runtime infers the profile from the inputs it
-receives:
+Otherwise ONNX Runtime builds the engine on the first run and rebuilds it when
+an input falls outside the range seen so far. It widens each dimension and
+value separately, so the profile can combine values that never occurred
+together, and the rebuild fails with
+``kOPT values for profile 0 violate shape constraints`` when that combination
+isn't a valid input. For example, grids ``1x2x6`` (12 data elements), ``1x3x8``
+(24) and ``1x4x4`` (16) widen the grid's MAX to ``1x4x8`` while the data's MAX
+stays 24.
 
-* It builds the engine on the first run and rebuilds it during a later run when
-  a dimension or shape value falls outside the range seen so far.
-* It widens each dimension and value separately, so the profile can combine
-  values that never occurred together. The rebuild fails with
-  ``kOPT values for profile 0 violate shape constraints`` when that combination
-  isn't a valid input. For example, grids ``1x2x6`` (12 data elements),
-  ``1x3x8`` (24) and ``1x4x4`` (16) widen the grid's MAX to ``1x4x8`` while the
-  data's MAX stays 24.
-
-Set an explicit profile when inputs can change in different directions, or when
-rebuilding during inference is too slow:
-
-* Make MIN and MAX valid inputs for the model, and keep inputs within them.
-* Use the same OPT and MAX values for int64 shape inputs. ONNX Runtime applies
-  the two in the wrong order.
+Set a profile when inputs can change in different directions or rebuilding
+during inference is too slow. Make MIN and MAX valid inputs and keep inputs
+within them, and give int64 shape inputs the same OPT and MAX values, because
+ONNX Runtime applies the two in the wrong order.
 
 .. _runtime-cuda-graph-replay:
 
 ONNX CUDA graph replay
 ----------------------
 
-CUDA graph replay reduces repeated launch work for selected ONNX nodes. Enable
-it with ``cuda_graph_replay`` using node names, not qualified port names. It
-uses the CUDA provider by default; nodes also listed in ``onnx_tensorrt`` use
-TensorRT instead. An unknown node, a non-ONNX model, or CPU execution is rejected.
+CUDA graph replay reduces repeated launch work for selected nodes. Enable it
+with ``cuda_graph_replay`` using node names, not qualified port names. ONNX is
+currently the only backend that supports replay: it uses TensorRT, or the CUDA
+provider when the node's ``execution_provider`` option is ``cuda``. An
+unknown node, another backend, CPU execution, or the Triton engine is rejected
+when the session opens. Replay is off unless explicitly requested.
 
 .. tab-set::
 
@@ -280,7 +386,8 @@ when replay is disabled.
 * **Capture:** ONNX Runtime captures on the first call. Perform initial captures
   serially, with no concurrent CUDA work on other host threads. All operations
   must run on the selected GPU provider; fallback regions and control flow are
-  unsupported. Disable replay for constant or input-forwarding outputs whose
+  unsupported. Select the CUDA provider for a node when TensorRT can't run all
+  of its operations. Disable replay for constant or input-forwarding outputs whose
   destination writes ONNX Runtime may skip.
 * **Session lifecycle:** ``new_session`` is unavailable when replay is enabled;
   open an independent session instead. ``reset`` restores feedback without

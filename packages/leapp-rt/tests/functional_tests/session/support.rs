@@ -14,6 +14,28 @@ pub fn engine() -> lrt::EngineKind {
     }
 }
 
+/// Keeps ONNX nodes on CUDA on ONNX Runtime's CUDA provider through
+/// `SessionOptions::options`, unless the test sets another default or a node
+/// selects TensorRT itself. Suites that don't test TensorRT keep their coverage,
+/// skip engine builds, and leave the bundle's engine cache alone.
+pub fn cuda_provider(mut options: lrt::SessionOptions) -> lrt::SessionOptions {
+    if matches!(options.device, lrt::ExecutionDevice::Cuda { .. }) {
+        options
+            .options
+            .entry("execution_provider".into())
+            .or_insert_with(|| "cuda".into());
+    }
+    options
+}
+
+/// `Session::open` with `cuda_provider` applied.
+pub fn open(
+    bundle: &lrt::Bundle,
+    options: lrt::SessionOptions,
+) -> Result<lrt::Session, lrt::RuntimeError> {
+    lrt::Session::open(bundle, cuda_provider(options))
+}
+
 pub fn execution_location(device: lrt::ExecutionDevice) -> MemoryLocation {
     match device {
         lrt::ExecutionDevice::Cpu => MemoryLocation::Cpu,

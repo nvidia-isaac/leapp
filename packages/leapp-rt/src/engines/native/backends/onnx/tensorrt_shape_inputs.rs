@@ -28,7 +28,9 @@
 //!
 //! # Limits
 //!
-//! - Triton's ONNX Runtime backend has the same bug and isn't covered.
+//! - Triton's ONNX Runtime backend has the same bug and isn't covered. Triton
+//!   selects TensorRT by default too, so those nodes need
+//!   `execution_provider: cuda` there.
 //! - ORT also swaps OPT and MAX for int64 shape-tensor profiles with TensorRT
 //!   newer than 10.10 (lines 546-547, 762-763); range profiles need OPT = MAX.
 //! - Inferred profiles widen each value's range independently (lines 716-740).

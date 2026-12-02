@@ -116,13 +116,13 @@ pub mod ffi {
         value: Vec<u8>,
     }
 
-    struct ReplayNode {
-        name: Vec<u8>,
-    }
-
-    struct OnnxTensorRT {
+    struct NodeOptions {
         node: Vec<u8>,
         parameters: Vec<Parameter>,
+    }
+
+    struct ReplayNode {
+        name: Vec<u8>,
     }
 
     extern "Rust" {
@@ -158,7 +158,8 @@ pub mod ffi {
             location: Location,
             output_location: Location,
             overrides: &[Placement],
-            onnx_tensorrt: &[OnnxTensorRT],
+            options: &[Parameter],
+            node_options: &[NodeOptions],
             cuda_graph_replay: &[ReplayNode],
             output: &mut SessionHandle,
         ) -> StatusData;

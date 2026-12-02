@@ -45,6 +45,13 @@ lrt::EngineKind TestEngine() {
       ? lrt::EngineKind::kTriton : lrt::EngineKind::kNative;
 }
 
+// Keeps ONNX nodes on ONNX Runtime's CUDA provider. These tests don't exercise
+// TensorRT, the default on CUDA, so they don't build engines or write the
+// bundle's engine cache.
+void UseCudaProvider(lrt::SessionOptions& options) {
+  options.options["execution_provider"] = "cuda";
+}
+
 lrt::Session Open(const std::filesystem::path& fixtures,
                     std::string_view name, bool cuda = false,
                     std::optional<lrt::MemoryLocation> output_location = std::nullopt) {
@@ -56,6 +63,9 @@ lrt::Session Open(const std::filesystem::path& fixtures,
   options.output_location = output_location;
   options.device =
       cuda ? lrt::ExecutionDevice::kCuda : lrt::ExecutionDevice::kCpu;
+  if (cuda) {
+    UseCudaProvider(options);
+  }
   Ok(lrt::Session::Open(bundle, options, &runtime));
   return runtime;
 }
@@ -158,7 +168,10 @@ void DefaultEngine(const std::filesystem::path& fixtures, bool cuda) {
   lrt::Bundle bundle;
   Ok(lrt::Bundle::Open(fixtures / "feedback.yaml", &bundle));
   lrt::SessionOptions options;
-  if (cuda) options.device = lrt::ExecutionDevice::kCuda;
+  if (cuda) {
+    options.device = lrt::ExecutionDevice::kCuda;
+    UseCudaProvider(options);
+  }
   lrt::Session session;
   Ok(lrt::Session::Open(bundle, options, &session));
   Expect(Step(session, 1, cuda), 1);

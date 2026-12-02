@@ -214,6 +214,27 @@ or exporter packages. ONNX ports match by name. Torch positional arguments follo
 bundle port order. Native PT2 can place graph/weights on the selected device;
 Triton PT2 requires archive devices matching its model instance.
 
+`engines::validate_options` checks every node's options before any SDK loads:
+its `SessionOptions::node_options` entry over the `SessionOptions::options`
+keys its backend takes. Both engines use the schemas in the native `backends.rs`
+registrations (ONNX's is in `backends/onnx.rs`); a registration's `inherits`
+decides which defaults a node takes. `ort.tensorrt.*` reaches both engines
+without the prefix or translation, so native takes ORT's names
+(`trt_fp16_enable`) and Triton its own (`precision_mode`).
+
+ONNX nodes on CUDA default to TensorRT. `engines::tensorrt_cache_defaults`
+caches engines in `<bundle dir>/leapp-cache/<node>/tensorrt` and clears them
+when the `MODEL.txt` key for the model's files changes, because ONNX Runtime
+names engines without hashing weights. Native backends get the node's folder as
+`LoadContext::cache_directory`. Tests that don't exercise TensorRT set
+`execution_provider: cuda` in `SessionOptions::options` (in Rust through
+`support::open` or `support::cuda_provider`), so they build no engines and leave
+fixtures unwritten.
+
+Options that change the session contract, such as `cuda_graph_replay`, are typed
+`SessionOptions` fields. A registration's `replay` flag admits replay, and a
+backend that can't replay a selected node fails loading.
+
 Prebuilt `.plan`/`.engine` TensorRT artifacts are Triton-only and require CUDA,
 a compatible GPU/TensorRT version, and matching port names, shapes, and dtypes.
 The adapter uses optimization profile 0; shape tensors, additional profiles,
@@ -328,6 +349,13 @@ implement its `BackendPlugin` trait; C++ implementations derive from
 The header and module comments describe required methods, registration, ABI,
 ownership, and threading. Use `torch/plugin.cc` and its adjacent executor files
 as the shared TorchScript/NativeRT implementation example.
+
+Every `BackendPlugin` method and loader argument has a C++ counterpart in
+`BackendPlugin` or `LoadContext`; change both in one commit with `detail/abi.h`,
+`bridge/ffi.rs`, `bridge.rs`, `cxx/src/adapter.cc` and the C++ fixture tests.
+Bump `kAbiVersion` and `ABI_VERSION` together, and only once the current version
+has shipped (`git ls-tree origin/main packages/leapp-rt` prints nothing until
+then); if unsure, ask. Without a bump, rebuild plugins after any layout change.
 
 #### Build a C++ plugin
 

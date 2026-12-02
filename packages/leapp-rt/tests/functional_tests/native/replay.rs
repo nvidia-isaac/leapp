@@ -55,29 +55,28 @@ fn replay_test(tensorrt: bool) {
 }
 
 fn exercise_replay(stream: Option<crate::CudaStream>, tensorrt: bool) {
-    // Cover the shared selector and the existing TensorRT-specific option.
-    let shared_selector = !tensorrt || stream.is_some();
     let options = |names: &[&str], replay: bool| SessionOptions {
         device: ExecutionDevice::Cuda { device_id: 0 },
-        onnx_tensorrt: names
+        options: [("execution_provider".into(), "cuda".into())].into(),
+        node_options: names
             .iter()
             .filter(|_| tensorrt)
             .map(|name| {
                 (
                     (*name).into(),
                     HashMap::from([
+                        ("execution_provider".into(), "tensorrt".into()),
                         (
-                            "trt_cuda_graph_enable".into(),
-                            if replay && !shared_selector { "1" } else { "0" }.into(),
+                            "ort.tensorrt.trt_builder_optimization_level".into(),
+                            "0".into(),
                         ),
-                        ("trt_builder_optimization_level".into(), "0".into()),
                     ]),
                 )
             })
             .collect(),
         cuda_graph_replay: names
             .iter()
-            .filter(|_| replay && shared_selector)
+            .filter(|_| replay)
             .map(|name| (*name).to_owned())
             .collect(),
         cuda_streams: stream.map(|stream| (0, stream)).into_iter().collect(),
@@ -91,10 +90,10 @@ fn exercise_replay(stream: Option<crate::CudaStream>, tensorrt: bool) {
     if tensorrt {
         let mut unsupported = options(&["preprocess"], true);
         unsupported
-            .onnx_tensorrt
+            .node_options
             .get_mut("preprocess")
             .unwrap()
-            .insert("trt_op_types_to_exclude".into(), "Add".into());
+            .insert("ort.tensorrt.trt_op_types_to_exclude".into(), "Add".into());
         let error = Session::open(&bundle, unsupported).err().unwrap();
         assert!(
             error

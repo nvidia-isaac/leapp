@@ -30,7 +30,8 @@ pub fn session_open(
     device: ffi::Location,
     output_location: ffi::Location,
     overrides: &[ffi::Placement],
-    onnx_tensorrt: &[ffi::OnnxTensorRT],
+    defaults: &[ffi::Parameter],
+    node_options: &[ffi::NodeOptions],
     cuda_graph_replay: &[ffi::ReplayNode],
     output: &mut SessionHandle,
 ) -> ffi::StatusData {
@@ -74,29 +75,40 @@ pub fn session_open(
         options.output_placement.overrides.insert(name, location);
     }
     options.device = device;
+    let parameters = |entries: &[ffi::Parameter]| {
+        entries
+            .iter()
+            .map(|parameter| {
+                match (
+                    std::str::from_utf8(&parameter.key),
+                    std::str::from_utf8(&parameter.value),
+                ) {
+                    (Ok(key), Ok(value)) => Ok((key.to_owned(), value.to_owned())),
+                    _ => Err(crate::invalid("option key or value is not UTF-8")),
+                }
+            })
+            .collect::<Result<_, _>>()
+    };
+    options.options = match parameters(defaults) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    for entry in node_options {
+        let node = match std::str::from_utf8(&entry.node) {
+            Ok(v) => v.to_owned(),
+            Err(_) => return crate::invalid("node options name is not UTF-8"),
+        };
+        match parameters(&entry.parameters) {
+            Ok(v) => options.node_options.insert(node, v),
+            Err(e) => return e,
+        };
+    }
     for entry in cuda_graph_replay {
         let node = match std::str::from_utf8(&entry.name) {
             Ok(node) => node.to_owned(),
-            Err(_) => return crate::invalid("CUDA replay node name is not UTF-8"),
+            Err(_) => return crate::invalid("CUDA graph replay node name is not UTF-8"),
         };
         options.cuda_graph_replay.insert(node);
-    }
-    for entry in onnx_tensorrt {
-        let node = match std::str::from_utf8(&entry.node) {
-            Ok(v) => v.to_owned(),
-            Err(_) => return crate::invalid("ONNX TensorRT node name is not UTF-8"),
-        };
-        let mut parameters = std::collections::HashMap::new();
-        for parameter in &entry.parameters {
-            let (Ok(key), Ok(value)) = (
-                std::str::from_utf8(&parameter.key),
-                std::str::from_utf8(&parameter.value),
-            ) else {
-                return crate::invalid("TensorRT parameter key or value is not UTF-8");
-            };
-            parameters.insert(key.to_owned(), value.to_owned());
-        }
-        options.onnx_tensorrt.insert(node, parameters);
     }
     crate::binding_status(
         leapp_rt_bindings::SessionHandle::open(bundle, options).map(|runtime| {

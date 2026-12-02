@@ -13,7 +13,6 @@
 //! reread artifacts; mutable backend model state may remain shared and is not reset.
 pub(crate) mod graph;
 mod initial_state;
-pub(crate) mod onnx_tensorrt;
 #[cfg(test)]
 #[path = "../tests/unit_tests/session.rs"]
 mod tests;
@@ -56,15 +55,19 @@ pub struct SessionOptions {
     /// Select the engine once at initialization; new sessions inherit that selection.
     /// Defaults to native.
     pub engine: EngineKind,
-    /// ONNX node names mapped to Triton's TensorRT accelerator parameters.
-    /// An entry enables the provider with CUDA fallback; an empty map uses SDK defaults.
-    /// Native execution supports opt-in per-node replay with `trt_cuda_graph_enable=1`.
-    /// Replay requires fixed CUDA bindings and caller-owned public outputs via `run_into`.
-    /// See documentation for supported options.
-    pub onnx_tensorrt: HashMap<String, HashMap<String, String>>,
-    /// Native ONNX nodes using per-node CUDA graph replay. TensorRT is used when
-    /// selected in `onnx_tensorrt`; otherwise replay uses the CUDA provider.
-    /// Requires fixed CUDA bindings and caller-owned public outputs via `run_into`.
+    /// Defaults for every node's options. Each node takes the keys its backend
+    /// defines, and its `node_options` entry replaces keys of the same name;
+    /// a node that selects the CUDA provider skips `ort.tensorrt.*`. Keys no
+    /// backend defines are rejected.
+    pub options: HashMap<String, String>,
+    /// Options by bundle node name, interpreted by that node's backend. Keys are
+    /// `name` or `namespace.name`. ONNX nodes accept `execution_provider` (`cuda`
+    /// or `tensorrt`), plus ONNX Runtime provider options under `ort.tensorrt.`
+    /// and `ort.cuda.`. See documentation for supported options.
+    pub node_options: HashMap<String, HashMap<String, String>>,
+    /// Node names whose backend captures their first run as a CUDA graph and
+    /// replays it. Requires native CUDA execution, a backend that supports
+    /// replay, fixed CUDA bindings and caller-owned public outputs via `run_into`.
     pub cuda_graph_replay: HashSet<String>,
     /// Caller-owned streams by CUDA device ID, used by native GPU execution and
     /// transfers. Missing devices use internal streams. Triton ignores this map.
@@ -213,7 +216,7 @@ impl Session {
 
     /// Create an independently initialized session without reloading models or files.
     /// Configuration and captured initial values are inherited; current feedback is not.
-    /// Native ONNX CUDA replay does not support peers; use `Session::open` instead.
+    /// ONNX CUDA graph replay does not support peers; use `Session::open` instead.
     pub fn new_session(&self) -> Result<Self, RuntimeError> {
         Ok(Self {
             engine: Some(self.engine()?.clone().new_session()?),

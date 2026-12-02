@@ -53,7 +53,7 @@ fn yaml(text: &str) -> Value {
 
 #[test]
 fn onnx_tensorrt_preserves_per_node_triton_parameters() {
-    let parameters = HashMap::from([
+    let parameters: HashMap<String, String> = HashMap::from([
         ("precision_mode".into(), "FP16".into()),
         ("max_workspace_size_bytes".into(), "1048576".into()),
         ("trt_engine_cache_enable".into(), "1".into()),
@@ -65,12 +65,6 @@ fn onnx_tensorrt_preserves_per_node_triton_parameters() {
         ("trt_op_types_to_exclude".into(), "Identity".into()),
         ("unknown_option".into(), "1".into()),
     ]);
-    let normalized = crate::session::onnx_tensorrt::provider_options(&parameters).unwrap();
-    assert_eq!(normalized["trt_fp16_enable"], "1");
-    assert_eq!(normalized["trt_max_workspace_size"], "1048576");
-    assert_eq!(normalized["trt_profile_min_shapes"], "features:1x3");
-    assert_eq!(normalized["trt_op_types_to_exclude"], "Identity");
-    assert_eq!(normalized["unknown_option"], "1");
 
     for parameters in [
         parameters,
@@ -85,11 +79,26 @@ fn onnx_tensorrt_preserves_per_node_triton_parameters() {
         let fixture = Fixture::new();
         let bundle = fixture.open();
         let mut pipeline = convert_bundle(&bundle, ExecutionDevice::Cuda { device_id: 0 }).unwrap();
+        let policy = parameters
+            .iter()
+            .map(|(key, value)| (format!("ort.tensorrt.{key}"), value.clone()))
+            .collect();
         configure_tensorrt(
             &mut pipeline,
             &bundle,
-            &HashMap::from([("a_policy".into(), parameters.clone())]),
-        );
+            &crate::SessionOptions {
+                device: ExecutionDevice::Cuda { device_id: 0 },
+                node_options: HashMap::from([
+                    ("a_policy".into(), policy),
+                    (
+                        "z_observation".into(),
+                        [("execution_provider".into(), "cuda".into())].into(),
+                    ),
+                ]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(pipeline.models[0].config.optimization.is_none());
         let accelerators = &pipeline.models[1]
             .config
@@ -102,7 +111,19 @@ fn onnx_tensorrt_preserves_per_node_triton_parameters() {
             .gpu_execution_accelerator;
         assert_eq!(accelerators.len(), 1);
         assert_eq!(accelerators[0].name, "tensorrt");
-        assert_eq!(accelerators[0].parameters, parameters);
+        // The engine cache defaults fill the keys the node leaves unset.
+        let cache = fixture
+            .directory
+            .path()
+            .join("leapp-cache/a_policy/tensorrt");
+        let mut expected = parameters;
+        expected
+            .entry("trt_engine_cache_enable".into())
+            .or_insert_with(|| "1".into());
+        expected
+            .entry("trt_engine_cache_path".into())
+            .or_insert_with(|| cache.to_str().unwrap().into());
+        assert_eq!(accelerators[0].parameters, expected);
     }
 }
 
@@ -113,31 +134,39 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
             "missing",
             ExecutionDevice::Cuda { device_id: 0 },
             HashMap::new(),
-            "unknown ONNX TensorRT node",
+            "unknown node",
         ),
         (
             "a_policy",
             ExecutionDevice::Cpu,
-            HashMap::new(),
-            "requires CUDA",
+            [("execution_provider".into(), "tensorrt".into())].into(),
+            "require CUDA",
         ),
         (
             "a_policy",
             ExecutionDevice::Cuda { device_id: 0 },
-            [("user_compute_stream".into(), "123".into())].into(),
+            [("ort.tensorrt.user_compute_stream".into(), "123".into())].into(),
             "controlled by SessionOptions",
         ),
         (
             "a_policy",
             ExecutionDevice::Cuda { device_id: 0 },
-            [("trt_engine_cache_path".into(), "bad\0path".into())].into(),
+            [(
+                "ort.tensorrt.trt_engine_cache_path".into(),
+                "bad\0path".into(),
+            )]
+            .into(),
             "must not contain NUL",
         ),
         (
             "a_policy",
             ExecutionDevice::Cuda { device_id: 0 },
-            [("trt_cuda_graph_enable".into(), "invalid".into())].into(),
-            "trt_cuda_graph_enable must be",
+            [(
+                "ort.tensorrt.trt_cuda_graph_enable".into(),
+                "invalid".into(),
+            )]
+            .into(),
+            "controlled by SessionOptions::cuda_graph_replay",
         ),
     ] {
         let fixture = Fixture::new();
@@ -145,7 +174,7 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
             &fixture.open(),
             crate::SessionOptions {
                 device,
-                onnx_tensorrt: [(node.into(), parameters)].into(),
+                node_options: [(node.into(), parameters)].into(),
                 ..Default::default()
             },
         )
@@ -183,9 +212,9 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
         assert_eq!(error.phase(), "configure");
         assert!(
             error.to_string().contains(if node == "missing" {
-                "unknown CUDA replay node"
+                "CUDA graph replay for unknown node"
             } else {
-                "requires native ONNX CUDA execution"
+                "CUDA graph replay requires"
             }),
             "{error}"
         );
@@ -196,13 +225,99 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
         &fixture.open(),
         crate::SessionOptions {
             device: ExecutionDevice::Cuda { device_id: 0 },
-            onnx_tensorrt: [("a_policy".into(), HashMap::new())].into(),
+            node_options: [(
+                "a_policy".into(),
+                [("execution_provider".into(), "tensorrt".into())].into(),
+            )]
+            .into(),
             ..Default::default()
         },
     )
     .err()
     .unwrap();
-    assert!(error.to_string().contains("requires ONNX"));
+    assert!(error.to_string().contains("accept no node options"));
+}
+
+#[test]
+fn tensorrt_engine_cache_is_kept_until_the_model_changes() {
+    let cuda = ExecutionDevice::Cuda { device_id: 0 };
+    let fixture = Fixture::new();
+    let bundle = fixture.open();
+    let configure = || {
+        let mut pipeline = convert_bundle(&bundle, cuda).unwrap();
+        configure_tensorrt(
+            &mut pipeline,
+            &bundle,
+            &crate::SessionOptions {
+                device: cuda,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    // The default cache folder is created beside the bundle.
+    configure();
+    let engine = fixture
+        .directory
+        .path()
+        .join("leapp-cache/a_policy/tensorrt/cached.engine");
+    fs::write(&engine, b"engine").unwrap();
+    configure();
+    assert!(engine.exists());
+    fs::write(fixture.directory.path().join("model.bin"), b"changed").unwrap();
+    configure();
+    assert!(!engine.exists());
+}
+
+#[test]
+fn session_options_are_defaults_for_node_options() {
+    let cuda = ExecutionDevice::Cuda { device_id: 0 };
+    let fixture = Fixture::new();
+    let bundle = fixture.open();
+    let pairs = |entries: &[(&str, &str)]| -> HashMap<String, String> {
+        entries
+            .iter()
+            .map(|&(key, value)| (key.into(), value.into()))
+            .collect()
+    };
+    let mut pipeline = convert_bundle(&bundle, cuda).unwrap();
+    configure_tensorrt(
+        &mut pipeline,
+        &bundle,
+        &crate::SessionOptions {
+            device: cuda,
+            options: pairs(&[
+                ("ort.tensorrt.precision_mode", "FP16"),
+                ("ort.tensorrt.trt_engine_cache_enable", "0"),
+            ]),
+            node_options: [(
+                "a_policy".into(),
+                pairs(&[("ort.tensorrt.precision_mode", "FP32")]),
+            )]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // z_observation takes the defaults; a_policy's own key replaces one.
+    for (model, precision) in pipeline.models.iter().zip(["FP16", "FP32"]) {
+        let accelerators = &model
+            .config
+            .optimization
+            .as_ref()
+            .unwrap()
+            .execution_accelerators
+            .as_ref()
+            .unwrap()
+            .gpu_execution_accelerator;
+        assert_eq!(
+            accelerators[0].parameters,
+            pairs(&[
+                ("precision_mode", precision),
+                ("trt_engine_cache_enable", "0"),
+            ])
+        );
+    }
 }
 
 #[test]

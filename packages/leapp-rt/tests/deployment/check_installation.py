@@ -16,6 +16,19 @@ import lrt
 import numpy as np
 
 
+def session_options(engine, device):
+    """Session options keeping ONNX nodes on CUDA on ONNX Runtime's CUDA provider.
+
+    TensorRT, the default on CUDA, may be absent from the checked installation
+    and needs a writable engine cache beside the bundle; check_onnx_tensorrt.py
+    checks it separately.
+    """
+    options = {"execution_provider": "cuda"} if device.startswith("cuda") else {}
+    return lrt.SessionOptions(
+        engine=engine, device=device, output_device="cpu", options=options
+    )
+
+
 def fixture(backend, device="cpu"):
     variable, directory, filename = {
         "onnx": ("LEAPP_TRITON_FIXTURES", "triton-fixtures", "feedback"),
@@ -49,9 +62,7 @@ def execute(backend, engine, device, inspect):
     }[backend]
     values = xp.asarray(np.arange(1, 5, dtype=np.float32))
     inputs = {name: values}
-    with lrt.Session.open(
-        bundle, lrt.SessionOptions(engine=engine, device=device, output_device="cpu")
-    ) as session:
+    with lrt.Session.open(bundle, session_options(engine, device)) as session:
         peer = session.new_session()
         retained = np.from_dlpack(session.run(inputs)[output])
         np.testing.assert_array_equal(retained, expected)
@@ -74,10 +85,7 @@ def execute(backend, engine, device, inspect):
         root = Path(os.environ.get("LEAPP_TRITON_FIXTURES", "target/triton-fixtures"))
         convolution = lrt.Bundle.open(root / "convolution.yaml")
         values = xp.asarray(np.arange(16, dtype=np.float32).reshape(1, 1, 4, 4))
-        with lrt.Session.open(
-            convolution,
-            lrt.SessionOptions(engine=engine, device=device, output_device="cpu"),
-        ) as session:
+        with lrt.Session.open(convolution, session_options(engine, device)) as session:
             result = session.run({"convolution/input": values})
             np.testing.assert_array_equal(
                 np.from_dlpack(result["convolution/output"]),
@@ -93,10 +101,8 @@ def execute_mixed(engine, inspect):
         import cupy as xp
 
     root = Path(os.environ.get("LEAPP_TENSORRT_FIXTURES", "target/tensorrt-fixtures"))
-    with lrt.Session.open(
-        lrt.Bundle.open(root / "mixed.yaml"),
-        lrt.SessionOptions(engine=engine, device="cuda:0", output_device="cpu"),
-    ) as session:
+    bundle = lrt.Bundle.open(root / "mixed.yaml")
+    with lrt.Session.open(bundle, session_options(engine, "cuda:0")) as session:
         result = session.run(
             {
                 "preprocess/observation": xp.arange(1, 5, dtype=xp.float32),
@@ -120,10 +126,8 @@ def execute_warp(backend, engine, inspect):
             if backend == "onnx"
             else "warp_pt2_" + ("cpu" if device == "cpu" else "cuda")
         )
-        with lrt.Session.open(
-            lrt.Bundle.open(root / f"{fixture}.yaml"),
-            lrt.SessionOptions(engine=engine, device=device, output_device="cpu"),
-        ) as session:
+        bundle = lrt.Bundle.open(root / f"{fixture}.yaml")
+        with lrt.Session.open(bundle, session_options(engine, device)) as session:
             result = session.run({"model/x": values, "model/gain": gains})
             np.testing.assert_array_equal(
                 np.from_dlpack(result["model/result"]), values * gains[:, None] + 4

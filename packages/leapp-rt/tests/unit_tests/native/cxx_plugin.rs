@@ -21,9 +21,14 @@ fn load(directory: &std::path::Path, mode: &str, outputs: usize) -> Result<Model
     }))?;
     crate::bundle::shapes::compile_node(&mut spec)?;
     Model::load_library(
-        &spec,
-        MemoryLocation::Cpu,
-        None,
+        &LoadContext {
+            spec: &spec,
+            location: MemoryLocation::Cpu,
+            stream: None,
+            options: None,
+            replay: false,
+            cache_directory: std::path::Path::new("leapp-cache"),
+        },
         ffi::Library::open(&directory.join("libleapp_plugin_fixture.so"), "fixture")?,
     )
 }

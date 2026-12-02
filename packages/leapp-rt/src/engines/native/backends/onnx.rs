@@ -6,14 +6,14 @@
 // ORT TensorRT shape-input workaround: see onnx/tensorrt_shape_inputs.rs.
 mod tensorrt_shape_inputs;
 
-use super::{BackendPlugin, InputRoute};
+use super::{BackendPlugin, InputRoute, LoadContext};
 use crate::{
-    bundle::{schema::NodeSpec, shapes::ExecutionShape},
+    bundle::shapes::ExecutionShape,
     dlpack::{BorrowedTensor, DLTensor, SharedTensor},
     engines::memory::{cuda, dlpack},
     DataType, MemoryLocation, PortSpec,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use ort::{
     ep::ArbitrarilyConfigurableExecutionProvider,
     memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType},
@@ -92,21 +92,138 @@ struct Loaded {
     replay: bool,
     // ORT TensorRT shape-input workaround: see onnx/tensorrt_shape_inputs.rs.
     shape_inputs: tensorrt_shape_inputs::ShapeInputs,
+    /// TensorRT engine cache in use, named in errors from cached engines.
+    engine_cache: Option<PathBuf>,
+}
+
+impl Loaded {
+    /// TensorRT reports an unreadable cached engine, such as one left by an
+    /// earlier TensorRT or ONNX Runtime version, as a failed build on first run.
+    fn engine_cache_hint<T>(&self, result: Result<T>) -> Result<T> {
+        result.map_err(|error| match &self.engine_cache {
+            Some(cache)
+                if format!("{error:#}").contains("TensorRT EP Failed to Build Engine") =>
+            {
+                error.context(format!(
+                    "TensorRT engine failed; if the engine cache {} is stale, for example after upgrading TensorRT or ONNX Runtime, delete it",
+                    cache.display()
+                ))
+            }
+            _ => error,
+        })
+    }
+}
+
+/// ONNX Runtime selections parsed from one ONNX node's options.
+///
+/// The bare key `execution_provider` is interpreted here; on CUDA it defaults to
+/// `tensorrt`. `ort.tensorrt.*` and `ort.cuda.*` configure ONNX Runtime's
+/// TensorRT and CUDA providers: keys are forwarded unchanged, without the
+/// prefix, and override the runtime's defaults.
+struct NodeOptions {
+    /// TensorRT with CUDA fallback unless `execution_provider: cuda` selects the
+    /// CUDA provider alone.
+    tensorrt: bool,
+    /// TensorRT provider options using ORT's names.
+    tensorrt_options: HashMap<String, String>,
+    /// CUDA provider options, also applied when it is TensorRT's fallback.
+    cuda_options: HashMap<String, String>,
+}
+
+impl NodeOptions {
+    fn parse(parameters: &HashMap<String, String>) -> Result<Self> {
+        let tensorrt = match parameters.get("execution_provider").map(String::as_str) {
+            None | Some("tensorrt") => true,
+            Some("cuda") => false,
+            Some(other) => bail!("execution_provider must be tensorrt or cuda; got {other}"),
+        };
+        let mut result = Self {
+            tensorrt,
+            tensorrt_options: HashMap::new(),
+            cuda_options: HashMap::new(),
+        };
+        for (key, value) in parameters {
+            ensure!(
+                !key.contains('\0') && !value.contains('\0'),
+                "options must not contain NUL"
+            );
+            let (options, name, value) = if let Some(name) = key.strip_prefix("ort.tensorrt.") {
+                ensure!(
+                    tensorrt,
+                    "{key} requires the tensorrt execution provider, but execution_provider \
+                     is cuda in node_options or options"
+                );
+                (&mut result.tensorrt_options, name, value.as_str())
+            } else if let Some(name) = key.strip_prefix("ort.cuda.") {
+                (&mut result.cuda_options, name, value.as_str())
+            } else if let Some((namespace, _)) = key.rsplit_once('.') {
+                bail!("unknown ONNX node option namespace {namespace}; expected ort.tensorrt or ort.cuda")
+            } else {
+                ensure!(
+                    key == "execution_provider",
+                    "unknown ONNX node option {key}"
+                );
+                continue;
+            };
+            ensure!(
+                !matches!(
+                    name,
+                    "device_id" | "user_compute_stream" | "has_user_compute_stream"
+                ),
+                "{key} is controlled by SessionOptions"
+            );
+            ensure!(
+                !matches!(name, "trt_cuda_graph_enable" | "enable_cuda_graph"),
+                "{key} is controlled by SessionOptions::cuda_graph_replay"
+            );
+            ensure!(
+                options.insert(name.to_owned(), value.to_owned()).is_none(),
+                "duplicate provider option {key}"
+            );
+        }
+        Ok(result)
+    }
+}
+
+/// Checks one node's options, or the ONNX keys of `SessionOptions::options`,
+/// before any model loads.
+pub(super) fn validate_options(
+    parameters: &HashMap<String, String>,
+    location: MemoryLocation,
+) -> Result<()> {
+    NodeOptions::parse(parameters)?;
+    ensure!(
+        matches!(location, MemoryLocation::Cuda { .. }),
+        "ONNX options require CUDA execution"
+    );
+    Ok(())
+}
+
+/// Whether a node with options `own` takes `key` from `SessionOptions::options`:
+/// every ONNX key, except TensorRT options for a node that selects the CUDA
+/// provider itself.
+pub(super) fn inherits(key: &str, own: &HashMap<String, String>) -> bool {
+    if key.starts_with("ort.tensorrt.") {
+        return own
+            .get("execution_provider")
+            .is_none_or(|provider| provider != "cuda");
+    }
+    key == "execution_provider" || key.starts_with("ort.cuda.")
 }
 
 impl Model {
-    pub fn load(
-        model: &NodeSpec,
-        location: MemoryLocation,
-        stream: Option<crate::CudaStream>,
-        tensorrt: Option<&HashMap<String, String>>,
-        replay: bool,
-    ) -> Result<Self> {
-        let replay = replay
-            || tensorrt
-                .map(crate::session::onnx_tensorrt::replay_requested)
-                .transpose()?
-                .unwrap_or(false);
+    pub fn load(context: &LoadContext<'_>) -> Result<Self> {
+        let LoadContext {
+            spec: model,
+            location,
+            stream,
+            options,
+            replay,
+            cache_directory,
+        } = *context;
+        let mut onnx = NodeOptions::parse(options.unwrap_or(&HashMap::new()))?;
+        // TensorRT, the default provider, applies only to CUDA execution.
+        onnx.tensorrt &= matches!(location, MemoryLocation::Cuda { .. });
         if replay {
             ensure!(
                 matches!(location, MemoryLocation::Cuda { .. }),
@@ -126,8 +243,20 @@ impl Model {
         initialize(&directory)?;
         location.validate()?;
         let _device = select_device(location)?;
+        let mut engine_cache = None;
+        if onnx.tensorrt {
+            let options = &mut onnx.tensorrt_options;
+            crate::engines::tensorrt_cache_defaults(
+                options,
+                cache_directory,
+                &model.parameters.model_path,
+            )?;
+            if crate::engines::tensorrt_cache_enabled(options) {
+                engine_cache = options.get("trt_engine_cache_path").map(PathBuf::from);
+            }
+        }
         // ORT TensorRT shape-input workaround: see onnx/tensorrt_shape_inputs.rs.
-        let shape_inputs = tensorrt_shape_inputs::ShapeInputs::select(model, tensorrt.is_some());
+        let shape_inputs = tensorrt_shape_inputs::ShapeInputs::select(model, onnx.tensorrt);
         let mut builder = Session::builder()?
             .with_no_environment_execution_providers()
             .map_err(ort::Error::<()>::from)?
@@ -139,28 +268,28 @@ impl Model {
             .map_err(ort::Error::<()>::from)?;
         if let MemoryLocation::Cuda { device_id } = location {
             let mut providers = Vec::new();
-            if let Some(parameters) = tensorrt {
-                let mut provider =
-                    ort::ep::TensorRT::default().with_device_id(i32::try_from(device_id)?);
-                provider = provider
+            let mut provider = ort::ep::CUDA::default()
+                .with_device_id(i32::try_from(device_id)?)
+                .with_tf32(false);
+            // `ort.cuda.*` also configures the CUDA provider as TensorRT's fallback.
+            for (key, value) in &onnx.cuda_options {
+                provider = provider.with_arbitrary_config(key, value);
+            }
+            if onnx.tensorrt {
+                let mut tensorrt = ort::ep::TensorRT::default()
+                    .with_device_id(i32::try_from(device_id)?)
                     .with_arbitrary_config("trt_cuda_graph_enable", if replay { "1" } else { "0" });
-                let options = crate::session::onnx_tensorrt::provider_options(parameters)?;
                 // ORT TensorRT shape-input workaround: see onnx/tensorrt_shape_inputs.rs.
-                for (key, value) in shape_inputs.provider_options(options) {
-                    if key != "trt_cuda_graph_enable" {
-                        provider = provider.with_arbitrary_config(key, value);
-                    }
+                for (key, value) in shape_inputs.provider_options(onnx.tensorrt_options) {
+                    tensorrt = tensorrt.with_arbitrary_config(key, value);
                 }
                 if let Some(stream) = stream {
                     // SAFETY: the caller retains the validated stream through every peer.
-                    provider = unsafe { provider.with_compute_stream(stream.as_raw().cast()) };
+                    tensorrt = unsafe { tensorrt.with_compute_stream(stream.as_raw().cast()) };
                 }
-                providers.push(provider.build().error_on_failure());
+                providers.push(tensorrt.build().error_on_failure());
             }
-            let mut provider = ort::ep::CUDA::default()
-                .with_device_id(i32::try_from(device_id)?)
-                .with_tf32(false)
-                .with_cuda_graph(replay && tensorrt.is_none());
+            provider = provider.with_cuda_graph(replay && !onnx.tensorrt);
             if let Some(stream) = stream {
                 // SAFETY: initialization validated this stream. CudaStream's
                 // caller retains it through every peer sharing the ORT session.
@@ -226,6 +355,7 @@ impl Model {
                 location,
                 replay,
                 shape_inputs,
+                engine_cache,
             }),
         })
     }
@@ -451,7 +581,7 @@ impl BackendPlugin for Model {
                 output_values_guard.pointers.as_mut_ptr(),
             ))
         };
-        completion.finish(result)?;
+        self.loaded.engine_cache_hint(completion.finish(result))?;
         Ok(())
     }
 
@@ -502,7 +632,7 @@ impl BackendPlugin for Model {
                 binding.ptr(),
             ))
         };
-        completion.finish(result)?;
+        self.loaded.engine_cache_hint(completion.finish(result))?;
         let outputs = bound_outputs(session, &binding)?;
         self.lent.clear();
         let mut results = Vec::with_capacity(outputs.len());

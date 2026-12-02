@@ -147,6 +147,14 @@ struct PreparedProbe {
     runs: Arc<AtomicUsize>,
 }
 
+/// Session options selecting replay for the first `count` test-plan nodes.
+fn replay_options(count: usize) -> SessionOptions {
+    SessionOptions {
+        cuda_graph_replay: (0..count).map(|i| format!("node{i}")).collect(),
+        ..Default::default()
+    }
+}
+
 impl BackendPlugin for PreparedProbe {
     fn new_session(&self) -> anyhow::Result<Box<dyn BackendPlugin>> {
         Ok(Box::new(Self {
@@ -245,17 +253,7 @@ fn prepared_execution_uses_one_entry_point_and_never_retries_errors() {
             plan(1),
             vec![Box::new(model)],
             None,
-            &SessionOptions {
-                onnx_tensorrt: if replay {
-                    HashMap::from([(
-                        "node0".into(),
-                        HashMap::from([("trt_cuda_graph_enable".into(), "1".into())]),
-                    )])
-                } else {
-                    HashMap::new()
-                },
-                ..Default::default()
-            },
+            &replay_options(usize::from(replay)),
         )
         .unwrap();
         let mut destination = [0_f32];
@@ -431,7 +429,7 @@ fn failed_preparation_drops_all_trait_objects_before_workspace_slots() {
 
 #[test]
 fn replay_checks_all_bindings_before_any_backend_runs() {
-    for (replay, tensorrt) in [(false, false), (true, false), (true, true)] {
+    for replay in [false, true] {
         let runs = Arc::new(AtomicUsize::new(0));
         let models = (0..2)
             .map(|_| {
@@ -448,25 +446,7 @@ fn replay_checks_all_bindings_before_any_backend_runs() {
             plan(2),
             models,
             None,
-            &SessionOptions {
-                cuda_graph_replay: (0..2)
-                    .filter(|_| replay && !tensorrt)
-                    .map(|i| format!("node{i}"))
-                    .collect(),
-                onnx_tensorrt: (0..2)
-                    .filter(|_| tensorrt)
-                    .map(|i| {
-                        (
-                            format!("node{i}"),
-                            HashMap::from([(
-                                "trt_cuda_graph_enable".into(),
-                                if replay { "1" } else { "0" }.into(),
-                            )]),
-                        )
-                    })
-                    .collect(),
-                ..Default::default()
-            },
+            &replay_options(if replay { 2 } else { 0 }),
         )
         .unwrap();
         let run = |input: &[f32], output: &mut [f32]| {

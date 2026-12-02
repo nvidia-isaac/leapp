@@ -9,9 +9,12 @@
 //! export it with LEAPP_NATIVE_BACKEND(name, Load). Register the same name in
 //! the bridge loader: adding a name requires rebuilding the registration table.
 //! Only new_session and run_dynamic are mandatory; the C++ header documents
-//! defaults, ownership, and threading. Build plugins from the matching runtime
-//! revision and with the model SDK's C++ ABI settings. Incompatible/incomplete
-//! plugins must fail loading with rebuild instructions, never silently fall back.
+//! defaults, ownership, and threading. The C++ BackendPlugin and LoadContext
+//! mirror this trait and LoadBackend's arguments: change them together with
+//! detail/abi.h, bridge/ffi.rs and the adapter. Check AGENTS.md before bumping
+//! the plugin ABI version. Build plugins from the matching runtime revision and
+//! with the model SDK's C++ ABI settings. Incompatible/incomplete plugins must
+//! fail loading with rebuild instructions, never silently fall back.
 //! TorchScript and NativeRT share torch/plugin.cc; adjacent executor files own
 //! their SDK execution resources.
 
@@ -24,7 +27,8 @@ use crate::{
     dlpack::{BorrowedTensor, DLTensor, SharedTensor},
     ErrorCode, MemoryLocation, RuntimeError,
 };
-use anyhow::Result;
+use anyhow::{bail, ensure, Result};
+use std::collections::HashMap;
 
 /// A prepared argument replaced by an invocation-scoped input or producer output.
 /// Keep this layout paired with the private C++ adapter ABI.
@@ -177,17 +181,47 @@ pub(super) trait BackendPlugin: Send {
     }
 }
 
-type LoadBackend = fn(
-    &NodeSpec,
-    MemoryLocation,
-    Option<crate::CudaStream>,
-    Option<&std::collections::HashMap<String, String>>,
-    bool,
-) -> Result<Box<dyn BackendPlugin>>;
+/// Arguments for loading one node, borrowed for the load call. The C++
+/// `LoadContext` mirrors this struct.
+pub(super) struct LoadContext<'a> {
+    pub spec: &'a NodeSpec,
+    pub location: MemoryLocation,
+    /// Caller-owned CUDA stream, or `None` for internal streams.
+    pub stream: Option<crate::CudaStream>,
+    /// This node's validated options: its `SessionOptions::node_options` entry
+    /// over the `SessionOptions::options` keys its backend takes.
+    pub options: Option<&'a HashMap<String, String>>,
+    /// Whether `SessionOptions::cuda_graph_replay` selects this node. A selected
+    /// backend captures its first prepared run as a CUDA graph and replays it,
+    /// or fails loading.
+    pub replay: bool,
+    /// This node's folder for runtime caches, `leapp-cache/<node>` beside the
+    /// bundle. It may not exist: keep each kind of cache in its own folder
+    /// inside it, such as `tensorrt/`, or fail loading with a clear error.
+    pub cache_directory: &'a std::path::Path,
+}
+
+type LoadBackend = fn(&LoadContext<'_>) -> Result<Box<dyn BackendPlugin>>;
+
+/// The node options a backend accepts.
+struct NodeOptions {
+    /// Checks one node's non-empty options, or the backend's share of
+    /// `SessionOptions::options`, before any model loads.
+    validate: fn(&HashMap<String, String>, MemoryLocation) -> Result<()>,
+    /// Whether a node with the given options of its own takes this key from
+    /// `SessionOptions::options`. A node without options takes every key the
+    /// backend defines.
+    inherits: fn(&str, &HashMap<String, String>) -> bool,
+}
 
 struct Backend {
     name: &'static str,
     validate: fn(&NodeSpec, MemoryLocation) -> Result<()>,
+    /// `None` registers a backend that accepts no node options and takes no
+    /// `SessionOptions::options` keys.
+    options: Option<NodeOptions>,
+    /// Whether the backend accepts `SessionOptions::cuda_graph_replay`.
+    replay: bool,
     load: LoadBackend,
 }
 
@@ -196,37 +230,26 @@ const BACKENDS: &[Backend] = &[
     Backend {
         name: "onnx",
         validate: |_, _| Ok(()),
-        load: |spec, location, stream, options, replay| {
-            Ok(Box::new(onnx::Model::load(
-                spec, location, stream, options, replay,
-            )?))
-        },
+        options: Some(NodeOptions {
+            validate: onnx::validate_options,
+            inherits: onnx::inherits,
+        }),
+        replay: true,
+        load: |context| Ok(Box::new(onnx::Model::load(context)?)),
     },
     Backend {
         name: "jit",
         validate: |_, _| Ok(()),
-        load: |spec, location, stream, _, _| {
-            bridge::load(
-                spec,
-                location,
-                stream,
-                "torchscript",
-                "libleapp_torchscript.so",
-            )
-        },
+        options: None,
+        replay: false,
+        load: |context| bridge::load(context, "torchscript", "libleapp_torchscript.so"),
     },
     Backend {
         name: "pt2",
         validate: |_, _| Ok(()),
-        load: |spec, location, stream, _, _| {
-            bridge::load(
-                spec,
-                location,
-                stream,
-                "nativert",
-                "libleapp_nativert_backend.so",
-            )
-        },
+        options: None,
+        replay: false,
+        load: |context| bridge::load(context, "nativert", "libleapp_nativert_backend.so"),
     },
 ];
 
@@ -252,16 +275,108 @@ pub(super) fn validate(spec: &NodeSpec, location: MemoryLocation) -> Result<()> 
     (backend(spec)?.validate)(spec, location)
 }
 
+/// Checks one node's non-empty options; backends without options reject them.
+pub(in crate::engines) fn validate_options(
+    spec: &NodeSpec,
+    location: MemoryLocation,
+    parameters: &HashMap<String, String>,
+) -> Result<()> {
+    let backend = backend(spec)?;
+    match &backend.options {
+        Some(options) => (options.validate)(parameters, location),
+        None => bail!("{} nodes accept no node options", backend.name),
+    }
+}
+
+/// One node's options: its `node_options` entry over the `SessionOptions::options`
+/// keys its backend takes. Other backends, including ones not registered here,
+/// take none.
+pub(in crate::engines) fn node_options(
+    spec: &NodeSpec,
+    options: &crate::SessionOptions,
+    node: &str,
+) -> HashMap<String, String> {
+    let own = options.node_options.get(node).cloned().unwrap_or_default();
+    let Some(schema) = backend(spec)
+        .ok()
+        .and_then(|backend| backend.options.as_ref())
+    else {
+        return own;
+    };
+    let mut result: HashMap<_, _> = options
+        .options
+        .iter()
+        .filter(|&(key, _)| !own.contains_key(key) && (schema.inherits)(key, &own))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    result.extend(own);
+    result
+}
+
+/// Checks `SessionOptions::options` before any model loads, whatever backends the
+/// bundle uses: some backend must define each key, and each backend checks the
+/// keys it defines.
+pub(in crate::engines) fn validate_defaults(
+    defaults: &HashMap<String, String>,
+    location: MemoryLocation,
+) -> Result<()> {
+    let none = HashMap::new();
+    let schemas: Vec<_> = BACKENDS
+        .iter()
+        .filter_map(|backend| backend.options.as_ref())
+        .collect();
+    for key in defaults.keys() {
+        ensure!(
+            schemas.iter().any(|options| (options.inherits)(key, &none)),
+            "unknown option {key}; no backend defines it"
+        );
+    }
+    for options in schemas {
+        let defined: HashMap<_, _> = defaults
+            .iter()
+            .filter(|&(key, _)| (options.inherits)(key, &none))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if !defined.is_empty() {
+            (options.validate)(&defined, location)?;
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::engines) fn validate_replay(spec: &NodeSpec, location: MemoryLocation) -> Result<()> {
+    let backend = backend(spec)?;
+    ensure!(
+        backend.replay,
+        "{} nodes do not support CUDA graph replay",
+        backend.name
+    );
+    ensure!(
+        matches!(location, MemoryLocation::Cuda { .. }),
+        "CUDA graph replay requires CUDA execution"
+    );
+    Ok(())
+}
+
+/// Loads one node; `cache` is its folder from `engines::node_cache_directory`.
 pub(super) fn load(
     spec: &NodeSpec,
     location: MemoryLocation,
     stream: Option<crate::CudaStream>,
-    onnx_tensorrt: Option<&std::collections::HashMap<String, String>>,
+    options: Option<&HashMap<String, String>>,
     replay: bool,
+    cache: &std::path::Path,
 ) -> Result<Box<dyn BackendPlugin>> {
     let backend = backend(spec)?;
     (backend.validate)(spec, location)?;
-    (backend.load)(spec, location, stream, onnx_tensorrt, replay)
+    (backend.load)(&LoadContext {
+        spec,
+        location,
+        stream,
+        options,
+        replay,
+        cache_directory: cache,
+    })
 }
 
 pub(super) fn error(phase: &'static str, source: anyhow::Error) -> RuntimeError {
