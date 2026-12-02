@@ -637,6 +637,22 @@ class TestPatchingBehavior(unittest.TestCase):
                 expected[fresh[::2], :] = False
                 torch.testing.assert_close(replay(fresh), expected)
 
+    def test_inference_slice_patch_is_session_scoped(self):
+        original = torch.Tensor.__getitem__
+        patcher = TorchPatchBackend()
+        patcher.install()
+        try:
+            with torch.inference_mode():
+                root = torch.arange(8.0)
+                basic = root[1:5]
+                copied = root[[1, 2, 3, 4]]
+                basic.add_(10)
+                torch.testing.assert_close(root[1:5], torch.arange(1.0, 5.0) + 10)
+                torch.testing.assert_close(copied, torch.arange(1.0, 5.0))
+        finally:
+            patcher.uninstall()
+        self.assertIs(torch.Tensor.__getitem__, original)
+
     def test_patches_can_be_toggled(self):
         """Test that patches can be applied and removed."""
         patcher = ExportManager().patcher

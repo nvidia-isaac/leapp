@@ -531,6 +531,65 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         return self._update_setitem_proxy(key, value_proxy, real_value=real_value)
 
     @classmethod
+    def _plain_view_proxy(cls, target, source):
+        """Capture a plain parent's basic slice before its first traced write."""
+        if not source.is_tracing:
+            return None
+        parent = target._base
+        if parent is None:
+            parent = getattr(target, "_leapp_plain_view_parent", None)
+        if isinstance(parent, cls):
+            if (
+                getattr(target, "_leapp_plain_view_parent", None) is not parent
+                or not parent.is_tracing
+                or parent.context_obj is not source.context_obj
+            ):
+                return None
+            raw_parent = parent.tensor
+        elif type(parent) is torch.Tensor:
+            raw_parent = parent
+        else:
+            return None
+        if (
+            raw_parent.ndim != target.ndim
+            or raw_parent.dtype != target.dtype
+            or not raw_parent.is_contiguous()
+            or raw_parent.storage_offset() != 0
+            or raw_parent.numel() == 0
+            or any(stride <= 0 for stride in raw_parent.stride())
+            or raw_parent.numel() * raw_parent.element_size()
+            != raw_parent.untyped_storage().nbytes()
+            or tuple(target.stride()) != tuple(raw_parent.stride())
+            or target.untyped_storage()._cdata != raw_parent.untyped_storage()._cdata
+        ):
+            return None
+
+        offset = target.storage_offset()
+        key = []
+        for size, stride, extent in zip(
+            raw_parent.shape, raw_parent.stride(), target.shape
+        ):
+            start, offset = divmod(offset, stride)
+            if start + extent > size:
+                return None
+            key.append(slice(start, start + extent))
+        if offset:
+            return None
+        if type(parent) is torch.Tensor:
+            # Existing captured aliases retain their stricter provenance checks.
+            if cls._plain_destination_proxy(parent, source) is not None:
+                return None
+            # The captured buffer must also be mutable after inference mode ends.
+            with torch.inference_mode(False):
+                proxy = source._register_setitem_tensor(
+                    parent.clone().detach(), "_view_destination"
+                )
+            cls._promote_plain_tensor(parent, source.name, source.context_obj, proxy)
+        # Native slicing keeps the existing copy_/functionalization lowering;
+        # as_strided would introduce unsupported ONNX scatter operations.
+        return parent[tuple(key)].proxy
+
+    @classmethod
     def _plain_destination_proxy(cls, target, source):
         """Resolve exact aliases; reject shared storage with an uncaptured view."""
         if not source.is_tracing or target.numel() == 0:
@@ -616,7 +675,9 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             and tuple(target.shape) == tuple(value.shape)
             and target.dtype == value.dtype
         )
-        existing_proxy = cls._plain_destination_proxy(target, anchor)
+        existing_proxy = cls._plain_view_proxy(target, anchor)
+        if existing_proxy is None:
+            existing_proxy = cls._plain_destination_proxy(target, anchor)
         if existing_proxy is not None:
             dest_proxy = existing_proxy
         elif full_replacement:
@@ -692,9 +753,11 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             if anchor is None:
                 return False, None
             anchor.validate_status(operands, kwargs)
-            dest_proxy = anchor._register_setitem_tensor(
-                target.clone().detach(), "_inplace_destination"
-            )
+            dest_proxy = cls._plain_view_proxy(target, anchor)
+            if dest_proxy is None:
+                dest_proxy = anchor._register_setitem_tensor(
+                    target.clone().detach(), "_inplace_destination"
+                )
             cls._promote_plain_tensor(
                 target, anchor.name, anchor.context_obj, dest_proxy
             )
