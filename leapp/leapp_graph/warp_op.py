@@ -75,6 +75,7 @@ else:
             save_basename,
             inputs=capture_inputs,
             outputs=capture_outputs,
+            source_fallback=True,
         )
         wrp_path = f"{save_basename}.wrp"
         archive = pack_bundle(Path(wrp_path))

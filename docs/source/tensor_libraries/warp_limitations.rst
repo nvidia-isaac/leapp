@@ -7,26 +7,23 @@ follow from what LEAPP has to guarantee for a capture to be replayable in an
 exported model. Plain Warp restrictions that apply with or without LEAPP are
 not repeated here.
 
-Kernels are exported as PTX
-===========================
+Exports retain kernel source
+============================
 
-An exported bundle embeds the compiled Warp modules, so it has to load on a
-machine LEAPP never saw. To make that possible LEAPP forces Warp to emit PTX
-built for compute capability 7.5, before any kernel is compiled:
+LEAPP preserves the application's Warp compiler settings. Each exported bundle
+contains the compiled modules and their generated CUDA source. Warp loads a
+compatible binary directly; otherwise it compiles the retained source for the
+destination GPU and caches the result. This requires Warp 1.19 or newer on both
+the export and inference machines.
 
-.. code-block:: python
+Rebuild the LEAPP native runtime in the inference environment when changing its
+Warp installation. Source compilation uses that installation's native headers
+and bundled CUDA compiler, and adds a one-time cost on the first load.
 
-   wp.config.cuda_output = "ptx"
-   wp.config.ptx_target_arch = 75
-
-The driver compiles that PTX when the model loads, so one artifact runs on a
-range of CUDA GPUs instead of only the one that traced it. The cost is:
-
-* Compute capability 7.5 is the floor. Older GPUs cannot load the export.
-* Kernels cannot use hardware features newer than ``sm_75``, however new the
-  GPU running them is.
-* The driver compiles the PTX on first load, so the first inference pays a
-  one-time cost.
+Source-enabled exports cannot package caller-provided CUDA include directories,
+``LLVM-CUDA`` compilation, or ``LTO-IR``/``fatbin`` link inputs. Warp rejects these exports
+at save time. GPU features used by a kernel must be supported by the destination
+GPU; retaining source does not emulate newer hardware.
 
 The two passes must match
 =========================
@@ -139,12 +136,9 @@ Tracing changes process-wide state
 ==================================
 
 Warp patching is installed by ``leapp.start(..., global_patching=True)``, the
-default. Two of its effects outlive the trace:
-
-* Torch's CUDA caching allocator is disabled for the rest of the process,
-  which can slow down torch allocations afterwards.
-* The PTX settings above are Warp configuration, so every Warp kernel
-  compiled in the process uses them, not only the exported ones.
+default. It disables Torch's CUDA caching allocator for the rest of the
+process, which can slow down torch allocations afterwards. Warp compiler
+settings are left unchanged, including when LEAPP is imported.
 
 Running the export needs the native library
 ===========================================

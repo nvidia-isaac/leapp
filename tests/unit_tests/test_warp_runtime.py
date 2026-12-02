@@ -6,6 +6,8 @@
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +24,24 @@ _BUILD_SCRIPT_SPEC = spec_from_loader(_BUILD_SCRIPT_LOADER.name, _BUILD_SCRIPT_L
 assert _BUILD_SCRIPT_SPEC is not None
 _BUILD_SCRIPT = module_from_spec(_BUILD_SCRIPT_SPEC)
 _BUILD_SCRIPT_LOADER.exec_module(_BUILD_SCRIPT)
+
+
+@pytest.mark.parametrize("cuda_output,ptx_target_arch", [(None, None), ("cubin", 90)])
+def test_import_preserves_warp_compiler_settings(cuda_output, ptx_target_arch):
+    pytest.importorskip("warp")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import warp as wp; "
+            f"wp.config.cuda_output = {cuda_output!r}; "
+            f"wp.config.ptx_target_arch = {ptx_target_arch!r}; "
+            "import leapp; "
+            f"assert wp.config.cuda_output == {cuda_output!r}; "
+            f"assert wp.config.ptx_target_arch == {ptx_target_arch!r}",
+        ],
+        check=True,
+    )
 
 
 def _create_build_resources(tmp_path, windows=False):
