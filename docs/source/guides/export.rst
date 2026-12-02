@@ -49,6 +49,108 @@ LEAPP supports these public backend names:
      - No compilation
 
 
+.. _export-variable-sizes:
+
+Variable input sizes
+====================
+
+Declare changing dimension lengths with :doc:`/semantics/variable_sizes`.
+Backend support differs from fixed-shape export:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - Backend
+     - Variable tensor dimensions
+   * - ``pt2`` / ``exported-program``
+     - Supported
+   * - ``onnx`` / ``onnx-dynamo``
+     - Supported
+   * - ``onnx-torchscript``
+     - Supported
+   * - ``None``
+     - Saves declared sizes for Torch, NumPy and Warp ports; no model is exported.
+   * - ``jit`` / ``jit-script`` / ``jit-trace``, ``executorch``
+     - Rejected when a node's input or output dimension is variable.
+
+Variable-size model exports support Torch and NumPy ports with fixed rank.
+Warp ports require ``export_with=None``. See the size guide for operation
+restrictions and validation recommendations.
+
+.. _string-capture:
+
+Experimental string capture
+===========================
+
+When ``input_tensors`` receives Python strings, in a dictionary or as
+``TensorSemantics`` values, the node captures string preprocessing, Hugging Face
+fast tokenization, and tensor computation.
+Export with ``"onnx"`` (the default) or ``"pt2"``. Capture needs
+``tokenizers>=0.22,<0.23`` and ``transformers>=4.57,<5``.
+
+.. code-block:: python
+
+   leapp.start("text_bundle")
+   text = leapp.annotate.input_tensors(
+       "tokenizer",
+       leapp.TensorSemantics("text", " HELLO ", axes=leapp.utf8_axes(64)),
+   )
+   encoded = tokenizer(text.strip().lower(), padding=True, return_tensors="pt")
+   leapp.annotate.output_tensors(
+       "tokenizer",
+       leapp.TensorSemantics(
+           "input_ids", encoded["input_ids"], axes=[None, leapp.Axis(size=(1, 512))]
+       ),
+   )
+   leapp.stop()
+   leapp.compile_graph()
+
+* Supported string operations: ``lower``, ``upper``, ``strip``, ``lstrip``,
+  ``rstrip``, literal ``replace``, ``join`` of a fixed list, and ``+``, with
+  constant arguments. ``re.sub`` needs a :ref:`regex implementation
+  <api-regex-sub-patch>`.
+* Tokenizers are found on first use. They must be fast tokenizers without Python
+  overrides of encoding, called with constant options and ``return_tensors``
+  ``"pt"`` or ``"np"``. Text pairs, offsets, and overflow outputs are unsupported.
+* Unsupported operations are dropped when no output uses them. Outputs that
+  depend on them, or on Python control flow over captured strings, reject export.
+* ``leapp.utf8_axes(max_bytes)`` limits a string input's UTF-8 length in bytes;
+  undeclared inputs accept 4096 bytes, and empty strings are always accepted.
+  Pass only the helper's result as the string's ``axes``. String nodes accept no
+  ``backend_params``.
+* Only the first call is traced. Later calls run normally and are checked by
+  validation, so the exported model keeps the first call's code path and
+  tokenizer configuration.
+* Capture patches ``str`` methods process-wide; call ``stop()`` after an error.
+  Feedback is unsupported.
+
+Tokenizer models need a native runtime for validation and replay. Build it with
+Rust 1.88+ and a C++20 compiler, or set ``LEAPP_TEXT_RUNTIME_LIBRARY`` (ONNX) and
+``LEAPP_TEXT_PT2_RUNTIME_LIBRARY`` (PT2) to prebuilt libraries. ONNX needs ONNX
+Runtime 1.23+.
+
+.. code-block:: bash
+
+   python -m leapp.text_runtime --build
+
+String models run on CPU; connect a separate tensor node to use the GPU. See
+:ref:`runtime-string-inputs` for replay.
+
+.. _string-tensor-dimensions:
+
+Token dimensions
+----------------
+
+The exporter cannot infer a tokenizer output's width from the text, so every
+output whose size depends on a tokenizer declares it with ``TensorSemantics``,
+for example ``axes=[None, leapp.Axis(size=(1, 512))]``. Export rejects an
+undeclared width. Declare a fixed padded width as one size, such as
+``Axis(size=(16, 16))``. Connected nodes inherit the bounds, and replay rejects
+lengths outside them. Sizes must be positive, so text that produces no tokens is
+rejected; most tokenizers add special tokens that prevent this.
+
+
 TorchScript export
 ==================
 

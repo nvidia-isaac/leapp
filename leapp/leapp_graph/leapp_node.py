@@ -33,6 +33,12 @@ from leapp.leapp_graph.custom_operator_registry.warp_operator.bundle import (
     iter_warp_segments_from_graph,
 )
 from leapp.utils.logging import _get_logger
+from leapp.utils.shape_contracts import (
+    build_declared_shape_contract,
+    has_variable_axis_declaration,
+    has_variable_inputs,
+    validate_shape_contract,
+)
 
 
 class LeappNode:
@@ -67,6 +73,7 @@ class LeappNode:
             cls.compile_trace = wrapped_compile_trace
 
     UNSET_NODE_INDEX = -1
+    _validation_exact_discrete = False
 
     def __init__(self, name):
         self.name = name
@@ -87,6 +94,8 @@ class LeappNode:
         self.output_formats = []
         # trimmed inputs are inputs that are not used in the computation or directly returned as output
         self.trimmed_inputs = set()
+        # Keep declarations after pruning or filling the tensor sample cache.
+        self._axis_length_contracts = {}
         # caller identities track which call sites created this node's inputs
         self._caller_identities = set()
 
@@ -96,6 +105,8 @@ class LeappNode:
 
         # storage for the fx graph or compiled module
         self.m = None
+        # call sites of indexed writes, named when a variable-shape export fails
+        self.assignment_sites = []
 
     @property
     def node_index(self):
@@ -355,6 +366,7 @@ class LeappNode:
                 torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
             ]
         self._validate_and_add_to_list(io_descriptions, self.outputs, self.name)
+        self._remember_axis_lengths(io_descriptions, is_input=False)
         for desc in io_descriptions:
             # An output is its own source. The name was just proven unique on
             # this node, which is what makes it usable as the port identity.
@@ -374,9 +386,20 @@ class LeappNode:
                 torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
             ]
         self._validate_and_add_to_list(io_descriptions, self.inputs, self.name)
+        self._remember_axis_lengths(io_descriptions, is_input=True)
         # used to rebuild the nested i/o
         self.input_formats.append(input_format)
         return io_descriptions
+
+    def _remember_axis_lengths(self, descriptions, *, is_input):
+        for desc in descriptions:
+            if not has_variable_axis_declaration(desc):
+                continue
+            contract = build_declared_shape_contract(
+                desc, self.name, only_declared=True
+            )
+            for name in desc.aliases:
+                self._axis_length_contracts[is_input, name] = contract
 
     def state_feedback_pairs(self):
         """Input/output description pairs this node feeds back into itself.
@@ -405,6 +428,15 @@ class LeappNode:
         """
         io_descriptions, _ = describe_io(io_name, raw_io_name, io_value)
         for io_description in io_descriptions:
+            contract = self._axis_length_contracts.get(
+                (current_io_list is self.inputs, io_description.name_str)
+            )
+            if contract is not None:
+                validate_shape_contract(
+                    contract,
+                    io_description.shape,
+                    name=f"{self.name}/{io_description.name_str}",
+                )
             if io_description.name_str in self.trimmed_inputs:
                 # we skip validation for inputs that are not used in the model
                 continue
@@ -432,6 +464,28 @@ class LeappNode:
             current_io_description_dict = io_description.dict()
             current_io_description_dict["name"] = existing_io_description.name
 
+            dynamic_reentry = has_variable_inputs(self)
+            if dynamic_reentry:
+                # Output and inherited-input contracts are inferred at compile time;
+                # cached samples are checked against those final contracts there.
+                if (
+                    current_io_list is self.inputs
+                    and not existing_io_description.has_source
+                ):
+                    validate_shape_contract(
+                        build_declared_shape_contract(
+                            existing_io_description, self.name
+                        ),
+                        io_description.shape,
+                        name=f"{self.name}/{existing_io_description.name}",
+                    )
+                if len(existing_io_description.shape) != len(io_description.shape):
+                    _get_logger().fatal(
+                        "Variable axes retain a fixed tensor rank",
+                        error_type=ValueError,
+                    )
+                existing_io_description_dict.pop("shape", None)
+                current_io_description_dict.pop("shape", None)
             common_keys = (
                 existing_io_description_dict.keys() & current_io_description_dict.keys()
             )
@@ -504,8 +558,26 @@ class LeappNode:
                 )
                 continue
 
+            if exported.dtype != source.dtype:
+                mismatches.add("dtype")
+                _get_logger().error(
+                    f"{self.name}/{output_name} {label}: Dtype mismatch - "
+                    f"got {exported.dtype}, expected {source.dtype}"
+                )
+                continue
+
             if exported.device != source.device:
                 exported = exported.to(source.device)
+
+            if self._validation_exact_discrete and not (
+                source.is_floating_point() or source.is_complex()
+            ):
+                if not torch.equal(exported, source):
+                    mismatches.add("integer")
+                    _get_logger().error(
+                        f"{self.name}/{output_name} {label}: discrete output mismatch"
+                    )
+                continue
 
             exported_nan = torch.isnan(exported).sum().item()
             exported_inf = torch.isinf(exported).sum().item()
@@ -631,6 +703,7 @@ class LeappNode:
             mismatches=set().union(*sample_mismatches.values()),
             backend=self.backend,
         )
+
         if error_hint is not None:
             _get_logger().info(f"  {self.name}: {error_hint}")
 

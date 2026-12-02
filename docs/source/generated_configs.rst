@@ -35,6 +35,11 @@ The PNG is only present when visualization is enabled and supported. The
 ``*_initial_values.safetensors`` file is only present when the graph has
 feedback state.
 
+String models use ordinary ``onnx`` or ``pt2`` entries. A string input keeps its
+name and is a ``uint8[1, capacity + 8]`` port: an eight-byte little-endian byte
+length followed by the UTF-8 bytes. Tokenizer outputs are ordinary variable
+ports with their declared axis sizes. See :ref:`string-capture`.
+
 YAML structure
 ==============
 
@@ -94,7 +99,7 @@ YAML structure
 
    system information:
      leapp version: 0.8.2
-     leapp config version: '1.4'
+     leapp config version: '1.5'
      torch version: 2.9.1+cu128
      python version: 3.12.9
      cuda version: '12.8'
@@ -184,6 +189,10 @@ tensor has a name or a particular shape.
    * - ``axes[i].period_ms``
      - Required for a ``TIME`` axis; otherwise omitted.
      - No sample period is declared.
+   * - ``axes[i].size``
+     - The corresponding ``shape`` entry is ``-1``. Records its independent
+       size bounds and optional step. See :ref:`config-variable-dimensions`.
+     - The dimension is fixed at the size in ``shape``.
    * - ``is_setpoint``
      - Emitted when explicitly set to ``true`` or ``false``.
      - Unspecified (``None`` in Python); no setpoint purpose is declared.
@@ -222,8 +231,9 @@ The ``models`` mapping is deterministically ordered. LEAPP guarantees:
 
    These entries define the tensor ports for a node. Required fields are
    ``name``, ``dtype``, ``shape``, and ``type``. A deployment library should
-   use these fields to allocate buffers, validate incoming values, and preserve
-   backend input and output ordering.
+   use these fields to validate incoming values and preserve backend input and
+   output ordering. For variable ports, ``shape`` contains ``-1``; initial
+   buffer sizes come from the axis bounds. See :ref:`config-variable-dimensions`.
 
    Both lists are deterministically ordered. The order of ``inputs`` is the
    order the compiled model expects for its positional arguments, and the
@@ -273,7 +283,9 @@ be returned or published.
 
    Forward edges. Keys are ``node/output`` ports and values are lists of
    ``node/input`` ports. A deployment library should copy or bind each source
-   output to every listed target input in dependency order.
+   output to every listed target input in dependency order. Each consumer's
+   allowed sizes must include every size permitted by its producer; rank and
+   dtype must match.
 
 ``pipeline.feedback_flow``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -306,9 +318,9 @@ be returned or published.
 ----------------------
 
 Export provenance. Use this for debugging compatibility, support reports, and
-reproducibility. A deployment library should not need these fields for normal
-graph execution unless it intentionally gates behavior on LEAPP, PyTorch,
-Python, CUDA, or OS versions.
+reproducibility. ``shape contract version`` also gates runtime interpretation
+of variable-size ports. Other fields describe the export environment and can
+support compatibility checks for LEAPP, PyTorch, Python, CUDA, or OS versions.
 
 Semantic Fields
 ===============
@@ -349,6 +361,57 @@ spacing in milliseconds. For example, a tensor with shape ``[4, 3]`` can use:
    - {kind: element, names: [hip, knee, ankle]}
 
 See :ref:`semantics-time-axes`. Axis periods are independent of graph frequency.
+
+.. _config-variable-dimensions:
+
+Variable dimensions
+-------------------
+
+``shape`` is an integer list. Zero or a positive entry fixes a dimension.
+``-1`` marks a variable one. For initial buffers and mock inputs,
+``InferenceManager`` uses the largest size permitted by each variable axis's
+bounds and step. Fixed dimensions keep their sizes from ``shape``.
+
+Each variable dimension has ``size: [min, max]`` in its matching ``axes``
+entry. A third value records a step when it differs from 1. Bounds are
+inclusive, and the step is measured from the minimum. Fixed dimensions need
+no ``size`` entry.
+
+.. code-block:: yaml
+
+   inputs:
+   - name: tokens
+     dtype: float32
+     shape: [2, -1]
+     type: tensor
+     axes:
+     - null
+     - {size: [4, 32, 2]}
+   outputs:
+   - name: doubled
+     dtype: float32
+     shape: [2, -1]
+     type: tensor
+     axes:
+     - null
+     - {size: [8, 64, 4]}
+
+The output above concatenates the input with itself. Its permitted lengths
+are twice the input lengths, giving a step of 4. Inferred output bounds may
+conservatively admit extra sizes when an exact progression cannot be proved.
+Inferred output bounds may start at 0 for empty results, although Python
+``Axis.size`` declarations require positive entries.
+
+``InferenceManager`` checks each port against its own bounds and step.
+The YAML does not require dimensions on different ports to have equal lengths.
+
+Variable dimensions use config version ``1.5``. A bundle that uses them also
+writes a ``shape contract version`` under ``system information``: ``1`` for
+bounds and ``2`` when any size range has a step. Bundles without variable
+dimensions have no ``shape contract version``.
+
+``InferenceManager`` refuses to load variable shapes without a supported
+contract version or matching axis size bounds.
 
 ``spatial``
 -----------

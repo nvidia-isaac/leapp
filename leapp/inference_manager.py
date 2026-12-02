@@ -4,8 +4,14 @@
 #
 
 import os
-import json
 import yaml
+from leapp.utils.shape_contracts import (
+    declares_variable_axis,
+    get_max_shape,
+    parse_shape_contract,
+    validate_shape_contract,
+    get_shape_contract_version,
+)
 
 import torch
 
@@ -25,12 +31,31 @@ class NodeManager:
         self.model_path = model_path
         self.input_descriptions = inputs
         self.output_descriptions = outputs
+        self.has_variable_shapes = any(
+            declares_variable_axis(desc) for desc in inputs + outputs
+        )
 
         backend = self._create_backend(parameters["backend"], parameters)
         backend.load(model_path, parameters["sha256sum"])
         self.model = backend.compiled_model
 
         self.device = backend.runtime_device
+        # String models list the packed UTF-8 ports that accept Python strings.
+        definition = getattr(self.model, "text_definition", None)
+        self.text_inputs = (
+            None if definition is None else set(definition["text_inputs"])
+        )
+
+    def prepare_input(self, name, value):
+        """Pack a Python string for a text port; other values pass through."""
+        if not isinstance(value, str):
+            return value
+        if name not in (self.text_inputs or ()):
+            raise ValueError(f"{self.name}/{name} does not accept strings")
+        from leapp.backends.string.utf8 import pack
+
+        desc = next(d for d in self.input_descriptions if d["name"] == name)
+        return torch.from_numpy(pack(value, get_max_shape(desc)[1] - 8))
 
     @property
     def input_names(self):
@@ -61,11 +86,7 @@ class NodeManager:
         input_values_to_populate = {}
         for input_val in self.input_descriptions:
             input_name = input_val["name"]
-            input_shape = (
-                json.loads(input_val["shape"])
-                if isinstance(input_val["shape"], str)
-                else input_val["shape"]
-            )
+            input_shape = get_max_shape(input_val)
             input_dtype = input_val["dtype"]
             input_value = torch.zeros(
                 tuple(input_shape), dtype=map_to_torch_dtype(input_dtype)
@@ -79,11 +100,7 @@ class NodeManager:
         output_values_to_populate = {}
         for output_val in self.output_descriptions:
             output_name = output_val["name"]
-            output_shape = (
-                json.loads(output_val["shape"])
-                if isinstance(output_val["shape"], str)
-                else output_val["shape"]
-            )
+            output_shape = get_max_shape(output_val)
             output_dtype = output_val["dtype"]
             output_value = torch.zeros(
                 tuple(output_shape), dtype=map_to_torch_dtype(output_dtype)
@@ -153,6 +170,8 @@ class InferenceManager:
         self.models = None
         self.pipeline = None
         self.system_info = None
+        self._closed = False
+        self.nodes = {}
 
         # runtime variables
 
@@ -171,12 +190,13 @@ class InferenceManager:
         self.model_path = model_path
 
         self._load_description()
-
-        self.nodes = self._create_nodes()
-
-        self._validate_and_create_inference_graph()
-
-        self._prepopulate_feedback_inputs()
+        try:
+            self.nodes = self._create_nodes()
+            self._validate_and_create_inference_graph()
+            self._prepopulate_feedback_inputs()
+        except BaseException:
+            self.close()
+            raise
 
     def _load_description(self):
         with open(self.model_path, "r") as f:
@@ -194,10 +214,13 @@ class InferenceManager:
         self.models = self.leapp_description["models"]
         self.pipeline = self.leapp_description["pipeline"]
         self.system_info = self.leapp_description["system information"]
-
-    def _create_nodes(self):
-        nodes = {}
-        for name, description in self.models.items():
+        shape_version = self.system_info.get("shape contract version")
+        if shape_version is not None and shape_version not in (1, 2):
+            _get_logger().fatal(
+                f"Unsupported shape contract version {shape_version}",
+                error_type=ValueError,
+            )
+        for description in self.models.values():
             if any(
                 key not in description for key in ["inputs", "outputs", "parameters"]
             ):
@@ -205,6 +228,29 @@ class InferenceManager:
                     f"Model description must contain inputs, outputs, and parameters, got {description.keys()}",
                     error_type=ValueError,
                 )
+        descriptions = [
+            d for m in self.models.values() for d in m["inputs"] + m["outputs"]
+        ]
+        if shape_version is None:
+            # Without a version the contract is never checked at run time.
+            if any(declares_variable_axis(d) for d in descriptions):
+                _get_logger().fatal(
+                    "Variable shape bundles require shape contract version 1 or 2",
+                    error_type=ValueError,
+                )
+            return
+        for desc in descriptions:
+            desc["_shape_contract"] = parse_shape_contract(desc)
+        specs = [d["_shape_contract"] for d in descriptions]
+        if get_shape_contract_version(specs) == 2 and shape_version != 2:
+            _get_logger().fatal(
+                "Stepped sizes require shape contract version 2",
+                error_type=ValueError,
+            )
+
+    def _create_nodes(self):
+        nodes = self.nodes
+        for name, description in self.models.items():
             # load the model
             parameters = description["parameters"]
             if any(
@@ -276,11 +322,7 @@ class InferenceManager:
 
             for output_name in output_names:
                 desc = output_descs[output_name]
-                output_shape = (
-                    json.loads(desc["shape"])
-                    if isinstance(desc["shape"], str)
-                    else desc["shape"]
-                )
+                output_shape = get_max_shape(desc)
                 output_dtype = map_to_torch_dtype(desc["dtype"])
                 # Create cache tensor with unique key: node_name/output_name
                 cache_key = f"{node_name}/{output_name}"
@@ -360,10 +402,10 @@ class InferenceManager:
                 for desc in source_node.output_descriptions
                 if desc["name"] == source_output_name
             )
+            dynamic = self.system_info.get("shape contract version") in (1, 2)
+            source_contract = source_desc["_shape_contract"] if dynamic else None
             source_shape = (
-                json.loads(source_desc["shape"])
-                if isinstance(source_desc["shape"], str)
-                else source_desc["shape"]
+                source_contract["shape"] if dynamic else get_max_shape(source_desc)
             )
             source_dtype = map_to_torch_dtype(source_desc["dtype"])
 
@@ -387,14 +429,25 @@ class InferenceManager:
                     )
 
                 target_tensor = self.value_dict[target_node_name][target_input_name]
+                target_shape = target_tensor.shape
+                if dynamic:
+                    target_desc = next(
+                        d
+                        for d in self.nodes[target_node_name].input_descriptions
+                        if d["name"] == target_input_name
+                    )
+                    target_contract = target_desc["_shape_contract"]
+                    target_shape = target_contract["shape"]
 
                 validate_connection_compatibility(
                     source_name=source,
                     source_shape=source_shape,
                     source_dtype=source_dtype,
                     target_name=target,
-                    target_shape=target_tensor.shape,
+                    target_shape=target_shape,
                     target_dtype=target_tensor.dtype,
+                    source_contract=source_contract,
+                    target_contract=target_contract if dynamic else None,
                 )
 
     def _prepopulate_feedback_inputs(self):
@@ -434,8 +487,11 @@ class InferenceManager:
                     error_type=ValueError,
                 )
 
-    def run_policy(self, inputs: dict[str, torch.Tensor]):
-        # Update input tensors with provided values (keys are "node_name/input_name")
+    def run_policy(self, inputs: dict[str, object]):
+        if self._closed:
+            raise RuntimeError("InferenceManager is closed")
+        dynamic = self.system_info.get("shape contract version") in (1, 2)
+        provided = {}
         for key, input_value in inputs.items():
             try:
                 node_name, input_name = key.split("/")
@@ -445,6 +501,21 @@ class InferenceManager:
                     error_type=ValueError,
                     cause=e,
                 )
+            provided[node_name, input_name] = self.nodes[node_name].prepare_input(
+                input_name, input_value
+            )
+        if dynamic:
+            # Validate all external ports before changing stored inputs.
+            for node_name, names in self.pipeline["inputs"].items():
+                for desc in self.nodes[node_name].input_descriptions:
+                    name = desc["name"]
+                    if name in names:
+                        value = provided.get(
+                            (node_name, name), self.value_dict[node_name][name]
+                        )
+                        self._validate_tensor(node_name, desc, value)
+        # Update input tensors with provided values (keys are "node_name/input_name")
+        for (node_name, input_name), input_value in provided.items():
             self.value_dict[node_name][input_name] = input_value
 
         for node_name, node in self.nodes.items():
@@ -454,12 +525,18 @@ class InferenceManager:
                 self.value_dict[node_name][name] for name in node.input_names
             ]
 
+            if dynamic:
+                for desc, value in zip(node.input_descriptions, node_inputs):
+                    self._validate_tensor(node_name, desc, value)
             outputs = node(*node_inputs)
             output_order = node.output_names
             # Ensure outputs is always a tuple/list for consistent iteration
             if len(output_order) == 1:
                 outputs = (outputs,)
 
+            if dynamic and node.has_variable_shapes:
+                for desc, value in zip(node.output_descriptions, outputs):
+                    self._validate_tensor(node_name, desc, value)
             pipeline_map = self.organized_pipeline_connections[node_name]
             for output_name, output_value in zip(output_order, outputs):
                 targets = pipeline_map[output_name]
@@ -476,6 +553,17 @@ class InferenceManager:
                         )
 
         return dict(self.value_dict["==out=="])
+
+    def close(self):
+        """Release owned model resources. Idempotent."""
+        if self._closed:
+            return
+        from leapp.backends.export_backend import SimplifiedONNXProgram
+
+        for node in self.nodes.values():
+            if isinstance(node.model, SimplifiedONNXProgram):
+                node.model.close()
+        self._closed = True
 
     @property
     def inputs(self) -> list:
@@ -502,11 +590,53 @@ class InferenceManager:
             keys.extend(targets)
         return keys
 
+    @staticmethod
+    def _validate_tensor(node_name, desc, value):
+        if not isinstance(value, torch.Tensor) or value.dtype != map_to_torch_dtype(
+            desc["dtype"]
+        ):
+            actual = (
+                value.dtype if isinstance(value, torch.Tensor) else type(value).__name__
+            )
+            _get_logger().fatal(
+                f"{node_name}/{desc['name']}: expected a {desc['dtype']} torch "
+                f"tensor, got {actual}",
+                error_type=ValueError,
+            )
+        try:
+            validate_shape_contract(
+                desc["_shape_contract"],
+                value.shape,
+                name=f"{node_name}/{desc['name']}",
+            )
+        except ValueError as error:
+            _get_logger().fatal(str(error), error_type=ValueError)
+
     def set_input_value(self, node_name: str, input_name: str, value: torch.Tensor):
-        self.value_dict[node_name][input_name].copy_(value)
+        value = self.nodes[node_name].prepare_input(input_name, value)
+        if self.system_info.get("shape contract version") in (1, 2):
+            desc = next(
+                (
+                    d
+                    for d in self.nodes[node_name].input_descriptions
+                    if d["name"] == input_name
+                ),
+                None,
+            )
+            if desc is None:
+                _get_logger().fatal(
+                    f"Unknown input {node_name}/{input_name}", error_type=KeyError
+                )
+            self._validate_tensor(node_name, desc, value)
+            # ``reset()`` zeroes stored buffers, so never keep the caller's tensor.
+            self.value_dict[node_name][input_name] = value.detach().to(
+                self.nodes[node_name].device, copy=True
+            )
+        else:
+            self.value_dict[node_name][input_name].copy_(value)
 
     def get_mock_input(self):
-        """Generate random tensors for all external pipeline inputs.
+        """Generate random external inputs at their largest configured shapes.
 
         Returns:
             dict: Mapping of 'node_name/input_name' to random tensors with correct dtype, device, and shape.
@@ -520,11 +650,12 @@ class InferenceManager:
 
             for input_name in input_names:
                 desc = input_descs[input_name]
-                shape = (
-                    json.loads(desc["shape"])
-                    if isinstance(desc["shape"], str)
-                    else desc["shape"]
-                )
+                if input_name in (node.text_inputs or ()):
+                    mock_inputs[f"{node_name}/{input_name}"] = node.prepare_input(
+                        input_name, ""
+                    )
+                    continue
+                shape = get_max_shape(desc)
                 dtype = map_to_torch_dtype(desc["dtype"])
                 device = node.device
 
@@ -545,6 +676,7 @@ class InferenceManager:
         This method does not reset the internal state of the nodes, only the input and output buffers.
         It uses default initial values for feedback inputs.
         """
+        # A zeroed packed UTF-8 buffer is an empty string.
         with torch.no_grad():
             for buffer_group in self.value_dict.values():
                 for tensor in buffer_group.values():
@@ -552,5 +684,5 @@ class InferenceManager:
 
         self._prepopulate_feedback_inputs()
 
-    def __call__(self, inputs: dict[str, torch.Tensor]):
+    def __call__(self, inputs: dict[str, object]):
         return self.run_policy(inputs)

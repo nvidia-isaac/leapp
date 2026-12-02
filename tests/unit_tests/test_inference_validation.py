@@ -105,7 +105,7 @@ def test_tensorrt_dependency_is_only_required_when_loading(tmp_path, monkeypatch
 def test_tensorrt_external_artifact_copy_and_node_reload(tmp_path, monkeypatch):
     path = tmp_path / "model.trt"
     path.write_bytes(b"engine")
-    program = mock.Mock(device=torch.device("cpu"))
+    program = mock.Mock(spec=["device"], device=torch.device("cpu"))
     monkeypatch.setattr(tensorrt_backend, "TensorRTProgram", lambda _: program)
     backend = NoneExportBackend(
         None, {"model_path": str(path), "copy_original_model": True}
@@ -227,3 +227,25 @@ def test_tensorrt_input_checks_and_pointer_binding(trt_engine, monkeypatch):
     context.set_tensor_address.return_value = False
     with pytest.raises(RuntimeError, match="Could not bind"):
         program(x)
+
+
+@pytest.mark.parametrize(
+    "source, actual, expected",
+    [
+        pytest.param([100000], [100001], False, id="token-id-exact"),
+        pytest.param([100000], [100000], True, id="token-id-equal"),
+        pytest.param([True], [False], False, id="boolean-exact"),
+        pytest.param([1.0], [1.0001], True, id="float-tolerance"),
+    ],
+)
+def test_shared_validation_preserves_text_output_comparisons(source, actual, expected):
+    """Text nodes compare token IDs exactly; float outputs keep the tolerance."""
+    from leapp.leapp_graph.leapp_node import LeappNode
+
+    node = LeappNode("text")
+    node._validation_exact_discrete = True
+    node.export_backend.compiled_model = lambda: torch.tensor(actual)
+    mismatches = node._sample_mismatches(
+        "sample", (), (torch.tensor(source),), rtol=1e-3, atol=1e-5
+    )
+    assert (not mismatches) is expected

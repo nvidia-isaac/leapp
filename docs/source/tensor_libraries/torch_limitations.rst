@@ -51,6 +51,11 @@ Extracting Python values
 values captured at trace time. They leave the graph, and anything computed
 from them afterwards is frozen at its traced value.
 
-Torch gives no warning when this happens, unlike the NumPy path. A scalar
-pulled out mid-node and multiplied back in looks completely normal and exports
-a wrong model, so treat scalar extraction as a deliberate trace break.
+Torch tensor scalar extraction does not reliably warn. A scalar pulled out
+mid-node and multiplied back in can become a captured constant, so treat
+scalar extraction as a deliberate trace break.
+
+For variable inputs, use ``shape``, ``size()`` and ``numel()`` in supported size
+calculations. Python conversions or control flow can still fix the result to
+the captured size. See :doc:`/semantics/variable_sizes` for supported operations
+and alternatives.

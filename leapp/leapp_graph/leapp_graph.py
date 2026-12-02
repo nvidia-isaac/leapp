@@ -25,6 +25,7 @@ from leapp.utils.tensor_description import (
     CompactYamlList,
     validate_connection_compatibility,
 )
+from leapp.utils.shape_contracts import get_shape_contract
 from leapp.utils.logging import _get_logger
 
 
@@ -383,4 +384,6 @@ class LeappGraph:
                     target_name=target_name,
                     target_shape=target_desc.shape,
                     target_dtype=target_desc.dtype,
+                    source_contract=get_shape_contract(source_desc),
+                    target_contract=get_shape_contract(target_desc),
                 )

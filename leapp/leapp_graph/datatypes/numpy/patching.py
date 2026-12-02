@@ -115,7 +115,7 @@ class NumpyPatchBackend:
 
             if isinstance(data, (list, tuple)):
                 return _nested_array(original_func, data, args, kwargs)
-            if not is_traced_type(data):
+            if not is_traced_type(data) or not hasattr(data, "__array__"):
                 return original_func(data, *args, **kwargs)
 
             # dtype is the only positional argument np.array and np.asarray share.

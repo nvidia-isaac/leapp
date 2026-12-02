@@ -28,6 +28,10 @@ from .utils.utils import get_system_info
 from .utils.tensor_description import GraphConfigs
 
 from .leapp_graph.leapp_graph import LeappGraph
+from leapp.utils.shape_contracts import (
+    get_shape_contract_version,
+    parse_shape_contract,
+)
 
 
 _MANAGER = ExportManager()
@@ -116,6 +120,7 @@ def stop():
         )
 
     ExportManager.set_interpret_graph(False)
+    manager.close_string_regions()
     manager.release_buffer_trackers()
 
     # Remove patches to restore original function behavior.
@@ -153,12 +158,17 @@ def compile_graph(
     if verbose is not None:
         _get_logger().set_verbose(verbose)
 
+    has_string = any(
+        hasattr(node, "utf8_layout") for node in manager.get_nodes().values()
+    )
     manager.validate_nodes_ready_for_compile()
 
     if not manager.is_dry_run():
         manager.compile_models()
 
     graph = LeappGraph(manager.get_nodes(), manager.get_graph_name())
+    if has_string and graph.feedback_connections:
+        raise ValueError("String hybrid feedback is not supported")
     pipeline = graph.get_full_pipeline_description()
 
     if graph_configs is not None:
@@ -196,6 +206,18 @@ def compile_graph(
     _get_logger().info(f"- Total edges: {total_edges}")
 
     system_info = get_system_info()
+    # Read the published descriptions: string nodes add data-dependent token
+    # widths there rather than on their traced ports.
+    specs = [
+        parse_shape_contract(d)
+        for description in models["models"].values()
+        for d in description["inputs"] + description["outputs"]
+    ]
+    if any(s.get("dimension_ranges") for s in specs):
+        system_info["system information"]["shape contract version"] = (
+            get_shape_contract_version(specs)
+        )
+
     with open(
         os.path.join(manager.get_save_path(), f"{manager.get_graph_name()}.yaml"), "w"
     ) as f:
