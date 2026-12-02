@@ -1005,21 +1005,18 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
     @classmethod
     def _traced_size_query(cls, func, args, kwargs):
         """Answer ``shape``/``size()``/``numel()`` with traced sizes, else None."""
-        if not args or not isinstance(args[0], TracedTensor):
+        receiver = args[0] if args else kwargs.get("input")
+        if not isinstance(receiver, TracedTensor):
             return None
-        receiver = args[0]
         if not receiver._data_dependent_shape or receiver.describes_replaced_graph():
             return None
         is_shape = getattr(func, "__self__", None) is torch._C.TensorBase.shape
-        if not (
-            is_shape
-            or func is torch._C.TensorBase.size
-            or func is torch._C.TensorBase.numel
-        ):
+        is_numel = func in (torch._C.TensorBase.numel, torch.numel)
+        if not (is_shape or func is torch._C.TensorBase.size or is_numel):
             return None
         if not receiver.validate_status(args[1:], kwargs):
             return None
-        if func is torch._C.TensorBase.numel:
+        if is_numel:
             proxy = receiver._context.tracer.create_proxy(
                 "call_method", "numel", (receiver.proxy,), {}
             )

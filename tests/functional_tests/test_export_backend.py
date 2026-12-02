@@ -1484,6 +1484,40 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     actual = manager.run_policy({"slice/x": fresh})["slice/y"]
                     torch.testing.assert_close(actual, fresh[::step].sum())
 
+    def test_numel_forms_export_runtime_counts(self):
+        """Public capture and saved artifacts retain function-form numel counts."""
+        for backend in ("pt2", "jit-script"):
+            with self.subTest(backend=backend):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                try:
+                    x = annotate.input_tensors(
+                        "count", {"x": torch.tensor([1.0, 2.0, -1.0, -1.0])}
+                    )
+                    selected = x[x > 0]
+                    total = selected.sum()
+                    annotate.output_tensors(
+                        "count",
+                        {
+                            "method": total / selected.numel(),
+                            "positional": total / torch.numel(selected),
+                            "keyword": total / torch.numel(input=selected),
+                        },
+                        export_with=backend,
+                    )
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(visualize=False, validate=True, strict=True)
+                manager = leapp.InferenceManager(
+                    f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+                )
+                for fresh in (
+                    torch.tensor([1.0, 2.0, 3.0, -1.0]),
+                    torch.tensor([5.0, -2.0, -3.0, -4.0]),
+                ):
+                    actual = manager.run_policy({"count/x": fresh})
+                    for value in actual.values():
+                        torch.testing.assert_close(value, fresh[fresh > 0].mean())
+
     def test_torch_trace_backend(self):
         @annotate.method(export_with="jit-trace")
         def funcA(inputA: torch.Tensor):

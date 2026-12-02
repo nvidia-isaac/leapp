@@ -184,6 +184,19 @@ class TestTracedIntOutsideActiveTracing(unittest.TestCase):
 
 
 class TestTracedIntInTensorOps(unittest.TestCase):
+    def test_numel_forms_keep_data_dependencies(self):
+        """Function positional/keyword numel must behave like method numel."""
+        for form in (torch.numel, lambda x: torch.numel(input=x), lambda x: x.numel()):
+            with self.subTest(form=form):
+                ctx = TracedTensorNode("numel")
+                x = ctx.create_input(torch.tensor([1.0, 2.0, -1.0, -1.0]), "x")
+                selected = x[x > 0]
+                count = form(selected)
+                self.assertIsInstance(count, TracedInt)
+                ctx.compile_trace({"y": selected.sum() / count})
+                fresh = torch.tensor([1.0, 2.0, 3.0, -1.0])
+                torch.testing.assert_close(ctx.m(fresh), fresh[fresh > 0].mean())
+
     def test_capture_identity_slices_keep_runtime_bounds(self):
         """Sample identity in start, stop, or step must not freeze a slice."""
         sample = torch.tensor([1.0, 2.0, -1.0, -1.0])
@@ -248,6 +261,8 @@ class TestTracedIntInTensorOps(unittest.TestCase):
         ctx._model_captured = True
         self.assertIs(type(idx.shape[0]), int)
         self.assertIs(type(idx.numel()), int)
+        self.assertIs(type(torch.numel(idx)), int)
+        self.assertIs(type(torch.numel(input=idx)), int)
 
 
 if __name__ == "__main__":
