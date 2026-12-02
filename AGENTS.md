@@ -111,6 +111,33 @@ Apply these rules when adding or changing tests:
    changes and in CI. After checks pass, rerun or broaden them when new changes,
    failures, or unresolved concerns justify it. Report what ran and material gaps.
 
+### Before handing off
+
+These rules apply to code, scripts, packaging, CI, and documented commands:
+
+- **Validate the way CI and users run it.** Reproduce each CI job's isolation:
+  separate configurations, fresh output directories, and no artifacts from
+  other jobs or earlier runs. A workaround that only works on your machine
+  is a finding to report, not a fix.
+- **Test failure paths.** For scripts and commands you add or document, force
+  the important failures (missing input, failing tool, partial completion) and
+  check exit codes, error messages, and cleanup, not only the success path.
+- **Rule out confounders before trusting a result.** Host libraries found
+  through `ldconfig`, libraries another component already loaded, warm caches,
+  and leftover build output can make a check pass for the wrong reason. Verify
+  loader and packaging claims in a clean environment or container.
+- **Search the whole repository after changing a version or policy.** Include
+  docs, both `AGENTS.md` files, READMEs, CI scripts, inventories such as
+  `packages/leapp-rt/dependency-licenses.csv`, and related repositories such
+  as the conda-forge feedstock.
+- **Check bundled third-party code.** When packaging compiled sources from
+  another project, list what is actually compiled in (vendored headers
+  included) and ship each notice it requires.
+- **Close known risks.** Every risk raised while planning ends fixed, tested,
+  or explicitly deferred to the user. List open risks in the handoff.
+- **Get an independent review** for packaging, CI, or multi-file changes before
+  calling them done, from a reviewer who has not seen your reasoning.
+
 ### Choosing validation
 
 Select affected files or pytest node IDs from these areas during iteration;
