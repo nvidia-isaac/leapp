@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import torch
+import leapp
 
 from leapp.backends.export_backend import prepare_tensors_for_export
 from leapp.leapp_graph.leapp_node import LeappNode
@@ -15,6 +16,95 @@ from leapp.utils.logging import _get_logger
 
 
 class TestExportInferenceMode(unittest.TestCase):
+    def test_functionalization_mixed_inference_constants_replay(self):
+        """Export outside inference capture must preserve every saved-model output."""
+        temporal = torch.nn.Parameter(torch.arange(6.0).reshape(1, 3, 2))
+        with torch.inference_mode():
+            bias = temporal[:, :2, :]
+            weight = torch.tensor([[[1.0, -2.0], [3.0, 1.0]]])
+            lower, upper = torch.tensor(-4.0), torch.tensor(4.0)
+        self.assertTrue(bias.requires_grad)
+        self.assertTrue(weight.is_inference())
+        original_bias, original_weight = bias.detach().clone(), weight.clone()
+
+        def compute(x):
+            with torch.autocast("cpu", dtype=torch.bfloat16):
+                x = x + 0  # Capture an enabled scope without changing FP32 precision.
+                with torch.autocast("cpu", enabled=False):
+                    raw = torch.bmm(x + bias, weight)
+                    clipped = torch.clamp(raw, lower, upper)
+                    return {"clipped": clipped, "raw": raw, "sum": raw.sum()}
+
+        for backend in ("pt2", "onnx"):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as tmpdir:
+                leapp.start("mixed_inference", save_path=tmpdir)
+                try:
+                    with torch.inference_mode():
+                        x = leapp.annotate.input_tensors(
+                            "policy", {"x": torch.ones(1, 2, 2)}
+                        )
+                        outputs = compute(x)
+                    with torch.enable_grad():
+                        leapp.annotate.output_tensors(
+                            "policy", outputs, export_with=backend
+                        )
+                        self.assertTrue(torch.is_grad_enabled())
+                finally:
+                    leapp.stop()
+                with torch.enable_grad():
+                    leapp.compile_graph(
+                        visualize=False, validate=True, strict=True, rtol=0, atol=0
+                    )
+                    self.assertTrue(torch.is_grad_enabled())
+                manager = leapp.InferenceManager(
+                    f"{tmpdir}/mixed_inference/mixed_inference.yaml"
+                )
+                for fresh in (
+                    torch.full((1, 2, 2), -2.0),
+                    torch.tensor([[[2.0, -3.0], [-1.0, 4.0]]]),
+                ):
+                    actual = manager.run_policy({"policy/x": fresh})
+                    with torch.inference_mode():
+                        expected = compute(fresh)
+                    self.assertEqual(set(actual), {f"policy/{key}" for key in expected})
+                    for key, value in expected.items():
+                        torch.testing.assert_close(
+                            actual[f"policy/{key}"], value, rtol=0, atol=0
+                        )
+        torch.testing.assert_close(bias, original_bias)
+        torch.testing.assert_close(weight, original_weight)
+
+    def test_validate_pt2_inference_buffer(self):
+        """PT2 validation can restore buffers allocated during inference mode."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _get_logger().configure(tmpdir, verbose=False)
+
+            class Policy(torch.nn.Module):
+                def __init__(self):
+                    super().__init__()
+                    with torch.inference_mode():
+                        self.register_buffer("gain", torch.arange(1.0, 5.0))
+
+                def forward(self, x):
+                    return x * self.gain
+
+            node = LeappNode("inference_buffer")
+            node.setup_backend("pt2", {})
+            node.m = Policy()
+            sample = torch.ones(2, 4)
+            node.add_input("x", "x", sample)
+            with torch.inference_mode():
+                node.add_output("y", "y", node.m(sample))
+            node.compile_model()
+            self.assertTrue(
+                any(b.is_inference() for b in node.compiled_model.buffers())
+            )
+            self.assertEqual(node.validate_compiled_model(), (True, None))
+            self.assertFalse(torch.is_inference_mode_enabled())
+            fresh = sample + 3
+            with torch.no_grad():
+                torch.testing.assert_close(node.compiled_model(fresh), node.m(fresh))
+
     def test_prepare_inputs_escapes_inference_mode(self):
         for ambient_mode in (False, True):
             for original_clone in (False, True):

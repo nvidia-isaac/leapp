@@ -1231,7 +1231,7 @@ class TestTracedTensor(unittest.TestCase):
 
         with torch.inference_mode():
             y = x * 2
-            torch.nn.functional.relu(y, inplace=True)
+            torch.nn.functional.relu(y.float(), inplace=True)
 
         ctx.compile_trace({"y": y})
         runtime_input = torch.tensor([-1.0, 2.0, -3.0])
@@ -1243,6 +1243,36 @@ class TestTracedTensor(unittest.TestCase):
             test_name="inplace_relu_on_inference_tensor",
             verify_dynamo_onnx=True,
         )
+
+    def test_inference_noop_conversions(self):
+        """Pure conversions preserve aliases without recording a false write."""
+        cases = (
+            (torch.float32, lambda x: x.float()),
+            (torch.float64, lambda x: x.float()),
+            (torch.float64, lambda x: x.double()),
+            (torch.bfloat16, lambda x: x.bfloat16()),
+            (torch.int64, lambda x: x.long()),
+            (torch.float32, lambda x: x.to(dtype=torch.float32)),
+            (torch.float32, lambda x: x.type(torch.float32)),
+            (torch.float32, lambda x: x.type_as(torch.zeros(1))),
+            (torch.float32, lambda x: x.cpu()),
+            (torch.float32, lambda x: x.contiguous()),
+        )
+        for index, (dtype, convert) in enumerate(cases):
+            with self.subTest(case=index, dtype=dtype):
+                sample = torch.arange(6).reshape(2, 3).to(dtype)
+                ctx = TracedTensorNode("conversion")
+                x = ctx.create_input(sample.clone(), "x")
+                with torch.inference_mode():
+                    value = x.clone()
+                    converted = convert(value)
+                    result = converted + 1
+                    # An unused conversion must not force mutation normalization.
+                    (x * 3).float()
+                ctx.compile_trace({"result": result})
+                for fresh in (sample, sample.flip(0) + 3):
+                    actual = ctx.m(fresh)
+                    torch.testing.assert_close(actual, convert(fresh) + 1)
 
     def test_equivalent_copies_preserve_port_before_inference_mutation(self):
         """Transit copies keep provenance, but in-place writes invalidate it."""
