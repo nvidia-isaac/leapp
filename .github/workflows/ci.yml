@@ -418,7 +418,7 @@ jobs:
         if: matrix.backend != 'tensorrt'
         run: |
           if [[ "$BACKEND" == onnx ]]; then
-            extras=(onnx-cuda tensorrt)
+            extras=(onnx-cuda)
           else
             extras=(torchscript nativert)
           fi
@@ -440,9 +440,6 @@ jobs:
                 backend=$BACKEND
                 if [[ "$EXTRA" == nativert ]]; then backend=nativert; fi
                 /app/bin/python /tests/check_installation.py --backend "$backend" --engine native --cuda --installed-only --without-triton
-                if [[ "$EXTRA" == tensorrt ]]; then
-                  /app/bin/python /tests/check_onnx_tensorrt.py --fixtures /fixtures/onnx --cache /app/trt-cache --engine native
-                fi
               '
           done
 

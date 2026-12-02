@@ -79,15 +79,12 @@ pixi run --locked package-runtime --input "$work/packages"
 # Reuse the SDK and core artifact to verify native pip extras independently.
 if [[ "$backend" != tensorrt ]]; then
   export ORT_DYLIB_PATH=/opt/tritonserver/backends/onnxruntime/libonnxruntime.so
-  pip_options=()
   pip_backends=("$backend")
-  if [[ "$backend" == onnx ]]; then
-    pip_options+=(--onnx-tensorrt)
-  elif [[ "$backend" == torchscript ]]; then
+  if [[ "$backend" == torchscript ]]; then
     pip_backends+=(nativert)
   fi
   pixi run --locked build-runtime --output "$work/pip-packages" --glibc 2.39 \
-    --backends "${pip_backends[@]}" --engines native --cuda --sdk-origin "$sdk_origin" "${pip_options[@]}"
+    --backends "${pip_backends[@]}" --engines native --cuda --sdk-origin "$sdk_origin"
   pixi run --locked package-wheels --input "$work/pip-packages" --allow-unreleased
 fi
 
