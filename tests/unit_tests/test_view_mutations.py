@@ -143,14 +143,15 @@ def native(value, library):
     return value.numpy().copy() if library == "numpy" else value.clone()
 
 
-def capture(function, library):
+def capture(function, library, inference=False):
     patcher = TracingPatcher()
     patcher.install()
     try:
         node = TracedTensorNode("views")
-        x = node.create_input(native(torch.arange(12.0), library), "x")
-        delta = node.create_input(native(torch.tensor([1.0]), library), "delta")
-        outputs = function(x, delta)
+        with torch.inference_mode(inference):
+            x = node.create_input(native(torch.arange(12.0), library), "x")
+            delta = node.create_input(native(torch.tensor([1.0]), library), "delta")
+            outputs = function(x, delta)
         node.compile_trace({f"out{i}": value for i, value in enumerate(outputs)})
         return node.m
     finally:
@@ -199,13 +200,18 @@ def test_torch_full_layout_alias_mutation_replay(make_alias):
         check_replay(replay, apply, "torch")
 
 
-@pytest.mark.parametrize("operation", ["augmented", "add_", "copy_", "setitem", "once"])
-def test_plain_slice_promotion_replay(operation):
+@pytest.mark.parametrize("inference", [False, True], ids=["normal", "inference"])
+@pytest.mark.parametrize(
+    "operation", ["augmented", "add_", "copy_", "setitem", "once", "nested"]
+)
+def test_plain_slice_promotion_replay(operation, inference):
     def apply(x, delta):
         root = torch.full((5, 7), -3.0)
         tile = x.reshape(3, 4) + delta
         if operation in ("augmented", "once"):
             root[1:4, 1:5] += tile
+        elif operation == "nested":
+            root[1:5, :][0:3, 1:5] += tile
         elif operation == "add_":
             root[1:4, 1:5].add_(tile)
         elif operation == "copy_":
@@ -218,19 +224,18 @@ def test_plain_slice_promotion_replay(operation):
             root[2:5, 2:6] += tile + delta
         return root, sibling, root.sum()
 
-    check_replay(capture(apply, "torch"), apply, "torch")
+    check_replay(capture(apply, "torch", inference=inference), apply, "torch")
 
 
+@pytest.mark.parametrize("inference", [False, True], ids=["normal", "inference"])
 @pytest.mark.parametrize(
-    "make_parent,key,inference",
+    "make_parent,key",
     [
-        pytest.param(lambda: torch.zeros(6), slice(None, None, 2), False, id="step"),
-        pytest.param(lambda: torch.zeros(2, 3), 0, False, id="reduced_rank"),
-        pytest.param(lambda: torch.zeros(6), slice(1, 4), True, id="inference"),
+        pytest.param(lambda: torch.zeros(6), slice(None, None, 2), id="step"),
+        pytest.param(lambda: torch.zeros(2, 3), 0, id="reduced_rank"),
         pytest.param(
             lambda: torch.empty_strided((1, 6), (0, 1)).zero_(),
             (slice(None), slice(1, 4)),
-            False,
             id="zero_stride",
         ),
     ],
@@ -245,6 +250,24 @@ def test_plain_slice_promotion_preserves_alias_guard(make_parent, key, inference
             root = make_parent()
             with pytest.raises(RuntimeError, match="captured view relationship"):
                 root[key] += x
+    finally:
+        patcher.uninstall()
+
+
+def test_unobserved_inference_view_keeps_alias_guard():
+    # Pre-existing views cannot supply provenance through PyTorch's _base.
+    with torch.inference_mode():
+        root = torch.zeros(6)
+        view = root[1:4]
+    patcher = TracingPatcher()
+    patcher.install()
+    try:
+        node = TracedTensorNode("unobserved_view")
+        x = node.create_input(torch.ones(3), "x")
+        with torch.inference_mode():
+            view += x
+            with pytest.raises(RuntimeError, match="captured view relationship"):
+                root[1:4] = view
     finally:
         patcher.uninstall()
 

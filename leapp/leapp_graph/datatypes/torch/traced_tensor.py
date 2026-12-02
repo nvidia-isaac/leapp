@@ -536,37 +536,55 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         if not source.is_tracing:
             return None
         parent = target._base
+        if parent is None:
+            parent = getattr(target, "_leapp_plain_view_parent", None)
+        if isinstance(parent, cls):
+            if (
+                getattr(target, "_leapp_plain_view_parent", None) is not parent
+                or not parent.is_tracing
+                or parent.context_obj is not source.context_obj
+            ):
+                return None
+            raw_parent = parent.tensor
+        elif type(parent) is torch.Tensor:
+            raw_parent = parent
+        else:
+            return None
         if (
-            type(parent) is not torch.Tensor
-            or parent.ndim != target.ndim
-            or parent.dtype != target.dtype
-            or not parent.is_contiguous()
-            or parent.storage_offset() != 0
-            or parent.numel() == 0
-            or any(stride <= 0 for stride in parent.stride())
-            or parent.numel() * parent.element_size()
-            != parent.untyped_storage().nbytes()
-            or tuple(target.stride()) != tuple(parent.stride())
+            raw_parent.ndim != target.ndim
+            or raw_parent.dtype != target.dtype
+            or not raw_parent.is_contiguous()
+            or raw_parent.storage_offset() != 0
+            or raw_parent.numel() == 0
+            or any(stride <= 0 for stride in raw_parent.stride())
+            or raw_parent.numel() * raw_parent.element_size()
+            != raw_parent.untyped_storage().nbytes()
+            or tuple(target.stride()) != tuple(raw_parent.stride())
+            or target.untyped_storage()._cdata != raw_parent.untyped_storage()._cdata
         ):
             return None
 
         offset = target.storage_offset()
         key = []
-        for size, stride, extent in zip(parent.shape, parent.stride(), target.shape):
+        for size, stride, extent in zip(
+            raw_parent.shape, raw_parent.stride(), target.shape
+        ):
             start, offset = divmod(offset, stride)
             if start + extent > size:
                 return None
             key.append(slice(start, start + extent))
         if offset:
             return None
-        # Existing captured aliases retain their stricter provenance checks.
-        # Only introduce a root for an otherwise uncaptured native parent.
-        if cls._plain_destination_proxy(parent, source) is not None:
-            return None
-        proxy = source._register_setitem_tensor(
-            parent.clone().detach(), "_view_destination"
-        )
-        cls._promote_plain_tensor(parent, source.name, source.context_obj, proxy)
+        if type(parent) is torch.Tensor:
+            # Existing captured aliases retain their stricter provenance checks.
+            if cls._plain_destination_proxy(parent, source) is not None:
+                return None
+            # The captured buffer must also be mutable after inference mode ends.
+            with torch.inference_mode(False):
+                proxy = source._register_setitem_tensor(
+                    parent.clone().detach(), "_view_destination"
+                )
+            cls._promote_plain_tensor(parent, source.name, source.context_obj, proxy)
         # Native slicing keeps the existing copy_/functionalization lowering;
         # as_strided would introduce unsupported ONNX scatter operations.
         return parent[tuple(key)].proxy

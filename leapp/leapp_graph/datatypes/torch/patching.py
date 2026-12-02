@@ -23,6 +23,7 @@ class TorchPatchBackend:
         (torch, "as_tensor"),
         (torch, "tensor"),
         (torch.Tensor, "__setitem__"),
+        (torch.Tensor, "__getitem__"),
     ]
 
     def __init__(self) -> None:
@@ -39,11 +40,12 @@ class TorchPatchBackend:
         try:
             for module, name in self._FUNCTIONS:
                 original = getattr(module, name)
-                patched = (
-                    self._create_setitem_patch(original)
-                    if module is torch.Tensor
-                    else self._create_patch(original)
-                )
+                if name == "__getitem__":
+                    patched = self._create_getitem_patch(original)
+                elif name == "__setitem__":
+                    patched = self._create_setitem_patch(original)
+                else:
+                    patched = self._create_patch(original)
                 self._patches.install(module, name, original, patched)
             torch.jit._state.disable()
         except Exception:
@@ -57,6 +59,44 @@ class TorchPatchBackend:
         self._patches.restore()
         torch.jit._state.enable()
         self._installed = False
+
+    @staticmethod
+    def _create_getitem_patch(original_func):
+        """Retain observed basic-slice lineage, including inference tensors."""
+
+        @functools.wraps(original_func)
+        def patched(target, key):
+            result = original_func(target, key)
+            if (
+                type(target) is torch.Tensor
+                and type(result) is torch.Tensor
+                and result.ndim == target.ndim
+            ):
+                items = key if isinstance(key, tuple) else (key,)
+                if all(
+                    item is Ellipsis
+                    or (
+                        isinstance(item, slice)
+                        and all(
+                            bound is None or type(bound) is int
+                            for bound in (item.start, item.stop, item.step)
+                        )
+                    )
+                    for item in items
+                ):
+                    parent = getattr(target, "_leapp_plain_view_parent", None)
+                    if parent is None:
+                        parent = target._base
+                        if parent is None:
+                            parent = target
+                        # Raw views of captured tensors keep the alias guard.
+                        if type(parent) is not torch.Tensor:
+                            return result
+                    # This is an observed basic view, never a pointer-based guess.
+                    result._leapp_plain_view_parent = parent
+            return result
+
+        return patched
 
     @staticmethod
     def _create_setitem_patch(original_func):

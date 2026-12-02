@@ -1534,11 +1534,19 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
             root[:, :, :, 2:5, 2:6] += y
             return {"root": root, "sibling": sibling, "sum": root.sum()}
 
-        for backend in ("pt2", "jit-script", "onnx"):
-            with self.subTest(backend=backend):
+        # Inference mode suppresses native view lineage; both paths need replay.
+        for backend, inference in (
+            ("pt2", False),
+            ("jit-script", False),
+            ("onnx", False),
+            ("pt2", True),
+            ("jit-script", True),
+            ("onnx", True),
+        ):
+            with self.subTest(backend=backend, inference=inference):
                 leapp.start(name=self.TEST_GRAPH_NAME)
                 try:
-                    with torch.no_grad():
+                    with torch.inference_mode() if inference else torch.no_grad():
                         x, y = annotate.input_tensors(
                             "tiles",
                             {
