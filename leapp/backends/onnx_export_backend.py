@@ -22,17 +22,6 @@ from torch.onnx import _constants
 from leapp.leapp_graph.custom_operator_registry import warp_operator
 
 
-def _functional_copy_symbolic(graph, destination, source, non_blocking):
-    """Legacy ONNX equivalent of the functional copy emitted by PyTorch."""
-    from torch.onnx import symbolic_opset9
-
-    cast = symbolic_opset9.type_as(graph, source, destination)
-    return symbolic_opset9.expand_as(graph, cast, destination)
-
-
-torch.onnx.register_custom_op_symbolic("aten::copy", _functional_copy_symbolic, 9)
-
-
 class ONNXExportBackend(ExportBackend):
     def get_backend_metadata(self):
         metadata = {}
@@ -296,7 +285,7 @@ class ONNXExportBackend(ExportBackend):
 
         return onnx_path, md5sum, sha256sum
 
-    def compile(self, m: torch.nn.Module = None) -> SimplifiedONNXProgram:
+    def compile(self, m: torch.nn.Module) -> SimplifiedONNXProgram:
         raise NotImplementedError(
             "TorchExportBackend does not support compilation, please use torch-script or torch-trace instead"
         )
@@ -304,9 +293,7 @@ class ONNXExportBackend(ExportBackend):
 
 
 class ONNXTorchScriptExportBackend(ONNXExportBackend):
-    def compile(self, m: torch.nn.Module = None):
-        if m is None:
-            m = self.module_builder()
+    def compile(self, m: torch.nn.Module):
         m = m.eval()
         self._handle_duplicate_io_names()
 
@@ -560,9 +547,7 @@ class ONNXDynamoExportBackend(ONNXExportBackend):
             output.args = torch.fx.node.map_arg(output.args, separate)
         module.recompile()
 
-    def compile(self, m: torch.nn.Module = None):
-        if m is None:
-            m = self.module_builder()
+    def compile(self, m: torch.nn.Module):
         m = m.eval()
         m = self._canonicalize_type_as(m)
         self._clone_aliased_outputs(m)

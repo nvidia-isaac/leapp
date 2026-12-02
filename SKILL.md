@@ -51,7 +51,8 @@ Once available, record `leapp.__version__`, `leapp.__file__`, and relevant publi
 | `output_tensors(..., static_outputs=...)` | Deliberately constant output tensors. Never use to conceal lost tracing. |
 | `annotate.warp_op` | Explicit Warp segment within an existing node; see the Warp subsection below. |
 
-Avoid legacy private `annotate._method` for new integrations; investigate public interfaces first.
+Use `annotate.method` or explicit input/output annotations. The private
+`annotate._method` source-capture decorator is unavailable.
 
 ## Complete annotation and validation recipe
 
@@ -112,6 +113,7 @@ Select per node through `export_with` on `output_tensors()` or `method()`. LEAPP
 | `"jit"`, `"jit-script"` | TorchScript scripting → `.pt` | A TorchScript target or an alternative when ONNX lowering is unsupported. Both names select the same backend. |
 | `"jit-trace"` | TorchScript tracing → `.pt` | Scripting cannot handle the captured graph; requires representative input and execution-path coverage. |
 | `"pt2"`, `"exported-program"` | `torch.export` → `.pt2` | A requested ExportedProgram target or a compatible modern PyTorch runtime; supports Warp with its runtime adapter. Both names select the same backend. |
+| `"executorch"` | `torch.export` and ExecuTorch → `.pte` (the CUDA backend adds a `.ptd`) | Deployment without Python or libtorch, on the CPU (XNNPACK) or an NVIDIA GPU (CUDA backend). Needs the `executorch` extra. |
 | `None` | No compilation; optionally reference an existing model | Deliberate external/prebuilt model integration or an explicitly incomplete placeholder. Not an export-success fallback. |
 
 When the first export fails:
@@ -126,6 +128,7 @@ Useful `backend_params` (check the installed implementation):
 
 - Both ONNX paths: `opset_version`, `report`; Dynamo also `verify`, `optimize`; legacy ONNX also `prescript`.
 - PT2: `strict` controls `torch.export`, distinct from `compile_graph(strict=True)` validation.
+- ExecuTorch: `delegate` (`"xnnpack"` or `"cuda"`), `device_io` (CUDA only, default `True`: inputs and outputs stay in GPU memory, except an input returned unchanged that no CUDA operator reads; an output that is a strided slice such as `x[:, ::2]` is copied through host memory on every call), and `strict` as for PT2.
 - `None`: `{"model_path": "/path/model.onnx", "copy_original_model": True}` references/copies an existing `.onnx`, `.pt`, or `.pt2`. Verify its I/O contract and runtime execution.
 
 Choose opset and optimizations for the actual runtime. Disabling validation, `skip_validation=True`, dry-run, or `non_traced` is diagnostic only, not evidence of a working export.
