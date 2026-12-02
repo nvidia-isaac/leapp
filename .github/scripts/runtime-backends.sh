@@ -27,7 +27,7 @@ case "$backend" in
     ;;
   torchscript)
     "$python" -m pip install --report "$work/torch-sdk.json" \
-      --index-url https://download.pytorch.org/whl/cu132 'torch==2.12.1+cu132'
+      --index-url https://download.pytorch.org/whl/cu132 'torch==2.15.0+cu132'
     export TORCH_ROOT
     TORCH_ROOT=$("$python" -c 'import torch; print(torch.__path__[0])')
     # Discover the compiler in the toolkit; link and stage PyTorch's runtime.
@@ -38,7 +38,7 @@ case "$backend" in
     "$python" tests/generators/generate_models.py --output "$work/fixtures/onnx"
     "$python" tests/generators/generate_torchscript_models.py --output "$work/fixtures/torchscript"
     export PYTORCH_SOURCE="$PWD/$work/pytorch"
-    git clone --depth 1 --filter=blob:none --sparse --branch v2.12.1 \
+    git clone --depth 1 --filter=blob:none --sparse --branch v2.15.0 \
       https://github.com/pytorch/pytorch.git "$PYTORCH_SOURCE"
     git -C "$PYTORCH_SOURCE" sparse-checkout set --skip-checks torch/nativert \
       torch/csrc/inductor/aoti_torch third_party/nlohmann third_party/concurrentqueue
