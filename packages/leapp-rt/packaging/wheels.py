@@ -30,8 +30,6 @@ def distribution(component, info):
         return f"leapp-rt-{backend}" + ("" if backend == "onnx" else f"-cuda{cuda}")
     if component == "leapp-onnx-cuda":
         return f"leapp-rt-onnx-cuda{cuda}"
-    if component == "leapp-onnx-tensorrt":
-        return f"leapp-rt-tensorrt-cuda{cuda}"
     family = component.removeprefix("leapp-libs-")
     suffix = "" if family in {"onnx", "system"} else f"-cuda{cuda}"
     return f"leapp-rt-libs-{family}{suffix}"
@@ -46,7 +44,11 @@ def build_wheels(work, output, allow_unreleased=False):
         or set(info["engines"]) != {"native"}
     ):
         raise RuntimeError(
-            "Backend wheels support native ONNX, TorchScript, and NativeRT; use ONNX TensorRT acceleration for TensorRT"
+            "Backend wheels support native ONNX, TorchScript, and NativeRT"
+        )
+    if info.get("onnx_tensorrt"):
+        raise RuntimeError(
+            "Backend wheels do not include ONNX TensorRT; use a Pixi environment for TensorRT acceleration"
         )
     if not info["runtime_release"] and not allow_unreleased:
         raise RuntimeError(
@@ -58,7 +60,7 @@ def build_wheels(work, output, allow_unreleased=False):
         p.name
         for p in stage.iterdir()
         if p.name.startswith(("leapp-libs-", "leapp-backend-"))
-        or p.name in {"leapp-backend-onnx", "leapp-onnx-cuda", "leapp-onnx-tensorrt"}
+        or p.name in {"leapp-backend-onnx", "leapp-onnx-cuda"}
     }
     architecture = {"linux-64": "x86_64", "linux-aarch64": "aarch64"}[info["platform"]]
     platform = (
