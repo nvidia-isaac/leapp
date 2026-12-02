@@ -487,17 +487,13 @@ def test_connected_image_axes_and_static_bias(dynamic_session):
 
     @annotate.method(export_with="pt2")
     def split_image(image):
-        features = image * 0.5 if image.shape[2] >= 1 else image * 2
+        features = image * 0.5
         residual = image.flip((-1,))
         return features, residual
 
     bias = torch.tensor([1.0, 2.0, 3.0]).reshape(1, 3, 1, 1)
     features, residual = split_image(_annotated_frame(_camera_frame(8, 8)))
-    features = TensorSemantics(
-        "features",
-        features,
-        axes=[None, None, Axis(size=(12,)), Axis(size=(12,))],
-    )
+    features = _annotated_frame(features, "features")
     combine(features, residual, bias=bias)
     manager = _compile_image_pipeline(dynamic_session)
     for height, width in ((1, 7), (11, 5), (12, 12)):

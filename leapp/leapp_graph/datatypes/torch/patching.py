@@ -158,9 +158,6 @@ class TorchPatchBackend:
                 as_traced,
                 is_traced_type,
             )
-            from leapp.leapp_graph.datatypes.primitives.traced_int import (
-                find_recording_int,
-            )
 
             # A tensor built from traced integers, e.g. torch.tensor(x.shape),
             # must read them at run time, so the call itself is recorded.

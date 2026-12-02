@@ -295,14 +295,6 @@ def test_loader_rejects_invalid_size_contracts(
 # =============================================================================
 
 
-def _split(x):
-    return torch.split(x, x.shape[1] // 2, dim=1)
-
-
-def _topk(x):
-    return torch.topk(x, x.shape[1] // 2, dim=1)
-
-
 @pytest.mark.parametrize(
     "operation",
     [
@@ -312,9 +304,9 @@ def _topk(x):
         pytest.param(
             lambda x: x.sum(dim=1, keepdim=True).expand(2, x.shape[1]), id="expand"
         ),
-        pytest.param(_split, id="split"),
+        pytest.param(lambda x: torch.split(x, x.shape[1] // 2, dim=1), id="split"),
         pytest.param(lambda x: x.split(x.shape[1] // 2, dim=1), id="method-split"),
-        pytest.param(_topk, id="topk"),
+        pytest.param(lambda x: torch.topk(x, x.shape[1] // 2, dim=1), id="topk"),
     ],
 )
 def test_shape_consumers_use_runtime_shape(operation):

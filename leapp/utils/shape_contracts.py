@@ -139,8 +139,9 @@ def get_shape_contract_version(specifications: list[ShapeContract]) -> int:
     return (
         2
         if any(
-            any("step" in b for b in s.get("dimension_ranges", {}).values())
+            "step" in bounds
             for s in specifications
+            for bounds in s.get("dimension_ranges", {}).values()
         )
         else 1
     )

@@ -254,11 +254,6 @@ def _infer_output_bounds(node, program):
             )
 
 
-def export_and_infer_shape_contracts(node):
-    node.shape_program = export_shape_program(node)
-    _infer_output_bounds(node, node.shape_program)
-
-
 def prepare_shape_contracts(node):
     """Build the node's input contracts and, if any is variable, infer its outputs."""
     output_requested = any(
@@ -314,7 +309,8 @@ def prepare_shape_contracts(node):
                     error_type=ValueError,
                 )
         _reject_dimensions_fixed_by_writes(node)
-        export_and_infer_shape_contracts(node)
+        node.shape_program = export_shape_program(node)
+        _infer_output_bounds(node, node.shape_program)
 
 
 def validate_feedback_shape_contracts(nodes):
