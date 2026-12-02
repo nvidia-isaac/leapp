@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(leapp_native_nativert LANGUAGES CXX)
 add_subdirectory(../torch torch)
-set(PYTORCH_SOURCE "$ENV{PYTORCH_SOURCE}" CACHE PATH "Matching PyTorch v2.12.1 source with submodules")
+set(PYTORCH_SOURCE "$ENV{PYTORCH_SOURCE}" CACHE PATH "PyTorch source with submodules, matching LibTorch")
 set(NATIVERT_LIBRARY "$ENV{NATIVERT_LIBRARY}" CACHE FILEPATH "NativeRT implementation built for this LibTorch distribution")
 foreach(required IN ITEMS
     "${PYTORCH_SOURCE}/version.txt"
@@ -17,15 +17,8 @@ foreach(required IN ITEMS
     message(FATAL_ERROR "Missing NativeRT dependency: ${required}")
   endif()
 endforeach()
-file(READ "${PYTORCH_SOURCE}/version.txt" source_version)
-string(STRIP "${source_version}" source_version)
-file(READ "${TORCH_ROOT}/include/torch/headeronly/version.h" torch_version)
-if(NOT source_version MATCHES "^2\\.12\\.1(a0)?$" OR
-   NOT torch_version MATCHES "#define TORCH_VERSION_MAJOR 2\n" OR
-   NOT torch_version MATCHES "#define TORCH_VERSION_MINOR 12\n" OR
-   NOT torch_version MATCHES "#define TORCH_VERSION_PATCH 1\n")
-  message(FATAL_ERROR "Use PyTorch v2.12.1 source and LibTorch 2.12.1 together")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../../../triton/backends/torch/nativert/torch_version.cmake")
+leapp_check_nativert_torch_version("${PYTORCH_SOURCE}" "${TORCH_ROOT}")
 add_library(leapp_nativert_backend SHARED model.cc)
 # The dependency already uses libleapp_nativert.so; keep the adapter distinct.
 set_target_properties(leapp_nativert_backend PROPERTIES
