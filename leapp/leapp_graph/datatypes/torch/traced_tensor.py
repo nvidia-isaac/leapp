@@ -30,7 +30,7 @@ from ..proxy import (
     conversion_proxy,
 )
 from ..traced_data import TracedData
-from ..primitives.traced_int import TracedInt
+from ..primitives.traced_int import TracedInt, find_recording_int
 
 
 # torch dtype object -> common name string. Lives with the torch node library
@@ -82,6 +82,27 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
     # source, so a finished boundary value survives them intact. ``to`` is
     # handled separately because device moves and dtype casts share one method.
     _EQUIVALENT_COPY_NAMES = frozenset({"clone", "detach", "contiguous", "cpu", "cuda"})
+    # These pure conversions may return their receiver when nothing changes.
+    _NON_MUTATING_CONVERSION_NAMES = _EQUIVALENT_COPY_NAMES | frozenset(
+        {
+            "to",
+            "type",
+            "type_as",
+            "float",
+            "double",
+            "half",
+            "bfloat16",
+            "long",
+            "int",
+            "short",
+            "char",
+            "byte",
+            "bool",
+            "cfloat",
+            "cdouble",
+            "chalf",
+        }
+    )
     _NATIVE_TYPE = torch.Tensor
     # Ops whose output size depends on input values. Their results, and every
     # tensor computed from them, answer size queries with TracedInt so the
@@ -847,6 +868,7 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             receiver_version is None
             and isinstance(tensor_out, torch.Tensor)
             and tensor_out is real_receiver
+            and getattr(func, "__name__", "") not in cls._NON_MUTATING_CONVERSION_NAMES
         )
 
         # Inactive contexts execute eagerly. A mutated receiver is returned as
@@ -983,21 +1005,18 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
     @classmethod
     def _traced_size_query(cls, func, args, kwargs):
         """Answer ``shape``/``size()``/``numel()`` with traced sizes, else None."""
-        if not args or not isinstance(args[0], TracedTensor):
+        receiver = args[0] if args else kwargs.get("input")
+        if not isinstance(receiver, TracedTensor):
             return None
-        receiver = args[0]
         if not receiver._data_dependent_shape or receiver.describes_replaced_graph():
             return None
         is_shape = getattr(func, "__self__", None) is torch._C.TensorBase.shape
-        if not (
-            is_shape
-            or func is torch._C.TensorBase.size
-            or func is torch._C.TensorBase.numel
-        ):
+        is_numel = func in (torch._C.TensorBase.numel, torch.numel)
+        if not (is_shape or func is torch._C.TensorBase.size or is_numel):
             return None
         if not receiver.validate_status(args[1:], kwargs):
             return None
-        if func is torch._C.TensorBase.numel:
+        if is_numel:
             proxy = receiver._context.tracer.create_proxy(
                 "call_method", "numel", (receiver.proxy,), {}
             )
@@ -1484,9 +1503,9 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         if not self.validate_status(args=(key,)):
             return result_tensor
 
-        # A key covering the whole tensor, such as ``[:]``, selects nothing and
-        # yields the same value. A narrowing key does not and keeps its node.
-        if is_same_value(self, result_tensor):
+        # Literal identity slices can reuse the handle. Recording bounds must
+        # remain in the graph even when the capture sample selects every value.
+        if find_recording_int(key) is None and is_same_value(self, result_tensor):
             return self._new_alias(result_tensor)
 
         proxy_out = self._context.tracer.create_proxy(

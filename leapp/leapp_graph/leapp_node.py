@@ -608,7 +608,8 @@ class LeappNode:
         # Replay the first sample with declared buffers restored. A different
         # result usually means the export kept undeclared state from the earlier calls.
         if sample_passed[0]:
-            with torch.no_grad():
+            # Captured buffers can themselves be inference tensors.
+            with torch.inference_mode():
                 for name, buffer in buffers.items():
                     buffer.copy_(initial_buffers[name])
             _, input_values, source_outputs = examples[0]

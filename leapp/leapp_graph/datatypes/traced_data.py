@@ -6,6 +6,7 @@
 """Base class for traced data types (tensors, arrays, etc.)."""
 
 from abc import ABC, abstractmethod
+import math
 import operator
 from numbers import Integral
 from typing import Any, Set, Optional
@@ -17,6 +18,7 @@ from leapp.utils.dtype import dtype_to_name
 from .proxy import bind_proxy, update_proxy
 
 import torch
+import numpy as np
 
 
 class TracedData(ABC):
@@ -473,11 +475,17 @@ class TracedData(ABC):
 
     @staticmethod
     def _tensor_index_key(key):
-        """Replace traced indices with their torch graph-time values."""
-        return TracedData._map_structure(
-            key,
-            lambda item: item.tensor if isinstance(item, TracedData) else item,
-        )
+        """Replace traced and constant NumPy indices with torch values."""
+
+        def convert(item):
+            if isinstance(item, TracedData):
+                return item.tensor
+            if isinstance(item, np.ndarray):
+                dtype = torch.bool if item.dtype.kind == "b" else torch.int64
+                return torch.from_numpy(item.copy()).to(dtype=dtype)
+            return item
+
+        return TracedData._map_structure(key, convert)
 
     def _proxy_index_key(self, key):
         """Replace tensor indices with graph values or registered constants."""
@@ -485,6 +493,8 @@ class TracedData(ABC):
         def convert(item):
             if isinstance(item, TracedData):
                 return item.proxy
+            if isinstance(item, np.ndarray):
+                item = self._tensor_index_key(item)
             if isinstance(item, torch.Tensor):
                 return self._register_setitem_tensor(item, "_setitem_key")
             return item
@@ -508,6 +518,8 @@ class TracedData(ABC):
             return key.tensor.dtype in (torch.bool, torch.int32, torch.int64)
         if isinstance(key, torch.Tensor):
             return key.dtype in (torch.bool, torch.int32, torch.int64)
+        if isinstance(key, np.ndarray):
+            return key.dtype.kind in "biu"
         if isinstance(key, (list, tuple)):
             if not all(TracedData._is_supported_index_key(item) for item in key):
                 return False
@@ -729,7 +741,7 @@ class TracedData(ABC):
                 source_tensor, "_setitem_value"
             )
         else:
-            one_element = getattr(real_value, "numel", lambda: 1)() == 1
+            one_element = math.prod(getattr(real_value, "shape", ())) == 1
             if (
                 not one_element
                 and tuple(getattr(real_value, "shape", ())) != target_shape
@@ -752,7 +764,11 @@ class TracedData(ABC):
         # at run time, even when traced indices select a data-dependent number of
         # positions. ONNX constant folding cannot fold an index_put that relies on
         # broadcasting a one-element source.
-        if one_element:
+        # A static single-position write needs no expansion, which could require
+        # an unprovable symbolic length guard for a masked source on older torch.
+        if one_element and (
+            math.prod(target_shape) != 1 or TracedData.find_traced_data(key) is not None
+        ):
             flat_source_proxy = self._context.tracer.create_proxy(
                 "call_method", "expand_as", (flat_source_proxy, indices_proxy), {}
             )

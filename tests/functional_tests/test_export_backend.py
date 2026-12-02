@@ -19,6 +19,7 @@ import json
 import unittest
 import tempfile
 from unittest import mock
+import numpy as np
 import torch
 import yaml
 import onnx
@@ -181,6 +182,45 @@ class TestOnnxBackend(LEAPPFunctionalTestBase):
 
     """
 
+    def test_constant_type_as_export_and_replay(self):
+        """Check initializer naming through real Dynamo export and ORT reload.
+
+        FX conversion equivalence alone cannot detect aliased initializer
+        renaming, especially when the constant is also a graph output.
+        """
+        constant = torch.linspace(-0.7, 1.3, 12).reshape(3, 4)
+        double = constant.double()
+
+        def compute(x):
+            converted = constant.type_as(x)
+            return {
+                "noop": x + converted,
+                "cast": x + double.type_as(x),
+                "constant": converted,
+                "reused": x + converted + constant.type_as(x),
+            }
+
+        leapp.start(self.TEST_GRAPH_NAME, max_cached_io=2)
+        try:
+            for shift in (0.0, 0.5):
+                x = leapp.annotate.input_tensors(
+                    "policy", {"x": torch.zeros(2, 3, 4) + shift}
+                )
+                leapp.annotate.output_tensors("policy", compute(x), export_with="onnx")
+        finally:
+            leapp.stop()
+        leapp.compile_graph(visualize=False, validate=True, strict=True)
+        manager = leapp.InferenceManager(
+            os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
+        )
+        for shift in (-2.0, 3.0):
+            fresh = torch.arange(24.0).reshape(2, 3, 4) + shift
+            actual = manager.run_policy({"policy/x": fresh})
+            for name, expected in compute(fresh).items():
+                torch.testing.assert_close(
+                    actual[f"policy/{name}"], expected, rtol=0, atol=0
+                )
+
     def test_integer_sort_ties_and_mismatch_diagnostics(self):
         """Cover real CUDA ONNX sorting and integer failure reporting in one test.
 
@@ -326,7 +366,7 @@ class TestOnnxBackend(LEAPPFunctionalTestBase):
                             )
 
     def test_onnx_backend(self):
-        """Exercise real export and verify the matcher patch is active beforehand."""
+        """Exercise real export with the matcher optimization active beforehand."""
 
         @annotate.method(export_with="onnx")
         def funcA(inputA: torch.Tensor):
@@ -1415,6 +1455,160 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
 
     """
 
+    def test_constructor_dtype_and_ndmin_export(self):
+        """Public validation and reload check constructor dtype and minimum rank."""
+        for backend in ("pt2", "onnx"):
+            with self.subTest(backend=backend):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                try:
+                    x = annotate.input_tensors(
+                        "constructor", {"x": torch.tensor([1.25, -2.0, 3.5])}
+                    )
+                    annotate.output_tensors(
+                        "constructor",
+                        {
+                            "tensor": torch.tensor(x, dtype=torch.float64),
+                            "as_tensor": torch.as_tensor(x, dtype=torch.float64),
+                            "array": np.array(x, dtype=np.float64, ndmin=2),
+                        },
+                        export_with=backend,
+                    )
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(
+                    visualize=False, validate=True, strict=True, rtol=0, atol=0
+                )
+                manager = leapp.InferenceManager(
+                    f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+                )
+                for fresh in (
+                    torch.tensor([-1.75, 4.5, 2.25]),
+                    torch.tensor([7.0, -1.5, 0.25]),
+                ):
+                    actual = manager.run_policy({"constructor/x": fresh})
+                    torch.testing.assert_close(
+                        actual["constructor/tensor"], fresh.double()
+                    )
+                    torch.testing.assert_close(
+                        actual["constructor/as_tensor"], fresh.double()
+                    )
+                    torch.testing.assert_close(
+                        actual["constructor/array"], fresh.double().unsqueeze(0)
+                    )
+
+    def test_runtime_numpy_mask_assignment(self):
+        """Public replay retains an index-only dependency and the promoted mask output."""
+        values = torch.arange(24, dtype=torch.float32).reshape(8, 3)
+        masks = (
+            torch.zeros(8, dtype=torch.bool),
+            torch.ones(8, dtype=torch.bool),
+            torch.arange(8) >= 4,
+        )
+        for backend, numpy_index in (("onnx", True), ("pt2", True), ("onnx", False)):
+            with self.subTest(backend=backend, numpy_index=numpy_index):
+                leapp.start(name=self.TEST_GRAPH_NAME, max_cached_io=2)
+                try:
+                    for padding in (masks[0], masks[2]):
+                        x, index = annotate.input_tensors(
+                            "mask",
+                            {
+                                "x": values.clone(),
+                                "padding": padding.numpy()
+                                if numpy_index
+                                else padding.clone(),
+                            },
+                        )
+                        valid = torch.ones(8, 3, dtype=torch.bool)
+                        valid[index.astype(bool) if numpy_index else index, :] = False
+                        annotate.output_tensors(
+                            "mask",
+                            {"valid": valid, "weighted": x * valid},
+                            export_with=backend,
+                        )
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(
+                    visualize=False, validate=True, strict=True, rtol=0, atol=0
+                )
+                manager = leapp.InferenceManager(
+                    f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+                )
+                for padding in masks:
+                    fresh = values + 7
+                    expected = torch.ones(8, 3, dtype=torch.bool)
+                    expected[padding, :] = False
+                    actual = manager.run_policy(
+                        {"mask/x": fresh, "mask/padding": padding}
+                    )
+                    torch.testing.assert_close(actual["mask/valid"], expected)
+                    torch.testing.assert_close(
+                        actual["mask/weighted"], fresh * expected
+                    )
+
+    def test_runtime_slice_step_export(self):
+        """Saved JIT must replay a sample-identity step; PT2 must reject it safely."""
+        sample = torch.tensor([1.0, 2.0, -1.0, -1.0])
+        for backend in ("jit-script", "pt2"):
+            with self.subTest(backend=backend):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                try:
+                    x = annotate.input_tensors("slice", {"x": sample.clone()})
+                    step = torch.nonzero(x > 0).shape[0] - 1
+                    annotate.output_tensors(
+                        "slice", {"y": x[::step].sum()}, export_with=backend
+                    )
+                finally:
+                    leapp.stop()
+                if backend == "pt2":
+                    with self.assertRaisesRegex(RuntimeError, "data-dependent"):
+                        leapp.compile_graph(visualize=False, validate=True, strict=True)
+                    continue
+                leapp.compile_graph(visualize=False, validate=True, strict=True)
+                manager = leapp.InferenceManager(
+                    f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+                )
+                for fresh in (
+                    torch.tensor([1.0, 2.0, 3.0, -1.0]),
+                    torch.tensor([1.0, 2.0, 3.0, 4.0]),
+                ):
+                    step = torch.nonzero(fresh > 0).shape[0] - 1
+                    actual = manager.run_policy({"slice/x": fresh})["slice/y"]
+                    torch.testing.assert_close(actual, fresh[::step].sum())
+
+    def test_numel_forms_export_runtime_counts(self):
+        """Public capture and saved artifacts retain function-form numel counts."""
+        for backend in ("pt2", "jit-script"):
+            with self.subTest(backend=backend):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                try:
+                    x = annotate.input_tensors(
+                        "count", {"x": torch.tensor([1.0, 2.0, -1.0, -1.0])}
+                    )
+                    selected = x[x > 0]
+                    total = selected.sum()
+                    annotate.output_tensors(
+                        "count",
+                        {
+                            "method": total / selected.numel(),
+                            "positional": total / torch.numel(selected),
+                            "keyword": total / torch.numel(input=selected),
+                        },
+                        export_with=backend,
+                    )
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(visualize=False, validate=True, strict=True)
+                manager = leapp.InferenceManager(
+                    f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+                )
+                for fresh in (
+                    torch.tensor([1.0, 2.0, 3.0, -1.0]),
+                    torch.tensor([5.0, -2.0, -3.0, -4.0]),
+                ):
+                    actual = manager.run_policy({"count/x": fresh})
+                    for value in actual.values():
+                        torch.testing.assert_close(value, fresh[fresh > 0].mean())
+
     def test_torch_trace_backend(self):
         @annotate.method(export_with="jit-trace")
         def funcA(inputA: torch.Tensor):
@@ -1486,6 +1680,104 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         self.assertEqual(
             yaml_data["models"][funcA.__name__]["parameters"]["backend"], "pt2"
         )
+
+    def test_pt2_reload_uses_runtime_device(self):
+        """Relocate saved transfers, factories and constants as one program.
+
+        Exercise CPU export to CUDA and mixed-device export to either target;
+        cached validation alone cannot cover runtime relocation. The combined
+        device/dtype conversion must retain its dtype on changed-input replay.
+        """
+        cases = [("cpu", "cpu")]
+        if torch.cuda.is_available():
+            cases += [("cpu", "cuda"), ("cuda", "cuda"), ("cuda", "cpu")]
+        for device, runtime_device in cases:
+            with self.subTest(device=device, runtime_device=runtime_device):
+                gain = torch.tensor([2.0, 0.5], device=device)
+                lower = torch.tensor([-1.0, 0.0])
+                upper = torch.tensor([1.0, 2.0])
+                leapp.start(name=self.TEST_GRAPH_NAME, max_cached_io=2)
+                try:
+                    for shift in (0.0, 0.5):
+                        x, offset = leapp.annotate.input_tensors(
+                            "policy",
+                            {
+                                "x": torch.tensor([0.5, 3.0], device=device) + shift,
+                                "offset": torch.tensor([0.1, -0.2]) + shift,
+                            },
+                        )
+                        result = (x * gain).to(device="cpu", dtype=torch.float64)
+                        result = result.clamp(lower, upper) + offset
+                        result = result + torch.arange(2, device="cpu")
+                        leapp.annotate.output_tensors(
+                            "policy", {"result": result}, export_with="pt2"
+                        )
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(visualize=False, validate=True, strict=True)
+                with mock.patch(
+                    "leapp.backends.export_backend.ExportBackend._select_runtime_device",
+                    return_value=runtime_device,
+                ):
+                    manager = leapp.InferenceManager(
+                        os.path.join(
+                            self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml"
+                        )
+                    )
+                for values in ([-2.0, 1.0], [0.2, 5.0]):
+                    fresh = torch.tensor(values, device=device)
+                    offset = torch.tensor([0.3, 0.4])
+                    actual = manager.run_policy(
+                        {
+                            "policy/x": fresh.to(runtime_device),
+                            "policy/offset": offset.to(runtime_device),
+                        }
+                    )["policy/result"]
+                    expected = (fresh * gain).to(device="cpu", dtype=torch.float64)
+                    expected = expected.clamp(lower, upper) + offset + torch.arange(2)
+                    self.assertEqual(actual.device.type, runtime_device)
+                    torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
+
+    def test_pt2_reload_retargets_device_arguments(self):
+        """Cover positional and keyword device arguments without requiring CUDA.
+
+        A meta transfer has no stored tensor data to migrate; after relocation,
+        its operation must compute real values on the requested CPU device.
+        """
+
+        class Convert(torch.nn.Module):
+            def forward(self, x):
+                return x.to(device="meta", dtype=torch.float64) + 1
+
+        node = LeappNode("relocate")
+        node.setup_backend("pt2", {})
+        backend = node.export_backend
+        program = torch.export.export(Convert(), (torch.ones(2),))
+        with tempfile.TemporaryDirectory() as directory:
+            for keyword_device in (False, True):
+                with self.subTest(keyword_device=keyword_device):
+                    if keyword_device:
+                        for fx_node in program.graph.nodes:
+                            if fx_node.target is torch.ops.aten.to.device:
+                                fx_node.kwargs = {
+                                    "device": fx_node.args[1],
+                                    "dtype": fx_node.args[2],
+                                }
+                                fx_node.args = fx_node.args[:1]
+                        program.graph_module.recompile()
+                        program.validate()
+                    backend.exported_program = program
+                    path, _, sha256 = backend.save(directory)
+                    with mock.patch.object(
+                        backend, "_select_runtime_device", return_value="cpu"
+                    ):
+                        backend.load(path, sha256)
+                    for values in ([2.0, 3.0], [-4.0, 0.25]):
+                        fresh = torch.tensor(values)
+                        actual = backend.compiled_model(fresh)
+                        torch.testing.assert_close(
+                            actual, fresh.double() + 1, rtol=0, atol=0
+                        )
 
     # -----------------------------------------------------------------
     # Complex math operations
