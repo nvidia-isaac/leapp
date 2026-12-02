@@ -26,6 +26,7 @@ from leapp.leapp_graph.datatypes import patching as patching_module
 from leapp.export_manager import ExportManager
 from leapp.leapp_graph.datatypes.warp.patching import WarpPatchBackend
 from leapp.leapp_graph.datatypes.warp.traced_wp_array import _to_torch_dlpack
+from leapp.leapp_graph.datatypes.torch.patching import TorchPatchBackend
 
 
 def _install_patches():
@@ -575,6 +576,35 @@ class TestPatchingBehavior(unittest.TestCase):
     def tearDown(self):
         """Ensure patches are removed after each test."""
         _uninstall_patches()
+
+    def test_numpy_mask_assignment_is_session_scoped(self):
+        """Strided NumPy masks retain graph values; inactive/native indices stay native."""
+        original = torch.Tensor.__setitem__
+        patcher = TorchPatchBackend()
+        patcher.install()
+        try:
+            ctx = TracedTensorNode("mask")
+            mask = ctx.create_input(np.zeros(8, dtype=bool), "mask")
+            target = torch.ones(4, 2, dtype=torch.bool)
+            target[mask[::2], :] = False
+            self.assertIsInstance(target, TracedTensor)
+            ctx.compile_trace({"target": target})
+            for index in (mask, np.array([0, 2], dtype=np.int16)):
+                native = torch.ones(8, 2)
+                native[index, :] = 0
+                self.assertIs(type(native), torch.Tensor)
+        finally:
+            patcher.uninstall()
+        self.assertIs(torch.Tensor.__setitem__, original)
+        for replay in (ctx.m, torch.jit.script(ctx.m)):
+            for fresh in (
+                torch.zeros(8, dtype=torch.bool),
+                torch.ones(8, dtype=torch.bool),
+                torch.tensor([True, False, False, True, True, False, True, False]),
+            ):
+                expected = torch.ones(4, 2, dtype=torch.bool)
+                expected[fresh[::2], :] = False
+                torch.testing.assert_close(replay(fresh), expected)
 
     def test_patches_can_be_toggled(self):
         """Test that patches can be applied and removed."""

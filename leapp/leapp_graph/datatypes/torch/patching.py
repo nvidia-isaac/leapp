@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-"""Deferred patches for torch functions used during LEAPP tracing."""
+"""Deferred patches for Torch conversions and indexing during LEAPP tracing."""
 
 import functools
 
@@ -14,12 +14,13 @@ from ..proxy import conversion_proxy
 
 
 class TorchPatchBackend:
-    """Apply and restore torch conversion patches for a tracing session."""
+    """Apply and restore Torch boundary patches for a tracing session."""
 
     _FUNCTIONS = [
         (torch, "from_numpy"),
         (torch, "as_tensor"),
         (torch, "tensor"),
+        (torch.Tensor, "__setitem__"),
     ]
 
     def __init__(self) -> None:
@@ -36,7 +37,11 @@ class TorchPatchBackend:
         try:
             for module, name in self._FUNCTIONS:
                 original = getattr(module, name)
-                patched = self._create_patch(original)
+                patched = (
+                    self._create_setitem_patch(original)
+                    if module is torch.Tensor
+                    else self._create_patch(original)
+                )
                 self._patches.install(module, name, original, patched)
             torch.jit._state.disable()
         except Exception:
@@ -50,6 +55,29 @@ class TorchPatchBackend:
         self._patches.restore()
         torch.jit._state.enable()
         self._installed = False
+
+    @staticmethod
+    def _create_setitem_patch(original_func):
+        """Route active NumPy boolean indices through Torch assignment dispatch."""
+
+        @functools.wraps(original_func)
+        def patched(target, key, value):
+            # Datatype imports are deferred to avoid the initialization cycle.
+            from leapp.leapp_graph.datatypes import TracedData, TracedNpArray
+
+            def convert(item):
+                if (
+                    isinstance(item, TracedNpArray)
+                    and item.dtype.kind == "b"
+                    and item.is_tracing
+                    and not item.describes_replaced_graph()
+                ):
+                    return torch.from_numpy(item)
+                return item
+
+            return original_func(target, TracedData._map_structure(key, convert), value)
+
+        return patched
 
     @staticmethod
     def _create_patch(original_func):

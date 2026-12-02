@@ -1454,6 +1454,55 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
 
     """
 
+    def test_runtime_numpy_mask_assignment(self):
+        """Public replay retains an index-only dependency and the promoted mask output."""
+        values = torch.arange(24, dtype=torch.float32).reshape(8, 3)
+        masks = (
+            torch.zeros(8, dtype=torch.bool),
+            torch.ones(8, dtype=torch.bool),
+            torch.arange(8) >= 4,
+        )
+        for backend, numpy_index in (("onnx", True), ("pt2", True), ("onnx", False)):
+            with self.subTest(backend=backend, numpy_index=numpy_index):
+                leapp.start(name=self.TEST_GRAPH_NAME, max_cached_io=2)
+                try:
+                    for padding in (masks[0], masks[2]):
+                        x, index = annotate.input_tensors(
+                            "mask",
+                            {
+                                "x": values.clone(),
+                                "padding": padding.numpy()
+                                if numpy_index
+                                else padding.clone(),
+                            },
+                        )
+                        valid = torch.ones(8, 3, dtype=torch.bool)
+                        valid[index.astype(bool) if numpy_index else index, :] = False
+                        annotate.output_tensors(
+                            "mask",
+                            {"valid": valid, "weighted": x * valid},
+                            export_with=backend,
+                        )
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(
+                    visualize=False, validate=True, strict=True, rtol=0, atol=0
+                )
+                manager = leapp.InferenceManager(
+                    f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+                )
+                for padding in masks:
+                    fresh = values + 7
+                    expected = torch.ones(8, 3, dtype=torch.bool)
+                    expected[padding, :] = False
+                    actual = manager.run_policy(
+                        {"mask/x": fresh, "mask/padding": padding}
+                    )
+                    torch.testing.assert_close(actual["mask/valid"], expected)
+                    torch.testing.assert_close(
+                        actual["mask/weighted"], fresh * expected
+                    )
+
     def test_runtime_slice_step_export(self):
         """Saved JIT must replay a sample-identity step; PT2 must reject it safely."""
         sample = torch.tensor([1.0, 2.0, -1.0, -1.0])
