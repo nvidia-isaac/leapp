@@ -252,6 +252,7 @@ deployable
 filesystem
 checksum
 checksums
+conda
 zip
 namespacing
 namespaced
@@ -299,6 +300,7 @@ nondefault
 resettable
 strided
 subgraphs
+submodule
 submodules
 toolchain
 tradeoff

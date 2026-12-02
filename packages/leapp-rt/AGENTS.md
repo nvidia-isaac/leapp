@@ -319,12 +319,12 @@ cmake --install target/torchscript
 
 ```sh
 cmake -S src/engines/triton/backends/torch/nativert -B target/nativert-source \
-  -DCMAKE_BUILD_TYPE=Release -DPYTORCH_SOURCE=/path/to/pytorch-v2.12.1 \
+  -DCMAKE_BUILD_TYPE=Release -DPYTORCH_SOURCE=/path/to/pytorch-v2.15.0 \
   -DTORCH_ROOT="$TORCH_ROOT"
 cmake --build target/nativert-source -j4
 cmake -S src/engines/native/backends/nativert -B target/pt2 \
   -DCMAKE_BUILD_TYPE=Release -DTORCH_ROOT="$TORCH_ROOT" \
-  -DPYTORCH_SOURCE=/path/to/pytorch-v2.12.1 \
+  -DPYTORCH_SOURCE=/path/to/pytorch-v2.15.0 \
   -DNATIVERT_LIBRARY="$PWD/target/nativert-source/libleapp_nativert.so" \
   -DCMAKE_INSTALL_PREFIX="$LEAPP_NATIVE_BACKENDS"
 cmake --build target/pt2 -j4
@@ -334,17 +334,18 @@ cmake --install target/pt2
 #### Warp adapters
 
 Build both adapters against the deployed ONNX Runtime and LibTorch, then install
-and link them beside their native backends:
+and link them beside their native backends. Set
+`LEAPP_WARP_ONNXRUNTIME_VERSION` to the deployed ONNX Runtime version:
 
 ```sh
-leapp-build-warp-runtime --build-dir <warp-build-dir> -- \
-  -DLEAPP_WARP_ONNXRUNTIME_VERSION=<installed-onnxruntime-version> \
+leapp-build-warp-runtime --build-dir target/warp-build -- \
+  -DLEAPP_WARP_ONNXRUNTIME_VERSION=1.32.0 \
   -DCMAKE_INSTALL_LIBDIR=lib
-cmake --install <warp-build-dir> --prefix <warp-adapter-prefix>
+cmake --install target/warp-build --prefix "$PWD/target/warp-adapters"
 mkdir -p "$LEAPP_NATIVE_BACKENDS/onnxruntime" "$LEAPP_NATIVE_BACKENDS/nativert"
-ln -s <warp-adapter-prefix>/lib/libleapp_wrp_onnx_custom_op.so \
+ln -s "$PWD/target/warp-adapters/lib/libleapp_wrp_onnx_custom_op.so" \
   "$LEAPP_NATIVE_BACKENDS/onnxruntime/libleapp_wrp_onnx_custom_op.so"
-ln -s <warp-adapter-prefix>/lib/libleapp_wrp_torch_custom_op.so \
+ln -s "$PWD/target/warp-adapters/lib/libleapp_wrp_torch_custom_op.so" \
   "$LEAPP_NATIVE_BACKENDS/nativert/libleapp_wrp_torch_custom_op.so"
 ```
 
@@ -448,11 +449,16 @@ synchronous completion before request release, including failures.
 
 Supply a NativeRT implementation matching LibTorch. Configuration checks its
 headers and linkage. The source-build recipe in `torch/nativert` supports
-PyTorch v2.12.1 source with submodules and LibTorch 2.12.1:
+PyTorch source with submodules from the same release as LibTorch (2.12.1 or
+newer; CI uses 2.15.0). `torch_version.cmake` enforces the match and warns
+about releases newer than `LEAPP_NATIVERT_NEWEST_TESTED_TORCH_VERSION`. When
+moving CI to a new PyTorch release (`.github/scripts/runtime-backends.sh`),
+bump that value to the same major.minor in the same change, and update the
+feedstock's `libtorch_version` and `pytorch_sha256` when it moves too:
 
 ```sh
 cmake -S src/engines/triton/backends/torch/nativert -B target/nativert-source \
-  -DCMAKE_BUILD_TYPE=Release -DPYTORCH_SOURCE=/path/to/pytorch-v2.12.1 \
+  -DCMAKE_BUILD_TYPE=Release -DPYTORCH_SOURCE=/path/to/pytorch-v2.15.0 \
   -DTORCH_ROOT="$TORCH_ROOT"
 cmake --build target/nativert-source -j4
 ```
@@ -609,8 +615,39 @@ sources or generated bridge headers. Python tests cover the shared lifecycle too
 
 ## Runtime distribution and backend environments
 
-Consumer installation is in Sphinx. Backend recipes produce a **local channel**;
-public hosting is separate work.
+Consumer installation is in Sphinx, written as if the release is already
+public. The first release is being prepared, but nothing has been uploaded yet:
+
+- **PyPI and crates.io:** `leapp-rt` is reserved on both. Release wheels, the
+  sdist and the crate come from `runtime-release.yml` (below).
+- **conda-forge:** the `leapp-feedstock` recipe builds `leapp-rt`,
+  `libleapp-rt`, `leapp-backend-onnx` (`cpu`/`cuda`),
+  `leapp-backend-torchscript` and `leapp-backend-nativert` against
+  conda-forge's ONNX Runtime and LibTorch. Each backend package installs the
+  same activation scripts under its own file name. They set
+  `LEAPP_NATIVE_BACKENDS` to `$CONDA_PREFIX/lib/leapp/native-backends` and record
+  that value, so a later activation (including `conda activate --stack`) replaces
+  only values these scripts set, and deactivation removes only its own value;
+  conda reruns the previous environment's activation scripts afterwards. No
+  output depends on a package another CI job builds. aarch64 builds natively
+  because the C++ binding does not support cross-compiling. Every LEAPP package
+  declares
+  Apache-2.0. There is no TensorRT package: conda-forge installs ONNX
+  Runtime's TensorRT provider only inside the Python `onnxruntime` package.
+  Until the onnxruntime feedstock installs it into `lib/`, the installation docs
+  give users an opt-in pixi task that copies the provider from
+  `onnxruntime-ep-tensorrt` and resets its RUNPATH to `$ORIGIN`. Replace that
+  workaround with the upstream package once it exists.
+- **Bazel Central Registry:** the docs use `bazel_dep(name="leapp_rt")`.
+- **Backend wheels:** built by `package-wheels` in this repository, without
+  TensorRT; PyPI does not offer TensorRT acceleration.
+
+Until the uploads happen, test with local artifacts: the local channel and
+wheelhouse below, or the feedstock's `output/` channel.
+
+Supported targets are CUDA 13 on `linux-64` and `linux-aarch64` (ARM servers
+and Jetson with JetPack 7), plus CPU-only ONNX. CUDA 12 and JetPack 6 are not
+supported; keep them out of the docs, pip extras and new tests.
 
 ### Core release artifacts
 
@@ -638,9 +675,10 @@ and imported before the complete artifact set is attached to the GitHub release.
 The exporter uses `publish.yml` for its `v*` and `release-v*` tags.
 Neither workflow uploads packages to a registry.
 
-The first public release contains only the core crate, sdist, and wheels;
-public backend channels/wheels remain future work. `--auditwheel skip` is only
-for the local SDK producer's Conda packages.
+This workflow produces only the core crate, sdist, and wheels. Backend wheels
+come from `package-wheels`, and conda packages from the conda-forge feedstock,
+not from this repository. `--auditwheel skip` is only for the local SDK
+producer's Conda packages.
 
 `check_release.py` checks versions and the core crate's contents. The crate keeps
 Rust tests needed by source builds and only three explicitly listed YAML fixtures,
@@ -688,6 +726,11 @@ repository license.
 
 ### Package selection
 
+These are the local producer's packages. The conda-forge feedstock publishes a
+smaller set (see above): no `leapp-libs-*`, `leapp-onnx-cuda`, Triton or Warp
+packages, and the CUDA provider comes with the `cuda` build of
+`leapp-backend-onnx`.
+
 | Package | Contents |
 |---|---|
 | `leapp-rt-environment` | Backend discovery configuration; no SDK libraries |
@@ -699,7 +742,7 @@ repository license.
 | `leapp-onnx-cuda` | Optional ONNX Runtime CUDA provider and runtime dependencies |
 | `leapp-onnx-tensorrt` | Optional ONNX Runtime TensorRT provider and builder dependencies |
 | `leapp-warp-{engine}-{backend}` | Optional Warp adapter for the selected engine and backend |
-| `leapp-rt-python`, `leapp-rt-cxx` | Optional local bindings, built with `--bindings`, for development before publication |
+| `leapp-rt-python`, `leapp-rt-cxx` | Optional local bindings, built with `--bindings`, for development builds |
 
 `leapp-libs-*` dependencies resolve once per environment. Core-only installs
 contain no model SDKs; backend dependencies follow the engine/loader contracts
@@ -718,17 +761,18 @@ does not replace testing on the intended deployment OS. Builds on Jetson also
 record the detected L4T release. Create their consumer environments on that release;
 the generator and deployment audit reject mismatches. Pixi does not detect L4T
 by default, so moving a manifest and running `pixi install` alone does not validate
-Jetson compatibility. ARM server and Jetson packages are not interchangeable merely
-because both use aarch64.
+Jetson compatibility. ARM server and Jetson packages from this producer are not
+interchangeable merely because both use aarch64. The conda-forge CUDA 13 packages
+are shared between ARM servers and JetPack 7.
 
 PR CI installs the core wheel and optional pip extras in fresh containers
-without Pixi. It checks ONNX on CPU and CUDA, TorchScript and NativeRT on CPU
-and CUDA, and ONNX TensorRT engine creation and cache reuse. The core wheel is
+without Pixi. It checks ONNX on CPU and CUDA, and TorchScript and NativeRT on
+CPU and CUDA. The core wheel is
 shared across these trials; each extra gets a separate consumer environment.
 
 ### Install an application environment
 
-Use [Installation](../../docs/source/runtime/installation.rst) for consumer
+Use [Model Dependencies](../../docs/source/runtime/dependencies.rst) for consumer
 creation and CPU/CUDA selection. Internal engine variants use `--engines triton`
 or `--engines native triton` (native is the default); `--warp onnx` adds Warp.
 Warp requires CUDA even for CPU model instances. Dependency-only Rust/C++
@@ -738,11 +782,11 @@ GPU driver, not a build container or CUDA SDK.
 
 The generated manifest pins the Python core version and local channel's exact build. Commit the consumer's
 `pixi.toml` and generated `pixi.lock` with your application. To add another backend,
-use the same version and build string shown in that manifest:
+use the same version and the build string recorded in the channel's `packages.json`:
 
 ```sh
-pixi add --manifest-path target/my-app/pixi.toml \
-  'leapp-backend-torchscript ==0.1.0 <build-from-manifest>'
+build=$(python3 -c 'import json; print(json.load(open("target/packaging/channel/packages.json"))["build"])')
+pixi add --manifest-path target/my-app/pixi.toml "leapp-backend-torchscript ==0.1.0 $build"
 pixi remove --manifest-path target/my-app/pixi.toml leapp-backend-torchscript
 ```
 
@@ -765,16 +809,16 @@ installation does not need `LD_LIBRARY_PATH`. Do not inherit an SDK's
 
 `payloads.py` collects dependencies, licenses, provenance, and relocated SDK
 libraries for both `channel.py` (Conda) and `wheels.py` (Python). Wheels support
-native ONNX, TorchScript, and NativeRT, including ONNX CUDA/TensorRT; Triton and
-Warp use Pixi/manual installation. On an SDK host configured below:
+native ONNX (including ONNX CUDA), TorchScript, and NativeRT. `wheels.py` rejects
+`--onnx-tensorrt` builds; Triton, TensorRT, and Warp use Pixi/manual
+installation. On an SDK host configured below:
 
 ```sh
 pixi run build-runtime --output target/pip-sdk --glibc 2.39 \
-  --backends onnx --cuda --onnx-tensorrt \
-  --sdk-origin 'sdk-artifact@sha256:<verified-digest>'
+  --backends onnx --cuda --sdk-origin "$SDK_ORIGIN"
 pixi run package-wheels --input target/pip-sdk
 python -m pip install --find-links=target/pip-sdk/backend-wheels \
-  'leapp-rt[onnx,tensorrt]'
+  'leapp-rt[onnx-cuda]'
 ```
 
 Use `--backends torchscript nativert` to build both Torch backends, or combine
@@ -783,21 +827,28 @@ these with `onnx` to share SDK libraries across every selected backend. Supply
 ONNX needs no CUDA SDK. ONNX CUDA providers are a separate component, so the
 `onnx` extra stays CPU-only even in a wheelhouse containing GPU backends.
 
+`SDK_ORIGIN` is an immutable reference to the SDKs: an image digest
+(`nvcr.io/...@sha256:...`) or a download URL followed by `#sha256=` and the
+archive hash, with several separated by `;`. CI computes it in
+`.github/scripts/runtime-backends.sh` and `ci.yml`.
+
 Backend wheels normally require the clean matching `runtime-vVERSION` source.
-Before publication, add `--allow-unreleased` to `package-wheels`, build the core
-wheel from the same checkout, and install that wheel with its extras:
+For a development build from another revision, add `--allow-unreleased` to
+`package-wheels`, build the core wheel from the same checkout, and install that
+wheel with its extras:
 
 ```sh
 python -m pip install --find-links=target/pip-sdk/backend-wheels \
-  './target/wheels/leapp_rt-0.1.0-cp312-cp312-linux_x86_64.whl[onnx,tensorrt]'
+  './target/wheels/leapp_rt-0.1.0-cp312-cp312-linux_x86_64.whl[onnx-cuda]'
 ```
 
 Use the host interpreter's actual wheel filename. `--allow-unreleased` does not
 publish. All SDK components must come from one producer build; SDK changes need
 a new backend release, not mixed builds under one distribution version.
 
-Extras default to CUDA 13; explicit CUDA 12/13 extras select distinct GPU
-components pinned with the core version. SDKs share `_leapp_rt_backends` and
+Extras use CUDA 13 and select GPU components pinned with the core version.
+`wheels.py` names GPU wheels after the SDK's CUDA major version, so build them
+with a CUDA 13 SDK; the extras only reference `*-cuda13` wheels. SDKs share `_leapp_rt_backends` and
 retain native notices as regular files with relative ELF lookup paths. Neither
 Pixi activation nor `LD_LIBRARY_PATH` is needed; driver/platform libraries stay
 external.
@@ -819,14 +870,14 @@ pixi install --locked
 export TRITON_ROOT=/opt/tritonserver
 export CUDA_ROOT=/usr/local/cuda
 export TORCH_ROOT=/path/to/torch
-export PYTORCH_SOURCE=/path/to/pytorch-v2.12.1-with-submodules
+export PYTORCH_SOURCE=/path/to/pytorch-v2.15.0-with-submodules
 export TENSORRT_ROOT=/path/to/TensorRT
 # Make these SDK libraries resolvable for builds and dependency inspection.
 export LD_LIBRARY_PATH=/path/to/sdk/libraries
 
 pixi run build-runtime --glibc 2.39 \
   --backends onnx torchscript nativert tensorrt --engines native triton --cuda \
-  --sdk-origin 'vendor-image@sha256:<verified-digest>'
+  --sdk-origin "$SDK_ORIGIN"
 pixi run package-runtime
 ```
 
@@ -836,7 +887,7 @@ and the matching license files. This can be an independent ONNX Runtime SDK:
 ```sh
 export ORT_DYLIB_PATH=/path/to/onnxruntime/lib/libonnxruntime.so
 pixi run build-runtime --backends onnx --glibc 2.28 \
-  --sdk-origin 'onnxruntime-artifact@sha256:<verified-digest>'
+  --sdk-origin "$SDK_ORIGIN"
 pixi run package-runtime
 ```
 
@@ -891,8 +942,8 @@ libraries and glibc stay on the host. Vendor libraries live under
 `lib/leapp/vendor`; they cannot overwrite Conda's Python dependencies.
 
 No public redistribution is implied by producing a local package. Vendor license
-notices travel with each payload; public channel hosting and release policy are
-separate work.
+notices travel with each payload. Public conda packages come from the conda-forge
+feedstock instead.
 
 ### Validate deployment
 
