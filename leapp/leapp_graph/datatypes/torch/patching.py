@@ -9,6 +9,8 @@ import functools
 
 import torch
 
+from leapp.utils.dtype import dtype_to_name
+
 from .._attribute_patching import AttributePatchRegistry
 from ..proxy import conversion_proxy
 
@@ -126,9 +128,15 @@ class TorchPatchBackend:
             if is_traced:
                 if result is raw_data:
                     return data
-                result = as_traced(
-                    result, name, context, conversion_proxy(data, result)
-                )
+                if data.is_tracing and data.get_dtype_name() != dtype_to_name(
+                    result.dtype
+                ):
+                    proxy = context.tracer.create_proxy(
+                        "call_method", "to", (data.proxy,), {"dtype": result.dtype}
+                    )
+                else:
+                    proxy = conversion_proxy(data, result)
+                result = as_traced(result, name, context, proxy)
                 # A conversion that keeps shape and dtype presents the same
                 # data, so it also presents the source's boundary identity.
                 if (

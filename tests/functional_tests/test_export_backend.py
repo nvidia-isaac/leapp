@@ -19,6 +19,7 @@ import json
 import unittest
 import tempfile
 from unittest import mock
+import numpy as np
 import torch
 import yaml
 import onnx
@@ -1453,6 +1454,47 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
     snippet that we want to support
 
     """
+
+    def test_constructor_dtype_and_ndmin_export(self):
+        """Public validation and reload check constructor dtype and minimum rank."""
+        for backend in ("pt2", "onnx"):
+            with self.subTest(backend=backend):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                try:
+                    x = annotate.input_tensors(
+                        "constructor", {"x": torch.tensor([1.25, -2.0, 3.5])}
+                    )
+                    annotate.output_tensors(
+                        "constructor",
+                        {
+                            "tensor": torch.tensor(x, dtype=torch.float64),
+                            "as_tensor": torch.as_tensor(x, dtype=torch.float64),
+                            "array": np.array(x, dtype=np.float64, ndmin=2),
+                        },
+                        export_with=backend,
+                    )
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(
+                    visualize=False, validate=True, strict=True, rtol=0, atol=0
+                )
+                manager = leapp.InferenceManager(
+                    f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+                )
+                for fresh in (
+                    torch.tensor([-1.75, 4.5, 2.25]),
+                    torch.tensor([7.0, -1.5, 0.25]),
+                ):
+                    actual = manager.run_policy({"constructor/x": fresh})
+                    torch.testing.assert_close(
+                        actual["constructor/tensor"], fresh.double()
+                    )
+                    torch.testing.assert_close(
+                        actual["constructor/as_tensor"], fresh.double()
+                    )
+                    torch.testing.assert_close(
+                        actual["constructor/array"], fresh.double().unsqueeze(0)
+                    )
 
     def test_runtime_numpy_mask_assignment(self):
         """Public replay retains an index-only dependency and the promoted mask output."""

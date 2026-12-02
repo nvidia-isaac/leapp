@@ -329,15 +329,46 @@ class TestConversionWithDtype(unittest.TestCase):
         self.assertEqual(np_x.dtype, np.float32)
 
     def test_torch_tensor_with_dtype(self):
-        """Test torch.tensor with dtype preserves tracing."""
-        ctx = TracedTensorNode(name="test", node_index=0)
-        x = ctx.create_input(np.array([1.0, 2.0, 3.0], dtype=np.float64), name="x")
+        """Constructor casts replay at the requested dtype with independent storage."""
+        for constructor in (torch.tensor, torch.as_tensor):
+            for numpy_input in (False, True):
+                with self.subTest(
+                    constructor=constructor.__name__, numpy_input=numpy_input
+                ):
+                    ctx = TracedTensorNode("cast")
+                    sample = torch.tensor([1.25, -2.0, 3.5], dtype=torch.float64)
+                    x = ctx.create_input(sample.numpy() if numpy_input else sample, "x")
+                    y = constructor(x, dtype=torch.float32)
+                    self.assertIsInstance(y, TracedTensor)
+                    self.assertEqual(y.dtype, torch.float32)
+                    y.add_(0.25)
+                    ctx.compile_trace({"source": x, "converted": y})
+                    fresh = torch.tensor([-1.75, 4.5, 2.25], dtype=torch.float64)
+                    source, converted = ctx.m(fresh)
+                    torch.testing.assert_close(source, fresh)
+                    torch.testing.assert_close(converted, fresh.float() + 0.25)
 
-        # Convert to float32 tensor
-        y = torch.tensor(x, dtype=torch.float32)
-
-        self.assertIsInstance(y, TracedTensor)
-        self.assertEqual(y.dtype, torch.float32)
+    def test_numpy_array_ndmin_preserves_copy_semantics(self):
+        """Adding leading axes must retain array's copy-versus-view behavior."""
+        for copy_array, ndmin, numpy_input in (
+            (False, 2, False),
+            (True, 2, True),
+            (False, 0, True),
+            (True, 3, False),
+        ):
+            with self.subTest(copy=copy_array, ndmin=ndmin, numpy_input=numpy_input):
+                ctx = TracedTensorNode("ndmin")
+                sample = torch.tensor([1.25, -2.0, 3.5])
+                x = ctx.create_input(sample.numpy() if numpy_input else sample, "x")
+                y = np.array(x, ndmin=ndmin, copy=copy_array)
+                shape = (1,) * max(0, ndmin - 1) + (3,)
+                self.assertEqual(y.shape, shape)
+                y += 1
+                ctx.compile_trace({"source": x, "converted": y})
+                fresh = torch.tensor([-1.75, 4.5, 2.25])
+                source, converted = ctx.m(fresh)
+                torch.testing.assert_close(source, fresh if copy_array else fresh + 1)
+                torch.testing.assert_close(converted, (fresh + 1).reshape(shape))
 
 
 class TestTracedTensorIdentityPreservation(unittest.TestCase):

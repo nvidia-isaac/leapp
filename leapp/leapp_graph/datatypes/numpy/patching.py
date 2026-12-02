@@ -64,6 +64,15 @@ class NumpyPatchBackend:
 
             # dtype is the only positional argument np.array and np.asarray share.
             dtype = args[0] if args else kwargs.get("dtype")
-            return data.__array__(dtype=dtype, copy=kwargs.get("copy", copy_default))
+            result = data.__array__(dtype=dtype, copy=kwargs.get("copy", copy_default))
+            if copy_default is True and "ndmin" in kwargs:
+                # Let NumPy validate the rank and determine the shape without
+                # making another data copy. Only np.array accepts ndmin.
+                shape = original_func(
+                    result.view(np.ndarray), copy=False, ndmin=kwargs["ndmin"]
+                ).shape
+                if shape != result.shape:
+                    result = result.reshape(shape)
+            return result
 
         return patched
