@@ -989,9 +989,15 @@ def test_output_only_sizes_propagate_to_unannotated_consumer(dynamic_session):
 
 
 def test_variable_bundle_preserves_static_filter_outputs(dynamic_session, monkeypatch):
-    """An independent variable node must not fix a filter's output count."""
+    """An independent variable node must not fix a filter's output count.
+
+    That count also reaches a connected static consumer, whose input keeps the
+    captured length.
+    """
     x = annotate.input_tensors("filter", {"x": torch.tensor([1.0, -1.0, 2.0])})
-    annotate.output_tensors("filter", {"y": x[x > 0]}, export_with="jit-trace")
+    y = annotate.output_tensors("filter", {"y": x[x > 0]}, export_with="jit-trace")
+    y = annotate.input_tensors("total", {"y": y})
+    annotate.output_tensors("total", {"total": y.sum()}, export_with="jit-trace")
     x = annotate.input_tensors(
         "scale",
         TensorSemantics("x", torch.ones(2, 8), axes=[None, Axis(size=(4, 16))]),
@@ -1002,7 +1008,8 @@ def test_variable_bundle_preserves_static_filter_outputs(dynamic_session, monkey
     manager = _compile_image_pipeline(dynamic_session)
     inputs = {"filter/x": torch.tensor([1.0, 3.0, 2.0]), "scale/x": torch.ones(2, 4)}
     actual = manager(inputs)
-    torch.testing.assert_close(actual["filter/y"], inputs["filter/x"])
+    # All three filtered values reach the consumer.
+    torch.testing.assert_close(actual["total/total"], torch.tensor(6.0))
     torch.testing.assert_close(actual["scale/y"], inputs["scale/x"] * 2)
     torch.testing.assert_close(actual["scale/summary"], torch.full((2,), 4.0))
     monkeypatch.setattr(
