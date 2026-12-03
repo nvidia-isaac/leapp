@@ -192,11 +192,14 @@ See :doc:`installation` for installing each interface and its dependencies.
          target_compile_features(deploy PRIVATE cxx_std_20)
          target_link_libraries(deploy PRIVATE lrt::runtime)
 
-      Configure, build, and run the application:
+      Configure, build, and run the application. In a Pixi environment with
+      ``libleapp-rt``, run each command through ``pixi run`` and omit
+      ``CMAKE_PREFIX_PATH``. For an SDK built from source, point it at the
+      install prefix:
 
       .. code-block:: bash
 
-         cmake -S . -B build -DCMAKE_PREFIX_PATH=<runtime-sdk-prefix>
+         cmake -S . -B build -DCMAKE_PREFIX_PATH=$HOME/.local/leapp-rt
          cmake --build build
          ./build/deploy
 

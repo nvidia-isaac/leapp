@@ -36,7 +36,7 @@ impl PySession {
     /// Load a bundle for synchronous execution using SessionOptions.
     fn open(
         py: Python<'_>,
-        bundle: &PyBundle,
+        bundle: &Bound<'_, PyBundle>,
         options: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut opts = SessionOptions::default();
@@ -76,8 +76,9 @@ impl PySession {
             }
         }
         if opts.engine == EngineKind::Native {
+            // Discovery reports only problems with the backends this bundle uses.
             py.import("lrt._backends")?
-                .call_method0("configure")
+                .call_method1("configure", (bundle,))
                 .map_err(|error| {
                     crate::diagnostic(
                         py,
@@ -87,8 +88,9 @@ impl PySession {
                     )
                 })?;
         }
+        let source = &bundle.get().inner;
         let inner = py
-            .detach(|| SessionHandle::open(&bundle.inner, opts))
+            .detach(|| SessionHandle::open(source, opts))
             .map_err(|e| binding_error(py, e))?;
         Ok(Self { inner })
     }
