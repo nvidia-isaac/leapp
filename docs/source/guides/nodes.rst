@@ -78,6 +78,9 @@ traced-tensor path.
    def preprocess(obs):
        return (obs - obs.mean()) / (obs.std() + 1e-6)
 
+A decorated function accepts ``TensorSemantics`` in place of a top-level
+tensor argument. Its return values supply the output descriptions.
+
 Use it when:
 
 * one function naturally defines the node input and output boundary
@@ -87,7 +90,10 @@ Prefer ``input_tensors()`` / ``output_tensors()`` when:
 
 * node logic spans multiple helpers
 * you want explicit tensor names
-* you need semantic metadata on tensors
+* you want explicit semantic metadata on both inputs and outputs
+
+For variable input dimensions and shape validation, see
+:doc:`/semantics/variable_sizes`.
 
 Migrating private source-capture annotations
 ============================================

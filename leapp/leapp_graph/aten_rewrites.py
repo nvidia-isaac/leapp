@@ -50,7 +50,7 @@ class _AutocastModule(torch.nn.Module):
         return _AutocastInterpreter(self.module).run(*args)
 
 
-def functionalize_graph(graph, root, inputs):
+def functionalize_graph(graph, root, inputs, *, dynamic_shapes=None):
     """Import the functional user-output graph, retaining the recording graph ID.
 
     Use the ExportedProgram signature instead of ``module()``: the latter adds
@@ -62,6 +62,7 @@ def functionalize_graph(graph, root, inputs):
     preserving mutations until their alias effects have been normalized.
     """
     original_inputs = [node.target for node in graph.nodes if node.op == "placeholder"]
+    graph.fixed_input_dimensions = []
     raw = fx.GraphModule(root, graph)
     has_autocast = any(node.meta.get("leapp_autocast") for node in graph.nodes)
     capture = _AutocastModule(raw) if has_autocast else raw
@@ -71,7 +72,12 @@ def functionalize_graph(graph, root, inputs):
         # Replay inference capture without trying to build backward state.
         with torch.no_grad():
             program = torch.export.export(
-                capture, samples, strict=False
+                capture,
+                samples,
+                strict=False,
+                dynamic_shapes=(dynamic_shapes,)
+                if has_autocast and dynamic_shapes is not None
+                else dynamic_shapes,
             ).run_decompositions({})
     except GuardOnDataDependentSymNode:
         if has_autocast:
@@ -99,6 +105,19 @@ def functionalize_graph(graph, root, inputs):
         return raw
     normalized = program.graph_module.graph
     signature = program.graph_signature
+    if dynamic_shapes is not None:
+        # ``Dim.AUTO`` lets the exporter fix a dimension without an error; the
+        # caller rejects such a dimension when its contract is variable.
+        placeholders = (node for node in normalized.nodes if node.op == "placeholder")
+        graph.fixed_input_dimensions = [
+            {
+                index
+                for index, size in enumerate(node.meta["val"].shape)
+                if not isinstance(size, torch.SymInt) or size.node.expr.is_number
+            }
+            for node, spec in zip(placeholders, signature.input_specs)
+            if spec.kind == InputKind.USER_INPUT
+        ]
     input_specs = iter(signature.input_specs)
     user_inputs = iter(original_inputs)
     mapping = {}
@@ -242,10 +261,10 @@ def rewrite_aten_ops(graph: fx.Graph):
             continue
 
         # The legacy tracer freezes integer arguments to raw ATen calls. Keep
-        # both the size query and its expansion consumer as Tensor methods so
+        # the size queries and their expansion consumer as Tensor methods so
         # functionalized scalar assignments retain their runtime selection size.
-        if op_name == "sym_size":
-            _rewrite_as_method(node, "size")
+        if op_name in ("sym_size", "sym_numel"):
+            _rewrite_as_method(node, "size" if op_name == "sym_size" else "numel")
             rewritten.append(op_name)
             continue
 

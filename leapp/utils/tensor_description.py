@@ -19,6 +19,7 @@ import collections.abc
 from dataclasses import dataclass, fields
 from typing import Optional, Any, Dict, Tuple, List
 
+import numpy as np
 import torch
 
 # Dtype mapping lives in a dependency-free module; re-exported here (explicit
@@ -51,6 +52,12 @@ from leapp.utils.semantics import (
 from leapp.utils.yaml_utils import (
     CompactYamlList as CompactYamlList,
     CompactYamlDict as CompactYamlDict,
+)
+from leapp.utils.shape_contracts import (
+    get_shape_contract,
+    serialize_shape_axes,
+    size_bounds,
+    size_domain_contains,
 )
 
 
@@ -100,6 +107,8 @@ class TensorDescription:
             source_node = value.context_obj
             port = value.output_port
 
+        self.dynamic_array_supported = isinstance(value, (torch.Tensor, np.ndarray))
+
         # unwrap TracedData to the underlying tensor
         if isinstance(value, TracedData):
             value = value.tensor
@@ -107,6 +116,8 @@ class TensorDescription:
         dtype, shape = TensorDescription.get_shape_and_dtype(value)
 
         self._aliases = [name]
+        # Each alias's own axis size declarations, recorded once aliases merge.
+        self.alias_axis_bounds = {}
         # Capture-only Python identifier, assigned once when registered as an
         # FX input. Public names and aliases remain unchanged.
         self.fx_name = None
@@ -192,6 +203,14 @@ class TensorDescription:
                 result[key] = value.value
             else:
                 result[key] = value
+        contract_shape = get_shape_contract(self)["shape"]
+        if any(isinstance(size, str) for size in contract_shape):
+            result["shape"] = CompactYamlList(
+                -1 if isinstance(size, str) else size for size in contract_shape
+            )
+        axes = serialize_shape_axes(self, result.get("axes", []))
+        if axes:
+            result["axes"] = axes
         return result
 
     def change_name(self, new_name: str):
@@ -228,16 +247,33 @@ class ParameterFormat:
 
 
 def validate_connection_compatibility(
-    source_name, source_shape, source_dtype, target_name, target_shape, target_dtype
+    source_name,
+    source_contract,
+    source_dtype,
+    target_name,
+    target_contract,
+    target_dtype,
 ):
-    """Validate shape and dtype compatibility for a single pipeline edge."""
-    if list(source_shape) != list(target_shape):
+    """Validate that a pipeline edge's input admits every shape and dtype its output gives."""
+    if len(source_contract["shape"]) != len(target_contract["shape"]):
         _get_logger().fatal(
-            f"Shape mismatch in pipeline connection: "
-            f"{source_name} {tuple(source_shape)} -> "
-            f"{target_name} {tuple(target_shape)}",
+            f"Shape mismatch in pipeline connection (rank): "
+            f"{source_name} {source_contract['shape']} -> "
+            f"{target_name} {target_contract['shape']}",
             error_type=ValueError,
         )
+
+    for index in range(len(source_contract["shape"])):
+        offered = size_bounds(source_contract, index)
+        accepted = size_bounds(target_contract, index)
+        if not size_domain_contains(offered, accepted):
+            _get_logger().fatal(
+                f"Shape mismatch in pipeline connection {source_name} -> {target_name}, "
+                f"dimension {index}: output permits [{offered[0]}, {offered[1]}] "
+                f"with step {offered[2]}, but input accepts [{accepted[0]}, {accepted[1]}] "
+                f"with step {accepted[2]}; input does not encompass output",
+                error_type=ValueError,
+            )
 
     if target_dtype != source_dtype:
         _get_logger().fatal(

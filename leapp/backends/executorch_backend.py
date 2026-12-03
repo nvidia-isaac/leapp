@@ -14,6 +14,7 @@ import torch
 
 from leapp.backends.export_backend import ExportBackend, prepare_tensors_for_export
 from leapp.utils.logging import _get_logger
+from leapp.utils.shape_contracts import get_shape_contract, size_bounds
 
 # ExecuTorch 1.6 is built for torch 2.15. The dev and local parts, as in
 # 2.15.0.dev20260909+cu132, do not matter here.
@@ -80,6 +81,12 @@ class ExecuTorchProgram:
         meta = program.metadata("forward")
         self._input_devices = [
             meta.input_tensor_meta(i).device() for i in range(meta.num_inputs())
+        ]
+        # The largest shape each input and output can hold.
+        self.capacities = [
+            list(meta.input_tensor_meta(i).sizes()) for i in range(meta.num_inputs())
+        ] + [
+            list(meta.output_tensor_meta(i).sizes()) for i in range(meta.num_outputs())
         ]
         with self._gpu_context():
             self._method = program.load_method("forward")
@@ -283,10 +290,13 @@ class ExecuTorchExportBackend(ExportBackend):
                         error_type=RuntimeError,
                     )
 
-        export_kwargs = {}
-        if "strict" in self.backend_params:
-            export_kwargs["strict"] = self.backend_params["strict"]
-        exported_program = torch.export.export(m, input_values, **export_kwargs)
+        # With variable dimensions, lower the program exported for their ranges.
+        exported_program = getattr(self.node_context, "shape_program", None)
+        variable = exported_program is not None
+        if not variable:
+            exported_program = torch.export.export(
+                m, input_values, **self.export_kwargs()
+            )
         # Move the exported program rather than the module, which can hold the
         # user's own submodules. XNNPACK reads weights as host memory, so a weight
         # captured on the GPU would crash it. With autograd on, a buffer that
@@ -316,6 +326,8 @@ class ExecuTorchExportBackend(ExportBackend):
                 cuda=self.delegate == "cuda",
                 temp_dir=temp_dir,
             )
+            if variable:
+                self._check_capacities(compiled_model)
         except BaseException:
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise
@@ -325,6 +337,26 @@ class ExecuTorchExportBackend(ExportBackend):
         self.compiled_model = compiled_model
         self.compiled_module = m
         return self.compiled_model
+
+    def _check_capacities(self, program):
+        """Reject a program that cannot hold a port's largest declared size.
+
+        A delegate can fix a variable dimension to its captured size while
+        lowering, as ``cuda`` does around ``topk``. The program then rejects
+        larger inputs and can return wrong values for smaller ones.
+        """
+        ports = (*self.node_context.inputs, *self.node_context.outputs)
+        for desc, capacity in zip(ports, program.capacities, strict=True):
+            contract = get_shape_contract(desc)
+            largest = [size_bounds(contract, i)[1] for i in range(len(capacity))]
+            if capacity != largest:
+                _get_logger().fatal(
+                    f'ExecuTorch delegate "{self.delegate}" fixed '
+                    f"{self.node_context.name}/{desc.name} to shape {capacity}, which "
+                    f"cannot hold its largest declared shape {largest}. Export this "
+                    "node with another delegate or backend.",
+                    error_type=ValueError,
+                )
 
     def save(self, save_path: str) -> Tuple[str, str, str]:
         if self._program_dir is None or not os.path.isdir(self._program_dir):

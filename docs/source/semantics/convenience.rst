@@ -3,7 +3,8 @@ Convenience API
 =======================
 
 Quantity helpers return ``TensorSemantics`` objects for common quantities.
-Pass them to ``annotate.input_tensors`` or ``annotate.output_tensors``.
+Pass them to ``annotate.input_tensors`` or ``annotate.output_tensors``, or as
+top-level tensor arguments to ``annotate.method``.
 
 .. warning::
 

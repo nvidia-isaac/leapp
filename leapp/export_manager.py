@@ -49,6 +49,11 @@ from leapp.utils.utils import (
     extract_return_names,
 )
 from contextlib import nullcontext
+from leapp.utils.shape_export import (
+    prepare_shape_contracts,
+    validate_feedback_shape_contracts,
+)
+from leapp.utils.shape_contracts import validate_reentry_variable_axes
 
 
 class ExportManager:
@@ -304,6 +309,8 @@ class ExportManager:
                     f"New call site:\n{format_caller_identity(_caller_identity)}"
                 )
                 traced_tensors_node._caller_identities.add(_caller_identity)
+
+            validate_reentry_variable_axes(metadata, traced_tensors_node.inputs)
             traced_tensors_node.reentry_validate_inputs(tensors)
             rebound_tensors = {
                 tensor_name: traced_tensors_node._create_io_helper(
@@ -371,6 +378,8 @@ class ExportManager:
             flattened_static = {}
             if normalized_static_outputs is not None:
                 flattened_static = flatten_io_structure(normalized_static_outputs, "")
+
+            validate_reentry_variable_axes(metadata, traced_tensors_node.outputs)
             traced_tensors_node.reentry_validate_outputs(
                 flattened_tensors, flattened_static
             )
@@ -679,7 +688,16 @@ class ExportManager:
             @functools.wraps(func)
             def wrapper(*args, **kwargs):
                 if not ExportManager._interpret_graph:
-                    return func(*args, **kwargs)
+                    # TensorSemantics only annotates a tensor; pass its value.
+                    def value(argument):
+                        if isinstance(argument, TensorSemantics):
+                            return argument.ref
+                        return argument
+
+                    return func(
+                        *(value(a) for a in args),
+                        **{key: value(v) for key, v in kwargs.items()},
+                    )
 
                 # ~~~~~~~~~~~~~~~~~~~ ensure node exists ~~~~~~~~~~~~~~~~~~~~~~~~ #
                 if name not in self.nodes:
@@ -691,6 +709,12 @@ class ExportManager:
                 bound_args = sig.bind(*args, **kwargs)
                 bound_args.apply_defaults()
 
+                def annotate_argument(key, value):
+                    return self.input_tensors(
+                        name,
+                        value if isinstance(value, TensorSemantics) else {key: value},
+                    )
+
                 params_list = list(sig.parameters.items())
                 new_args = []
                 new_kwargs = {}
@@ -701,12 +725,12 @@ class ExportManager:
                         continue
                     if param.kind == inspect.Parameter.VAR_POSITIONAL:
                         for j, a in enumerate(args[i:]):
-                            new_args.append(self.input_tensors(name, {f"arg_{j}": a}))
+                            new_args.append(annotate_argument(f"arg_{j}", a))
                         break
-                    new_args.append(self.input_tensors(name, {param_name: arg}))
+                    new_args.append(annotate_argument(param_name, arg))
 
                 for key, value in kwargs.items():
-                    new_kwargs[key] = self.input_tensors(name, {key: value})
+                    new_kwargs[key] = annotate_argument(key, value)
 
                 # ~~~~~~~~~~~~~~~~~~~ register default kwargs as buffers ~~~~~~~~ #
                 for param_name, param_value in bound_args.arguments.items():
@@ -829,10 +853,13 @@ class ExportManager:
 
     def compile_models(self):
         _get_logger().section(f"Discovered {len(self.nodes)} nodes")
-        for node_context in self.nodes.values():
+
+        for node_context in sorted(self.nodes.values(), key=lambda n: n.node_index):
             _get_logger().section(f"Compiling {node_context.name}")
+            prepare_shape_contracts(node_context)
             node_context.compile_model()
             _get_logger().info("Success\n")
+        validate_feedback_shape_contracts(self.nodes.values())
 
     def save_models(self):
         if self.SAVE_PATH is None:

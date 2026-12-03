@@ -38,7 +38,7 @@ from leapp.utils.tensor_description import (
 # and exposes ``get_op``/``QUALIFIED_NAME`` used when emitting segment nodes.
 from leapp.leapp_graph.custom_operator_registry import warp_operator
 import collections
-from dataclasses import replace
+from leapp.utils.shape_contracts import has_variable_inputs, merge_alias_axis_lengths
 
 if TYPE_CHECKING:
     from leapp.leapp_graph.datatypes.warp import WarpSegment
@@ -53,6 +53,8 @@ class _LeappFXGraph(fx.Graph):
         super().__init__()
         self.recording = True
         self.requires_functionalization = False
+        # per user input, the dimensions functionalization fixed to one size
+        self.fixed_input_dimensions = []
 
     def create_node(self, *args, **kwargs):
         warp_backend = get_warp_backend()
@@ -604,20 +606,28 @@ class TracedTensorNode(LeappNode):
         )
         adoptable = getattr(data, "output_port", None) is None and not foreign_active
         declared = self.find_declared_alias(data) if adoptable else None
+        if declared is None and adoptable:
+            candidate = self._layout_index.get(layout_key(data))
+            if (
+                candidate is not None
+                and candidate is data
+                and candidate.name != name
+                and candidate.proxy.node.op == "placeholder"
+            ):
+                declared = candidate
         if declared is not None:
             _get_logger().info(
                 f"Input '{name}' for node '{self.name}' shares memory with declared "
                 f"input '{declared.name}'. Both names describe one graph value, so "
                 f"'{declared.name}' will be the only port in the exported node interface."
             )
-            # Adoption skips add_input, which is where semantics are normally
-            # attached, so remember the alias and preserve any semantics the
-            # surviving port does not already have.
+            # Adoption skips add_input; merge its length constraints into the
+            # surviving port and retain checks for every declared alias.
             surviving = self.get_io_description_by_name(declared.name, self.inputs)
             if name not in surviving.aliases:
                 surviving.aliases.append(name)
-            if semantics is not None and surviving.semantics is None:
-                surviving.init_semantics(replace(semantics, name=None))
+            merge_alias_axis_lengths(surviving, semantics, name)
+            self._index_declared_ports([surviving], is_input=True)
             if isinstance(data, TracedData):
                 # Rebind the object the caller holds rather than returning a new
                 # carrier. A buffer promoted in place stays the same object on
@@ -720,6 +730,8 @@ class TracedTensorNode(LeappNode):
         for node in self.graph.nodes:
             node.meta.pop(STORAGE_LAYOUT_META_KEY, None)
         self.graph.recording = False
+        for desc in self.inputs:
+            desc.write_fixed_dimensions = set()
         if self.graph.requires_functionalization:
             self._validate_mutated_input_layouts()
             # A write through a view can affect an output without an explicit
@@ -730,11 +742,23 @@ class TracedTensorNode(LeappNode):
             self.graph.output(
                 output_nodes[0] if len(output_nodes) == 1 else tuple(output_nodes)
             )
+
+            dynamic_shapes = (
+                tuple(
+                    {i: torch.export.Dim.AUTO for i in range(len(desc.shape))}
+                    for desc in self.inputs
+                )
+                if has_variable_inputs(self)
+                else None
+            )
             self.tracer.root = functionalize_graph(
                 self.graph,
                 self.tracer.root,
                 [to_export_torch_tensor(desc.value) for desc in self.inputs],
+                dynamic_shapes=dynamic_shapes,
             )
+            for desc, fixed in zip(self.inputs, self.graph.fixed_input_dimensions):
+                desc.write_fixed_dimensions = fixed
             output_node = next(n for n in self.graph.nodes if n.op == "output")
             output_nodes = list(output_node.all_input_nodes)
 

@@ -63,7 +63,9 @@ class TestExportInferenceMode(unittest.TestCase):
                     torch.full((1, 2, 2), -2.0),
                     torch.tensor([[[2.0, -3.0], [-1.0, 4.0]]]),
                 ):
-                    actual = manager.run_policy({"policy/x": fresh})
+                    device = manager.nodes["policy"].device
+                    actual = manager.run_policy({"policy/x": fresh.to(device)})
+                    actual = {key: value.cpu() for key, value in actual.items()}
                     with torch.inference_mode():
                         expected = compute(fresh)
                     self.assertEqual(set(actual), {f"policy/{key}" for key in expected})

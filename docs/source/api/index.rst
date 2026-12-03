@@ -200,7 +200,8 @@ Parameters
   compile step. ``None`` leaves the current setting unchanged.
 * ``validate`` (bool, optional): Validate exported models against all cached
   input/output samples, including exported state updates. Each sample uses
-  its recorded inputs and state; see :ref:`stateful-validation` for the
+  its recorded inputs and state. It does not generate additional samples or
+  rerun decorated functions; see :ref:`stateful-validation` for the
   distinction from sequential runtime replay. Validation then runs sample 0
   again and fails if the result differs, which usually means the export
   keeps undeclared state between calls. Defaults to ``True``.
@@ -309,7 +310,7 @@ Output YAML structure
      torch version: "2.7.0+cu126"
      warp version: null
      leapp version: "0.8.2"
-     leapp config version: "1.4"
+     leapp config version: "1.5"
      cuda version: "12.6"
      os: Linux
 
@@ -336,7 +337,8 @@ Semantic metadata
 
 ``TensorSemantics`` describes a named tensor for
 :func:`~leapp.annotate.input_tensors` and
-:func:`~leapp.annotate.output_tensors`. Quantity helpers return the same class.
+:func:`~leapp.annotate.output_tensors`, and for top-level tensor arguments of
+:func:`~leapp.annotate.method`. Quantity helpers return the same class.
 
 .. code-block:: python
 
@@ -349,7 +351,8 @@ Semantic metadata
   custom strings, or ``None``. The legacy input/output enums are deprecated
   and emit ``FutureWarning`` when used in an annotation.
 * ``axes`` accepts ``None`` or a list of ``Axis`` / ``None`` entries, one per
-  tensor dimension. Names must match the dimension size.
+  tensor dimension. Names must match the dimension size. An ``Axis`` can also
+  declare a variable dimension; see :ref:`variable-dimensions`.
 * ``is_setpoint`` accepts ``True``, ``False``, or ``None`` (the default).
   ``True`` marks an incoming desired value. Outputs accept ``False`` or ``None``
   but reject ``True``. Explicit boolean values are written to YAML; ``None``
@@ -371,15 +374,17 @@ Semantic metadata
    Use ``extra`` only for project-specific integration data, and prefer
    standard LEAPP semantic fields whenever possible.
 
-Pass a single annotation or a homogeneous list or tuple directly, never inside
-a dict or mixed with raw tensors. See :doc:`/semantics/usage` for examples.
+For ``input_tensors()`` and ``output_tensors()``, pass a single annotation or a
+homogeneous list or tuple directly. Do not wrap annotations in a dict or mix
+them with raw tensors in a list. For ``method()``, pass an annotation in place
+of the corresponding tensor argument. See :doc:`/semantics/usage` for examples.
 
 ``Axis`` and quantity helpers
 -----------------------------
 
 .. code-block:: python
 
-   Axis(kind=None, names=None, period_ms=None)
+   Axis(kind=None, names=None, period_ms=None, *, size=None)
    joint_position(name, ref, *, axes=None, is_setpoint=None)
    joint_acceleration(name, ref, *, axes=None, is_setpoint=None)
    point_cloud(name, ref, *, reference=None, axes=None, is_setpoint=None)
@@ -391,6 +396,17 @@ a dict or mixed with raw tensors. See :doc:`/semantics/usage` for examples.
 ``AxisKind`` defines ``SYSTEM``, ``ELEMENT``, ``COMPONENT``, and ``TIME``.
 Axis kinds also accept custom strings. Time axes require a finite, positive
 ``period_ms``; other axis kinds cannot supply a period.
+
+``size`` accepts ``None`` or a tuple of positive integers: ``(max,)``,
+``(min, max)``, or ``(min, max, step)``. The maximum is inclusive; omitted
+minimum and step default to 1. The step is measured from the minimum.
+For example, ``size=(3, 12, 2)`` admits 3, 5, 7, 9 and 11. Every seen example
+must satisfy the declared bounds and step. With ``size=None``, external
+dimensions remain fixed and connected inputs inherit their producer's
+contract. Each declared axis is independent. A variable axis cannot supply
+``names``. Variable-size model exports require a supported backend;
+``export_with=None`` saves declarations without a model. See
+:ref:`export-variable-sizes` and :ref:`variable-dimensions`.
 
 See :doc:`/semantics/kind_element_names` for the ``Kind`` catalog,
 :doc:`/semantics/spatial` for spatial fields,
@@ -523,6 +539,9 @@ Behavior
 * Creates a ``TracedTensorNode`` internally.
 * If interpretation is disabled, the function runs normally without
   tracing.
+* An argument may be a ``TensorSemantics``. Its name becomes the port name, its
+  metadata (including variable axes) is recorded, and the function receives
+  the tensor. See :ref:`variable-dimensions`.
 * Tensor-valued default arguments that are not explicitly passed are
   captured as node-local constants.
 

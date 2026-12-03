@@ -24,6 +24,9 @@ from leapp.utils.logging import _get_logger
 
 
 class TorchExportBackend(ExportBackend):
+    # TorchScript keeps the captured shapes.
+    supports_variable_shapes = False
+
     def get_backend_metadata(self):
         return {}
 
