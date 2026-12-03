@@ -622,8 +622,9 @@ public. The first release is being prepared, but nothing has been uploaded yet:
   sdist and the crate come from `runtime-release.yml` (below).
 - **conda-forge:** the `leapp-feedstock` recipe builds `leapp-rt`,
   `libleapp-rt`, `leapp-backend-onnx` (`cpu`/`cuda`),
-  `leapp-backend-torchscript` and `leapp-backend-nativert` against
-  conda-forge's ONNX Runtime and LibTorch. Each backend package installs the
+  `leapp-backend-torchscript`, `leapp-backend-nativert` and
+  `leapp-backend-tensorrt` against conda-forge's ONNX Runtime, LibTorch and
+  TensorRT (`libnvinfer`). Each backend package installs the
   same activation scripts under its own file name. They set
   `LEAPP_NATIVE_BACKENDS` to `$CONDA_PREFIX/lib/leapp/native-backends` and record
   that value, so a later activation (including `conda activate --stack`) replaces
@@ -632,7 +633,7 @@ public. The first release is being prepared, but nothing has been uploaded yet:
   output depends on a package another CI job builds. aarch64 builds natively
   because the C++ binding does not support cross-compiling. Every LEAPP package
   declares
-  Apache-2.0. There is no TensorRT package: conda-forge installs ONNX
+  Apache-2.0. There is no ONNX TensorRT package: conda-forge installs ONNX
   Runtime's TensorRT provider only inside the Python `onnxruntime` package.
   Until the onnxruntime feedstock installs it into `lib/`,
   `scripts/leapp-install-onnx-tensorrt` copies the provider from
@@ -643,8 +644,11 @@ public. The first release is being prepared, but nothing has been uploaded yet:
   Remove the script, its test and the installation docs section once
   `onnxruntime-cpp` ships the provider.
 - **Bazel Central Registry:** the docs use `bazel_dep(name="leapp_rt")`.
-- **Backend wheels:** built by `package-wheels` in this repository, without
-  TensorRT; PyPI does not offer TensorRT acceleration.
+- **Backend wheels:** built by `package-wheels` in this repository. They
+  contain only the plugins LEAPP compiles and never copy third-party binaries:
+  the extras require PyPI's `onnxruntime`/`onnxruntime-gpu`, `torch`,
+  `nvidia-cuda-runtime` and NVIDIA's `tensorrt-cu13-libs`. No extra installs
+  ONNX Runtime's TensorRT provider.
 
 Until the uploads happen, test with local artifacts: the local channel and
 wheelhouse below, or the feedstock's `output/` channel.
@@ -673,8 +677,8 @@ prunes the unrelated C++ workspace entries from the source archive's Cargo lock
 file without changing any retained dependency version. The resulting archive
 builds with `--locked`. The `runtime-release.yml` workflow handles published
 `runtime-vVERSION` releases. It checks the tag and versions, runs
-`cargo publish --dry-run`, and builds ten manylinux_2_28 wheels from that archive:
-CPython 3.10–3.14 on native x86-64 and aarch64 runners. Each wheel is installed
+`cargo publish --dry-run`, and builds eight manylinux_2_28 wheels from that archive:
+CPython 3.11–3.14 on native x86-64 and aarch64 runners. Each wheel is installed
 and imported before the complete artifact set is attached to the GitHub release.
 The exporter uses `publish.yml` for its `v*` and `release-v*` tags.
 Neither workflow uploads packages to a registry.
@@ -770,8 +774,9 @@ interchangeable merely because both use aarch64. The conda-forge CUDA 13 package
 are shared between ARM servers and JetPack 7.
 
 PR CI installs the core wheel and optional pip extras in fresh containers
-without Pixi. It checks ONNX on CPU and CUDA, and TorchScript and NativeRT on
-CPU and CUDA. The core wheel is
+without Pixi, with the third-party packages from PyPI. It checks the `onnx`
+extra on CPU without loading CUDA, `onnx-cuda`, TorchScript and NativeRT on
+CPU and CUDA, and TensorRT engines on CUDA. The core wheel is
 shared across these trials; each extra gets a separate consumer environment.
 
 ### Install an application environment
@@ -811,25 +816,58 @@ installation does not need `LD_LIBRARY_PATH`. Do not inherit an SDK's
 
 ### Build pip backend wheels
 
-`payloads.py` collects dependencies, licenses, provenance, and relocated SDK
-libraries for both `channel.py` (Conda) and `wheels.py` (Python). Wheels support
-native ONNX (including ONNX CUDA), TorchScript, and NativeRT. `wheels.py` rejects
-`--onnx-tensorrt` builds; Triton, TensorRT, and Warp use Pixi/manual
-installation. On an SDK host configured below:
+`payloads.py` collects and relocates SDK libraries for `channel.py` (Conda)
+only. `wheels.py` packages just the compiled plugins (and
+`libleapp_nativert.so`) from `stage/`, one wheel per TorchScript, NativeRT and
+TensorRT backend. `wheels.provider` maps each library a plugin links to the
+PyPI package that installs it and its `site-packages` directory, with the same
+ranges as the conda-forge feedstock: LibTorch to `torch` within the SDK's minor
+release (its C++ ABI changes between minors; exactly the SDK's release for
+NativeRT, compiled against its internals), `libcudart` to `nvidia-cuda-runtime`
+(`nvidia/cu13/lib`), and TensorRT to `tensorrt-cuXX-libs` from the SDK's release
+to the next major (`tensorrt_libs`; users build engines with the installed
+release). Keep these ranges aligned with the feedstock. CI builds the pip
+TensorRT plugin and its check's engines against conda-forge's TensorRT, pinned in
+`.github/scripts/runtime-backends.sh`; bump it with the feedstock, not with the
+Triton image. That script also writes a pip constraint for the same release
+beside the engines, because the extra accepts any newer TensorRT 11. The RUNPATH points at
+those directories; packaging fails on a library no PyPI package provides. glibc,
+`libstdc++` and `libgcc_s` come from the system, as manylinux allows. ONNX has
+no wheel: its extras require `onnxruntime` or `onnxruntime-gpu` directly.
+
+`lrt/_backends.py` runs when a native session opens; the binding passes it the
+bundle. Discovery runs once and records any problem per backend; `configure`
+raises only those for backends the bundle uses, so a broken `torch` does not
+block ONNX bundles. Settings present at the first session (explicit or Pixi
+`LEAPP_NATIVE_BACKENDS`/`ORT_DYLIB_PATH`) disable discovery. It sets
+`ORT_DYLIB_PATH` to the installed package's `capi/libonnxruntime.so.*` without
+importing it (that would load a second ONNX Runtime), and `CUDA_ROOT` to
+`nvidia/cu13`. ONNX Runtime's CUDA provider has no RUNPATH, so for ONNX bundles
+with `onnxruntime-gpu` it preloads the NVIDIA libraries listed in
+`onnxruntime.preload_dlls()`. `onnxruntime` and `onnxruntime-gpu` share one
+folder, and uninstalling either removes files the other installed. Discovery
+checks the installed packages' RECORD (read directly: `Distribution.files`
+skips missing files from Python 3.12), sizes and the library hash. It accepts
+an intact package, and with both installed only an intact CUDA build; otherwise
+it names the problem and the pip commands that keep one. It also reports a
+CPU-only `torch` for Torch bundles when a Torch plugin is installed.
+
+pypi.org hosts only a build stub for `tensorrt-cu13-libs` that fetches the wheel
+from `https://pypi.nvidia.com`, so `--only-binary` installs need that index.
+`wheels.py` rejects `--onnx-tensorrt` builds; ONNX TensorRT acceleration,
+Triton, and Warp use Pixi/manual installation. On an SDK host configured below:
 
 ```sh
 pixi run build-runtime --output target/pip-sdk --glibc 2.39 \
-  --backends onnx --cuda --sdk-origin "$SDK_ORIGIN"
+  --backends torchscript nativert --cuda --sdk-origin "$SDK_ORIGIN"
 pixi run package-wheels --input target/pip-sdk
 python -m pip install --find-links=target/pip-sdk/backend-wheels \
-  'leapp-rt[onnx-cuda]'
+  'leapp-rt[torchscript,nativert]'
 ```
 
-Use `--backends torchscript nativert` to build both Torch backends, or combine
-these with `onnx` to share SDK libraries across every selected backend. Supply
-`TORCH_ROOT` and matching `PYTORCH_SOURCE` as required by the producer. CPU-only
-ONNX needs no CUDA SDK. ONNX CUDA providers are a separate component, so the
-`onnx` extra stays CPU-only even in a wheelhouse containing GPU backends.
+Supply `TORCH_ROOT` and matching `PYTORCH_SOURCE` as required by the producer,
+and build against the same `torch` release PyPI publishes (its Linux wheels use
+CUDA 13), so the requirement resolves to a matching build.
 
 `SDK_ORIGIN` is an immutable reference to the SDKs: an image digest
 (`nvcr.io/...@sha256:...`) or a download URL followed by `#sha256=` and the
@@ -843,23 +881,21 @@ wheel with its extras:
 
 ```sh
 python -m pip install --find-links=target/pip-sdk/backend-wheels \
-  './target/wheels/leapp_rt-0.1.0-cp312-cp312-linux_x86_64.whl[onnx-cuda]'
+  './target/wheels/leapp_rt-0.1.0-cp312-cp312-linux_x86_64.whl[torchscript]'
 ```
 
 Use the host interpreter's actual wheel filename. `--allow-unreleased` does not
-publish. All SDK components must come from one producer build; SDK changes need
+publish. All plugin wheels must come from one producer build; SDK changes need
 a new backend release, not mixed builds under one distribution version.
 
-Extras use CUDA 13 and select GPU components pinned with the core version.
-`wheels.py` names GPU wheels after the SDK's CUDA major version, so build them
-with a CUDA 13 SDK; the extras only reference `*-cuda13` wheels. SDKs share `_leapp_rt_backends` and
-retain native notices as regular files with relative ELF lookup paths. Neither
-Pixi activation nor `LD_LIBRARY_PATH` is needed; driver/platform libraries stay
-external.
+Extras use CUDA 13 and pin LEAPP's plugin wheels to the core version.
+`wheels.py` names them after the SDK's CUDA major version, so build them with a
+CUDA 13 SDK; the extras only reference `*-cuda13` wheels. They share
+`_leapp_rt_backends`. Neither Pixi activation nor `LD_LIBRARY_PATH` is needed.
 
-The platform tag records the architecture and glibc baseline. Jetson SDK wheels
-use a Linux architecture tag and enforce their recorded Jetson Linux release
-when opening a session, since pip tags cannot express that release. Core wheels
+The platform tag is `manylinux_<glibc>_<arch>`. Plugins depend only on glibc and
+PyPI packages, so a Jetson (JetPack 7) build produces the same aarch64 wheels as
+an ARM server, and their metadata records no Jetson Linux release. Core wheels
 retain their existing manylinux baseline and contain no backend libraries.
 
 ### Build a local channel

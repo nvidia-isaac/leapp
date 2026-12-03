@@ -20,7 +20,7 @@ and backend packages on the same release.
    .. tab-item:: Python
       :sync: python
 
-      Python 3.10+ is required. Release wheels target CPython 3.10–3.14 on Linux
+      Python 3.11+ is required. Release wheels target CPython 3.11–3.14 on Linux
       ``x86-64`` and ``aarch64`` with glibc 2.28+. Backend libraries can require a newer
       deployment OS. NumPy is a dependency; PyTorch and CuPy are optional
       DLPack producers and consumers. Import the runtime with ``import lrt``.
@@ -39,7 +39,7 @@ and backend packages on the same release.
                python -m pip install leapp-rt
 
             The core wheel contains no model runtimes or NVIDIA libraries;
-            optional backend wheels supply those libraries.
+            extras install them from PyPI.
 
          .. tab-item:: Pixi
 
@@ -190,28 +190,53 @@ Use **one** of these sources, matching the method chosen above:
 
    .. tab-item:: pip extras (Python)
 
-      These extras install the companion backend wheels from PyPI:
+      These extras install the model libraries from PyPI:
 
       .. code-block:: bash
 
          python -m pip install 'leapp-rt[onnx]'
          python -m pip install 'leapp-rt[onnx-cuda]'
          python -m pip install 'leapp-rt[torchscript,nativert]'
+         python -m pip install 'leapp-rt[tensorrt]'
 
-      Choose the command for your bundle. ``onnx`` stays CPU-only even when GPU
-      wheels are available. The GPU and Torch extras use CUDA 13.
+      Choose the command for your bundle:
 
-      Backend wheels include the required SDK libraries. Torch backends do not
-      require the Python ``torch`` package. Embedded Warp operators still need
-      Pixi or manual adapter installation. ONNX nodes on CUDA use TensorRT by
-      default, which the wheels don't include: set the ``execution_provider``
-      option to ``cuda`` as described in :ref:`runtime-node-options`, or use
-      the Pixi packages for TensorRT.
+      .. list-table::
+         :header-rows: 1
 
-      Backend wheels are discovered when a session opens and need neither Pixi
+         * - Extra
+           - Installs
+         * - ``onnx``
+           - ``onnxruntime``, CPU only
+         * - ``onnx-cuda``
+           - ``onnxruntime-gpu`` with NVIDIA's CUDA and cuDNN packages
+         * - ``torchscript``
+           - LEAPP's plugin and ``torch`` 2.15
+         * - ``nativert``
+           - LEAPP's plugin and ``torch`` 2.15.0
+         * - ``tensorrt``
+           - LEAPP's :ref:`TensorRT engine <runtime-native-tensorrt>` (``trt``)
+             plugin and NVIDIA's ``tensorrt-cu13-libs`` (TensorRT 11.5 or a newer
+             TensorRT 11)
+
+      The GPU extras use CUDA 13. Choose ``onnx`` or ``onnx-cuda``, not both:
+      ``onnxruntime`` and ``onnxruntime-gpu`` install into the same folder, and
+      opening a session reports the conflict when one replaced the other's
+      files. The Torch extras need PyPI's CUDA build of ``torch``; a CPU-only
+      build is also reported. These are the same releases as the Pixi packages.
+      Build ``trt`` engines with the installed TensorRT release, which
+      ``pip show tensorrt-cu13-libs`` prints.
+
+      Embedded Warp operators still need Pixi or manual adapter installation.
+      ONNX nodes on CUDA use ONNX Runtime's TensorRT provider by default, which
+      no extra installs: set the ``execution_provider`` option to ``cuda`` as
+      described in :ref:`runtime-node-options`, or use the Pixi packages for
+      TensorRT acceleration.
+
+      The extras are discovered when a session opens and need neither Pixi
       activation nor ``LD_LIBRARY_PATH``. Explicit ``LEAPP_NATIVE_BACKENDS`` or
       ``ORT_DYLIB_PATH`` settings select the manual or Pixi installation instead.
-      Backend wheels must match the core version.
+      LEAPP's plugin wheels must match the core version.
 
    .. tab-item:: Pixi packages
 
@@ -231,6 +256,9 @@ Use **one** of these sources, matching the method chosen above:
            - TorchScript plugin and LibTorch
          * - ``leapp-backend-nativert``
            - NativeRT library, PT2 plugin, and LibTorch
+         * - ``leapp-backend-tensorrt``
+           - :ref:`TensorRT engine <runtime-native-tensorrt>` plugin and
+             TensorRT 11
 
       Select the ONNX build explicitly. Without a build selector, environments
       that declare a CUDA driver get the CUDA build and others get the CPU
@@ -254,12 +282,14 @@ Use **one** of these sources, matching the method chosen above:
          leapp-backend-onnx = { version = "0.1.*", build = "cuda*" }
          leapp-backend-torchscript = "0.1.*"
          leapp-backend-nativert = "0.1.*"
+         leapp-backend-tensorrt = "0.1.*"
 
       Keep only the backends the bundle needs. C++ applications replace
       ``python`` and ``leapp-rt`` with ``libleapp-rt``; Rust applications list
-      only the backends. Packages for embedded Warp operators and the
-      :ref:`TensorRT engine <runtime-native-tensorrt>` plugin are not
-      published; build them as described in :doc:`manual_build`.
+      only the backends. Build ``trt`` engines with TensorRT 11, the version
+      ``leapp-backend-tensorrt`` installs. Packages for embedded Warp operators
+      are not published; build the adapters as described in
+      :doc:`manual_build`.
 
       .. _onnx-tensorrt-provider:
 
