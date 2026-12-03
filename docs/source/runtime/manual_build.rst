@@ -49,6 +49,10 @@ The core needs no model SDK, CUDA, or Triton. Each backend needs its SDK:
   * With conda-forge, install the TensorRT provider with
     :ref:`leapp-install-onnx-tensorrt <onnx-tensorrt-provider>`.
 
+* **TensorRT engines:** a TensorRT 10 or 11 SDK with ``include/`` and
+  ``lib/`` in ``TENSORRT_ROOT``, and a CUDA Toolkit. Build ``trt`` engines with
+  the TensorRT version the plugin loads.
+
 * **Torch plugins:** a CUDA 13 Toolkit, even for CPU execution. Set
   ``CUDAToolkit_ROOT`` or ``CUDA_ROOT`` if it is in a nonstandard location.
 
@@ -112,7 +116,7 @@ environment from that channel. They do not download SDKs. Set these first:
 * ``ORT_DYLIB_PATH`` for ONNX, ``TORCH_ROOT`` for Torch backends, and
   ``PYTORCH_SOURCE`` for PT2.
 * ``CUDA_ROOT`` for CUDA builds and the Torch plugins; ``TENSORRT_ROOT`` for
-  ONNX TensorRT.
+  the TensorRT engine plugin and ONNX TensorRT.
 * ``SDK_ORIGIN``: an immutable reference to the SDKs, recorded in the package
   provenance. Use an image digest (``nvcr.io/...@sha256:...``) or a download
   URL followed by ``#sha256=`` and the archive hash. Separate several with
@@ -133,9 +137,12 @@ environment from that channel. They do not download SDKs. Set these first:
 
 * ``--bindings`` takes ``python``, ``cxx``, or both. Omit it to package only
   backends and use the published core.
-* ``--backends`` takes any of ``onnx``, ``torchscript``, and ``nativert``.
-* ``--cuda`` adds the ONNX CUDA provider. Add ``--onnx-tensorrt`` for
-  TensorRT.
+* ``--backends`` takes any of ``onnx``, ``torchscript``, ``nativert``, and
+  ``tensorrt`` (the :ref:`TensorRT engine <runtime-native-tensorrt>` plugin).
+* ``--cuda`` adds the ONNX CUDA provider. Add ``--onnx-tensorrt`` for the ONNX
+  TensorRT provider, which ONNX nodes on CUDA use by default; without it, set
+  the ``execution_provider`` option to ``cuda`` as described in
+  :ref:`runtime-node-options`.
 * ``--glibc`` is the oldest glibc on the deployment hosts: ``2.39`` for
   Ubuntu 24.04 and JetPack 7.
 * Output goes to ``target/packaging``, and the channel to its ``channel/``
@@ -171,6 +178,8 @@ as wheels:
    pixi run package-wheels
    python -m pip install --find-links=target/packaging/backend-wheels 'leapp-rt[onnx]'
 
+* Wheels cover ``onnx``, ``torchscript``, and ``nativert``, without the ONNX
+  TensorRT provider.
 * The producer requires a clean checkout at the matching ``runtime-vVERSION``
   tag.
 * For a development build, pass ``--allow-unreleased`` and install the core
@@ -306,6 +315,25 @@ repository root of a LEAPP checkout.
   ``--source-dir``.
 * ``--build-dir`` (default ``target/standalone-backends``) and ``--jobs``
   control the CMake build.
+
+TensorRT engine plugin
+~~~~~~~~~~~~~~~~~~~~~~
+
+The :ref:`TensorRT engine <runtime-native-tensorrt>` plugin builds with CMake.
+Set ``CUDAToolkit_ROOT`` if the CUDA Toolkit is in a nonstandard location:
+
+.. code-block:: bash
+
+   cmake -S src/engines/native/backends/tensorrt -B target/tensorrt -G Ninja \
+     -DCMAKE_BUILD_TYPE=Release -DTENSORRT_ROOT=$TENSORRT_ROOT \
+     -DLEAPP_NATIVE_BACKEND_TESTS=OFF \
+     -DCMAKE_INSTALL_PREFIX=$HOME/.local/leapp-rt/backends
+   cmake --build target/tensorrt
+   cmake --install target/tensorrt
+
+It installs ``tensorrt/libleapp_tensorrt_backend.so`` under the prefix. The
+dynamic loader needs the CUDA runtime, TensorRT's ``libnvinfer``, and its
+standard plugin library ``libnvinfer_plugin``.
 
 Check the installation
 ----------------------

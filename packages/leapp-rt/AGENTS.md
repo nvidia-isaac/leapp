@@ -144,7 +144,7 @@ cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::tensorrt
 
 The first command needs ONNX Runtime's CUDA and TensorRT providers. The native
 TensorRT tests also need the plugin installed under `LEAPP_NATIVE_BACKENDS`
-(see [Model Dependencies](../../docs/source/runtime/dependencies.rst)). Run the
+(see [Manual Build](../../docs/source/runtime/manual_build.rst)). Run the
 `engines::tests::` session tests with each `LEAPP_TEST_ENGINE`, and the ONNX
 stream test with `LEAPP_TEST_ENGINE=triton` to cover its Triton half.
 
