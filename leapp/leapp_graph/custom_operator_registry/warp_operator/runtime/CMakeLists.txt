@@ -70,6 +70,7 @@ target_include_directories(leapp_warp_runtime_core PUBLIC
     "${WARP_NATIVE_DIR}"
 )
 target_link_libraries(leapp_warp_runtime_core PUBLIC warp_native CUDA::cudart Threads::Threads)
+target_compile_definitions(leapp_warp_runtime_core PRIVATE LEAPP_WARP_INCLUDE_DIR="${WARP_NATIVE_DIR}")
 set_target_properties(leapp_warp_runtime_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(LEAPP_WARP_BUILD_ONNX)
