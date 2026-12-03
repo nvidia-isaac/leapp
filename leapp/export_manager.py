@@ -53,7 +53,6 @@ from leapp.utils.shape_export import (
     prepare_shape_contracts,
     validate_feedback_shape_contracts,
 )
-from leapp.utils.shape_contracts import validate_reentry_variable_axes
 
 
 class ExportManager:
@@ -315,13 +314,17 @@ class ExportManager:
         # if the node is not tracing, we validate the inputs only and return the raw tensors
         # the node is not tracing if it is already compiled.
         if not traced_tensors_node.is_tracing:
-            traced_tensors_node.set_semantics(
-                inputs=[
-                    semantics
-                    for name, semantics in metadata.items()
-                    if name not in traced_tensors_node.trimmed_inputs
-                ]
-            )
+            # Aliases of one port resolve to one entry; as at capture, the
+            # last declaration wins.
+            reentry_semantics = {}
+            for name, semantics in metadata.items():
+                if name in traced_tensors_node.trimmed_inputs:
+                    continue
+                port = traced_tensors_node.get_io_description_by_name(
+                    name, traced_tensors_node.inputs
+                )
+                reentry_semantics[port.declared_name if port else name] = semantics
+            traced_tensors_node.set_semantics(inputs=list(reentry_semantics.values()))
             matching_origin = next(
                 (
                     identity
@@ -347,7 +350,6 @@ class ExportManager:
                 )
                 traced_tensors_node._caller_identities.add(_caller_identity)
 
-            validate_reentry_variable_axes(metadata, traced_tensors_node.inputs)
             traced_tensors_node.reentry_validate_inputs(tensors)
             rebound_tensors = {
                 tensor_name: traced_tensors_node._create_io_helper(
@@ -415,8 +417,6 @@ class ExportManager:
             flattened_static = {}
             if normalized_static_outputs is not None:
                 flattened_static = flatten_io_structure(normalized_static_outputs, "")
-
-            validate_reentry_variable_axes(metadata, traced_tensors_node.outputs)
             traced_tensors_node.set_semantics(
                 outputs=[*metadata.values(), *static_outputs_metadata.values()]
             )

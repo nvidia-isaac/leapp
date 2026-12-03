@@ -111,6 +111,11 @@ The option applies to that call only and defers port
 existence checks until registration and compilation. Semantic fields and known
 shapes still validate immediately.
 
+Variable sizes (``Axis(size=...)``) are part of the port's shape, not its
+metadata. Declare them inline with the tensor during capture. ``set_semantics()``
+must repeat a port's captured size declarations unchanged and cannot add them
+to a predefined port; see :ref:`variable-dimensions`.
+
 ``states=[TensorSemantics("memory", kind=Kind.JOINT_POSITION)]`` sets both the
 input and output descriptions for a state named ``memory``.
 Both ports must exist unless predefinition is enabled.
