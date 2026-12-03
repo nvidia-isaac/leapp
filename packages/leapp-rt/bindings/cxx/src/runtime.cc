@@ -451,6 +451,12 @@ Status Session::Reset() {
                : Invalid("session is empty");
 }
 
+Status Session::SetFeedback(std::string_view name, const DLTensor& value) {
+  return data_ ? Convert(wire::session_set_feedback(
+                     *data_->handle, Bytes(name), reinterpret_cast<uintptr_t>(&value)))
+               : Invalid("session is empty");
+}
+
 Status Session::Run(std::span<const NamedTensor> inputs, RunResult* result,
                     std::span<const NamedTensor> outputs) {
   if (!data_ || result == nullptr) {

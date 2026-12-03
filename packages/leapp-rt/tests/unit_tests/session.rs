@@ -205,3 +205,53 @@ fn peers_inherit_placement_and_close_independently() {
     assert!(peer.is_open());
     peer.close();
 }
+
+#[test]
+fn set_feedback_replaces_the_next_value() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("model.bin"), b"abc").unwrap();
+    let path = directory.path().join("pipeline.yaml");
+    std::fs::write(&path, include_str!("../fixtures/pipeline.yaml")).unwrap();
+    let bundle = Bundle::open(path).unwrap();
+    let graph = graph::Graph::new(&bundle).unwrap();
+    let engine = Arc::new(CpuEngine::default());
+    let mut session =
+        Session::initialize(&bundle, SessionOptions::default(), &graph, engine).unwrap();
+    let inputs = HashMap::from([(
+        "z_observation/joint_pos",
+        BorrowedTensor::cpu(&[1_f32; 3], &[3]).unwrap(),
+    )]);
+    let step = |session: &mut Session| {
+        let result = session.run(&inputs).unwrap();
+        result
+            .get("a_policy/next_state")
+            .unwrap()
+            .to_cpu_vec::<f32>()
+            .unwrap()
+    };
+    let state = "a_policy/state";
+
+    // The session copies the value, so later caller writes do not reach it.
+    let mut values = [10_f32; 3];
+    let value = BorrowedTensor::cpu(&values, &[3]).unwrap();
+    session.set_feedback(state, value).unwrap();
+    values.fill(99.);
+    assert_eq!(step(&mut session), [11.; 3]);
+
+    // Rejected values and names keep the current feedback.
+    let short = BorrowedTensor::cpu(&[1_f32; 2], &[2]).unwrap();
+    let wide = BorrowedTensor::cpu(&[1_f64; 3], &[3]).unwrap();
+    let valid = BorrowedTensor::cpu(&values, &[3]).unwrap();
+    for (name, value, code) in [
+        (state, short, ErrorCode::InvalidArgument),
+        (state, wide, ErrorCode::InvalidArgument),
+        ("z_observation/joint_pos", valid, ErrorCode::NotFound),
+        ("missing", valid, ErrorCode::NotFound),
+    ] {
+        let error = session.set_feedback(name, value).unwrap_err();
+        assert_eq!(error.code(), code, "{name}");
+    }
+    assert_eq!(step(&mut session), [12.; 3]);
+    session.reset().unwrap();
+    assert_eq!(step(&mut session), [1.; 3]);
+}

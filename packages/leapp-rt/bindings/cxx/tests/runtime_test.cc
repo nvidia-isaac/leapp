@@ -192,6 +192,14 @@ void FeedbackAndLifetimes(const std::filesystem::path& fixtures) {
   static_cast<float*>(first->dl_tensor.data)[0] = 99;
   Expect(Step(session), 2);
   CHECK(Values(first)[0] == 99);
+  // SetFeedback copies the value the next run reads.
+  std::array<float, 4> state = {10, 10, 10, 10};
+  int64_t shape = 4;
+  Ok(session.SetFeedback("accumulator/state", Cpu(state, &shape)));
+  state.fill(99);
+  Expect(Step(session), 11);
+  CHECK(session.SetFeedback("accumulator/observation", Cpu(state, &shape))
+            .code() == lrt::ErrorCode::kNotFound);
   Ok(session.Reset());
   Expect(Step(session), 1);
   Ok(runtime.Close());
@@ -203,6 +211,7 @@ void FeedbackAndLifetimes(const std::filesystem::path& fixtures) {
   Expect(Step(fresh), 1);
   Ok(session.Close());
   CHECK(!session.Reset().ok());
+  CHECK(!session.SetFeedback("accumulator/state", Cpu(state, &shape)).ok());
   Expect(Step(fresh), 2);
   lrt::Session closed;
   CHECK(!runtime.NewSession(&closed).ok());

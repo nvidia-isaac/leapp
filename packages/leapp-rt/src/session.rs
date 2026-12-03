@@ -21,7 +21,7 @@ use crate::{
     bundle::shapes::ExecutionShape,
     dlpack::{BorrowedTensor, OutputBuffer, SharedTensor},
     engines::{self, Engine},
-    Bundle, EngineKind, ExecutionDevice, MemoryLocation, RuntimeError,
+    Bundle, EngineKind, ErrorCode, ExecutionDevice, MemoryLocation, RuntimeError,
 };
 use anyhow::{ensure, Context};
 use indexmap::{IndexMap, IndexSet};
@@ -244,6 +244,47 @@ impl Session {
     pub fn reset(&mut self) -> Result<(), RuntimeError> {
         self.engine()?;
         self.inputs.clone_from(&self.initial_inputs);
+        Ok(())
+    }
+
+    /// Replace the value the next run reads for a feedback input, by its qualified
+    /// `node/port`, with a copy of `value` on the execution device. The value must
+    /// match the input's declared dtype and shape. Runs advance feedback from it as
+    /// usual, and reset restores the captured initial value.
+    pub fn set_feedback(
+        &mut self,
+        name: &str,
+        value: BorrowedTensor<'_>,
+    ) -> Result<(), RuntimeError> {
+        let engine = self.engine()?;
+        let flow = &self.bundle.0.description.pipeline.feedback_flow;
+        let Some(port) = flow.values().flatten().find(|port| port.name() == name) else {
+            let error = anyhow::anyhow!("unknown feedback input {name}");
+            return Err(RuntimeError::classified(
+                ErrorCode::NotFound,
+                "state",
+                error,
+            ));
+        };
+        let spec = self
+            .bundle
+            .input_info(&port.node, &port.port)
+            .expect("validated feedback input");
+        let (shape, _) = engines::memory::dlpack::layout(value).map_err(RuntimeError::from)?;
+        let dtype = engines::memory::dlpack::data_type(value.descriptor().dtype).ok();
+        if dtype != Some(spec.dtype)
+            || shape.len() != spec.shape.len()
+            || shape
+                .iter()
+                .zip(&spec.shape)
+                .any(|(&actual, &declared)| declared != -1 && actual != declared)
+        {
+            let error =
+                anyhow::anyhow!("feedback value {name} does not match declared dtype/shape");
+            return Err(RuntimeError::new("state", error));
+        }
+        let value = engine.copy(value, self.state_location)?;
+        self.inputs.insert(name.to_owned(), value);
         Ok(())
     }
 

@@ -11,7 +11,7 @@ use lrt::{EngineKind, ExecutionDevice, RunResult, SessionOptions};
 use pyo3::{
     exceptions::{PyKeyError, PyTypeError, PyValueError},
     prelude::*,
-    types::PyTuple,
+    types::{PyDict, PyTuple},
 };
 use std::collections::HashMap;
 
@@ -200,6 +200,21 @@ impl PySession {
     /// Restore this session's explicit feedback state to its initial values.
     fn reset(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.inner.reset())
+            .map_err(|e| binding_error(py, e))
+    }
+
+    /// Copy a DLPack tensor into the value the next run reads for a feedback input.
+    fn set_feedback(&self, py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let items = PyDict::new(py);
+        items.set_item(name, value)?;
+        let [owned, _] = import_items(py, items.as_any(), None)?;
+        let descriptor = owned[0]
+            .1
+            .descriptor()
+            .map_err(pyo3::exceptions::PyBufferError::new_err)?;
+        // SAFETY: the producer lease retains metadata/storage; import drained CUDA work.
+        let value = unsafe { BorrowedTensor::new(descriptor) };
+        py.detach(|| self.inner.set_feedback(name, value))
             .map_err(|e| binding_error(py, e))
     }
 }

@@ -31,6 +31,8 @@ mod lifecycle {
             panic!("simulate session panic");
         }));
         assert!(matches!(session.reset(), Err(Error::Lock)));
+        let feedback = session.set_feedback("state", &[]);
+        assert!(matches!(feedback, Err(Error::Lock)));
         assert!(matches!(session.close(), Err(Error::Lock)));
         assert!(!session.is_open().unwrap());
         assert!(session.bundle().model_names().is_empty());
@@ -103,6 +105,13 @@ impl Session {
         }
     }
     pub fn reset(&mut self) -> Result<(), RuntimeError> {
+        self.reset_check()
+    }
+    pub fn set_feedback(
+        &mut self,
+        _: &str,
+        _: dlpack::BorrowedTensor<'_>,
+    ) -> Result<(), RuntimeError> {
         self.reset_check()
     }
     pub fn run_into(
