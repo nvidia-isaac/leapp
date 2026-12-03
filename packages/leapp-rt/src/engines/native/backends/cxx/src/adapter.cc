@@ -195,8 +195,22 @@ Error load(LoadBackend loader, const LoadArgs* args, void** output) noexcept {
   return invoke([&] {
     const auto in = ports(args->inputs, args->input_count);
     const auto out = ports(args->outputs, args->output_count);
+    std::vector<::lrt::native::NodeOption> options;
+    options.reserve(args->option_count);
+    for (size_t i = 0; i < args->option_count; ++i) {
+      const auto& option = args->options[i];
+      options.push_back(
+          {{option.key, option.key_size}, {option.value, option.value_size}});
+    }
     const LoadContext context{
-        {args->path, args->path_size}, args->device, args->stream, in, out};
+        {args->path, args->path_size},
+        args->device,
+        args->stream,
+        in,
+        out,
+        options,
+        args->cuda_graph_replay,
+        {args->cache_directory, args->cache_directory_size}};
     std::unique_ptr<BackendPlugin> plugin;
     auto status = loader(context, &plugin);
     if (!status.ok()) {
@@ -212,7 +226,7 @@ Error load(LoadBackend loader, const LoadArgs* args, void** output) noexcept {
 
 Api make_api(decltype(Api::load) loader) noexcept {
   return {
-      {1, sizeof(Api)},
+      {kAbiVersion, sizeof(Api)},
       loader,
       [](void* value) noexcept { delete static_cast<BackendPlugin*>(value); },
       [](const void* value, void** output) noexcept {
@@ -323,6 +337,14 @@ Api make_api(decltype(Api::load) loader) noexcept {
       },
       [](void* value) noexcept {
         static_cast<BackendPlugin*>(value)->release_outputs();
+      },
+      [](const void* value, size_t position, DLDevice* output) noexcept {
+        const auto device =
+            static_cast<const BackendPlugin*>(value)->output_location(position);
+        if (device) {
+          *output = *device;
+        }
+        return device.has_value();
       }};
 }
 

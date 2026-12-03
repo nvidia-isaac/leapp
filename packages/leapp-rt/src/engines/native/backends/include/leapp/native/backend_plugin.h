@@ -15,7 +15,14 @@
 
 namespace lrt::native {
 
-/// @brief Initialization metadata borrowed for the loader call.
+/// @brief One entry of a node's SessionOptions::node_options.
+struct NodeOption {
+  std::string_view key;
+  std::string_view value;
+};
+
+/// @brief Initialization metadata borrowed for the loader call, matching the
+/// Rust backend loader's arguments.
 ///
 /// Copy retained values. No CUDA SDK is required to use this type.
 struct LoadContext {
@@ -29,6 +36,23 @@ struct LoadContext {
 
   std::span<const PortSpec> inputs;   ///< Declared inputs in model order.
   std::span<const PortSpec> outputs;  ///< Declared outputs in model order.
+
+  /// @brief This node's validated node options; empty when none are set. The
+  /// runtime's node-option validation decides which keys each backend accepts.
+  std::span<const NodeOption> options;
+
+  /// @brief Whether SessionOptions::cuda_graph_replay selects this node; only
+  /// backends registered as replay-capable receive true. Capture the first
+  /// prepared run() as a CUDA graph and replay it, or fail loading. The engine
+  /// supplies fixed bindings and checks before each run() that their addresses
+  /// are unchanged. Peers inherit this selection.
+  bool cuda_graph_replay;
+
+  /// @brief This node's folder for runtime caches such as compiled engines,
+  /// `leapp-cache/<node>` beside the bundle. It may not exist: keep each kind
+  /// of cache in its own folder inside it, such as `tensorrt/`, or fail loading
+  /// with a clear error.
+  std::string_view cache_directory;
 };
 
 /// @brief One model node in one native workspace, matching Rust BackendPlugin.
@@ -96,6 +120,16 @@ class BackendPlugin {
       [[maybe_unused]] std::span<const WritableTensor> outputs) {
     return {ErrorCode::kUnsupported, "prepare",
             "backend does not support fixed bindings"};
+  }
+
+  /// @brief Query an output's natural placement before workspace allocation.
+  /// Stable across preparation and all peers.
+  /// @param position Declared output position.
+  /// @return kDLCPU, kDLCUDAHost or kDLCUDA with its ordinal; nullopt (default)
+  /// places the output on the execution device.
+  virtual std::optional<DLDevice> output_location(
+      [[maybe_unused]] size_t position) const noexcept {
+    return std::nullopt;
   }
 
   /// @brief Query required output alignment, stable across invocations and

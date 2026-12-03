@@ -34,6 +34,13 @@ struct Port {
   size_t rank;
 };
 
+struct NodeOption {
+  const char* key;
+  size_t key_size;
+  const char* value;
+  size_t value_size;
+};
+
 struct LoadArgs {
   const char* path;
   size_t path_size;
@@ -43,6 +50,11 @@ struct LoadArgs {
   size_t input_count;
   const Port* outputs;
   size_t output_count;
+  const NodeOption* options;
+  size_t option_count;
+  bool cuda_graph_replay;
+  const char* cache_directory;
+  size_t cache_directory_size;
 };
 
 struct NamedTensor {
@@ -71,6 +83,10 @@ struct Header {
   uint32_t size;
 };
 
+// Paired with ABI_VERSION in bridge/ffi.rs and kept equal. Check
+// packages/leapp-rt/AGENTS.md before bumping either.
+inline constexpr uint32_t kAbiVersion = 1;
+
 struct Api {
   Header header;
   Error (*load)(const LoadArgs*, void**) noexcept;
@@ -92,6 +108,7 @@ struct Api {
   void (*destroy_outputs)(void* outputs) noexcept;
   bool (*forwarded_output)(const void*, size_t, DLTensor*) noexcept;
   void (*release_outputs)(void* instance) noexcept;
+  bool (*output_location)(const void*, size_t, DLDevice*) noexcept;
 };
 
 }  // namespace lrt::native::detail

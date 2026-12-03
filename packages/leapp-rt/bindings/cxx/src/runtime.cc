@@ -397,13 +397,17 @@ Status Session::Open(const Bundle& bundle, const SessionOptions& options,
   for (const auto& [name, location] : options.output_overrides) {
     overrides.push_back({OwnedBytes(name), Location(location)});
   }
-  std::vector<wire::OnnxTensorRT> onnx_tensorrt;
-  for (const auto& [node, parameters] : options.onnx_tensorrt) {
-    wire::OnnxTensorRT entry{OwnedBytes(node), {}};
+  std::vector<wire::Parameter> defaults;
+  for (const auto& [key, value] : options.options) {
+    defaults.push_back({OwnedBytes(key), OwnedBytes(value)});
+  }
+  std::vector<wire::NodeOptions> node_options;
+  for (const auto& [node, parameters] : options.node_options) {
+    wire::NodeOptions entry{OwnedBytes(node), {}};
     for (const auto& [key, value] : parameters) {
       entry.parameters.push_back({OwnedBytes(key), OwnedBytes(value)});
     }
-    onnx_tensorrt.push_back(std::move(entry));
+    node_options.push_back(std::move(entry));
   }
   std::vector<wire::ReplayNode> cuda_graph_replay;
   for (const auto& node : options.cuda_graph_replay) {
@@ -413,7 +417,8 @@ Status Session::Open(const Bundle& bundle, const SessionOptions& options,
   auto status = Convert(wire::session_open(
       *bundle.data_->handle, engine, Location(location),
       Location(options.output_location), {overrides.data(), overrides.size()},
-      {onnx_tensorrt.data(), onnx_tensorrt.size()},
+      {defaults.data(), defaults.size()},
+      {node_options.data(), node_options.size()},
       {cuda_graph_replay.data(), cuda_graph_replay.size()}, *data->handle));
   if (!status.ok()) {
     return status;

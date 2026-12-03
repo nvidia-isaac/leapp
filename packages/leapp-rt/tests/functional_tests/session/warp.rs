@@ -29,12 +29,13 @@ fn warp_plugins_execute_through_sessions() {
         ] {
             let graphs_before = graph_count();
             let open = || {
-                Session::open(
+                super::support::open(
                     &bundle,
                     SessionOptions {
                         engine: engine(),
                         cuda_streams: Default::default(),
-                        onnx_tensorrt: Default::default(),
+                        options: Default::default(),
+                        node_options: Default::default(),
                         cuda_graph_replay: Default::default(),
                         device,
                         output_placement: OutputPlacement {
@@ -133,7 +134,7 @@ fn native_warp_plugin_load_errors_are_reported() {
     let fixtures = PathBuf::from(std::env::var_os("LEAPP_WARP_FIXTURES").unwrap());
     if let Ok(fixture) = std::env::var(CHILD) {
         let bundle = Bundle::open(fixtures.join(format!("{fixture}.yaml"))).unwrap();
-        let error = Session::open(
+        let error = super::support::open(
             &bundle,
             SessionOptions {
                 engine: crate::EngineKind::Native,

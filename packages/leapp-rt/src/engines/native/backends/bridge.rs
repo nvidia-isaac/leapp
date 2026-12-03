@@ -5,20 +5,18 @@
 
 mod ffi;
 
-use super::{BackendPlugin, InputRoute};
+use super::{BackendPlugin, InputRoute, LoadContext};
 use crate::{
-    bundle::{schema::NodeSpec, shapes::ExecutionShape},
+    bundle::shapes::ExecutionShape,
     dlpack::{BorrowedTensor, DLTensor, SharedTensor},
     engines::memory::dlpack,
     MemoryLocation, PortSpec,
 };
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use std::{ffi::c_void, path::PathBuf, ptr, sync::Arc};
 
 pub(super) fn load(
-    spec: &NodeSpec,
-    location: MemoryLocation,
-    stream: Option<crate::CudaStream>,
+    context: &LoadContext<'_>,
     backend: &str,
     library: &str,
 ) -> Result<Box<dyn BackendPlugin>> {
@@ -26,9 +24,7 @@ pub(super) fn load(
         .map(PathBuf::from)
         .unwrap_or_else(|| "/opt/leapp-rt/backends".into());
     Ok(Box::new(Model::load_library(
-        spec,
-        location,
-        stream,
+        context,
         ffi::Library::open(&directory.join(backend).join(library), backend)?,
     )?))
 }
@@ -38,6 +34,8 @@ struct Model {
     instance: *mut c_void,
     location: MemoryLocation,
     output_count: usize,
+    // Queried once at load and shared by peers.
+    output_locations: Arc<[Option<MemoryLocation>]>,
 }
 
 // SAFETY: each workspace exclusively owns its instance. Plugins permit moving
@@ -45,17 +43,21 @@ struct Model {
 unsafe impl Send for Model {}
 
 impl Model {
-    fn load_library(
-        spec: &NodeSpec,
-        location: MemoryLocation,
-        stream: Option<crate::CudaStream>,
-        library: ffi::Library,
-    ) -> Result<Self> {
+    fn load_library(context: &LoadContext<'_>, library: ffi::Library) -> Result<Self> {
+        let LoadContext {
+            spec,
+            location,
+            stream,
+            options,
+            replay,
+            cache_directory,
+        } = *context;
         let mut value = Self {
             library: Arc::new(library),
             instance: ptr::null_mut(),
             location,
             output_count: spec.outputs.len(),
+            output_locations: Arc::new([]),
         };
         let device = match location {
             MemoryLocation::Cpu => -1,
@@ -63,9 +65,20 @@ impl Model {
             MemoryLocation::PinnedCpu => unreachable!("workspace execution uses CPU or CUDA"),
         };
         let path = spec.parameters.model_path.as_os_str().as_encoded_bytes();
+        let cache = cache_directory.as_os_str().as_encoded_bytes();
         // Plugins see execution dimensions; bounded capture axes are dynamic.
         let inputs: Vec<_> = spec.input_ports().map(port).collect();
         let outputs: Vec<_> = spec.output_ports().map(port).collect();
+        let options: Vec<_> = options
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| ffi::NodeOption {
+                key: key.as_ptr().cast(),
+                key_size: key.len(),
+                value: value.as_ptr().cast(),
+                value_size: value.len(),
+            })
+            .collect();
         let args = ffi::LoadArgs {
             path: path.as_ptr().cast(),
             path_size: path.len(),
@@ -75,6 +88,11 @@ impl Model {
             input_count: inputs.len(),
             outputs: outputs.as_ptr(),
             output_count: outputs.len(),
+            options: options.as_ptr(),
+            option_count: options.len(),
+            cuda_graph_replay: replay,
+            cache_directory: cache.as_ptr().cast(),
+            cache_directory_size: cache.len(),
         };
         // SAFETY: metadata is borrowed for this call. Drop releases a partially
         // published instance before its still-loaded library.
@@ -83,6 +101,25 @@ impl Model {
         }
         ffi::nonnull(value.instance)?;
         ensure!(!value.is_prepared(), "loaded backend must start unprepared");
+        value.output_locations = (0..value.output_count)
+            .map(|position| {
+                let mut device = crate::dlpack::DLDevice {
+                    device_type: 0,
+                    device_id: 0,
+                };
+                // SAFETY: query immutable loaded metadata into a live output.
+                unsafe {
+                    (value.library.api.output_location.unwrap())(
+                        value.instance,
+                        position,
+                        &mut device,
+                    )
+                }
+                .then(|| dlpack::location(device))
+                .transpose()
+                .with_context(|| format!("backend output {position} location"))
+            })
+            .collect::<Result<_>>()?;
         Ok(value)
     }
 }
@@ -94,6 +131,7 @@ impl BackendPlugin for Model {
             instance: ptr::null_mut(),
             location: self.location,
             output_count: self.output_count,
+            output_locations: self.output_locations.clone(),
         };
         // SAFETY: peer construction reads immutable shared metadata or synchronizes
         // with execution on other peers internally.
@@ -134,6 +172,10 @@ impl BackendPlugin for Model {
     fn input_alignment(&self) -> usize {
         // SAFETY: live instance, queried only during initialization.
         unsafe { (self.library.api.input_alignment.unwrap())(self.instance) }
+    }
+
+    fn output_location(&self, position: usize) -> Option<MemoryLocation> {
+        self.output_locations[position]
     }
 
     fn output_alignment(&self) -> usize {

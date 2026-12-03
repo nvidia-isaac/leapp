@@ -22,7 +22,7 @@ fn native_outputs_allocate_fresh_storage_or_use_caller_buffers() {
                 ExecutionDevice::Cpu => MemoryLocation::Cpu,
                 ExecutionDevice::Cuda { device_id } => MemoryLocation::Cuda { device_id },
             };
-            let mut session = Session::open(
+            let mut session = crate::engines::tests::support::open(
                 &bundle,
                 SessionOptions {
                     engine: crate::EngineKind::Native,
@@ -105,14 +105,16 @@ fn feedback_with_host_and_device_memory_placement() {
                     device,
                     engine,
                     cuda_streams: Default::default(),
-                    onnx_tensorrt: Default::default(),
+                    options: Default::default(),
+                    node_options: Default::default(),
                     cuda_graph_replay: Default::default(),
                     output_placement: OutputPlacement {
                         overrides: [("accumulator/next".into(), Some(output_location))].into(),
                         ..Default::default()
                     },
                 };
-                let mut session = Session::open(&bundle, options.clone()).unwrap();
+                let mut session =
+                    crate::engines::tests::support::open(&bundle, options.clone()).unwrap();
                 check_state(&session, 0.);
                 let input = placed(&[2f32; 4], &[4], input_location).unwrap();
                 let inputs = HashMap::from([("accumulator/observation", input.view())]);
@@ -140,7 +142,7 @@ fn feedback_with_host_and_device_memory_placement() {
                         device_id: u32::MAX,
                     }),
                 );
-                assert!(Session::open(&bundle, invalid).is_err());
+                assert!(crate::engines::tests::support::open(&bundle, invalid).is_err());
                 check_state(&session, 4.);
                 session.reset().unwrap();
                 check_state(&session, 0.);

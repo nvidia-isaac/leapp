@@ -41,11 +41,14 @@ struct SessionOptions {
   uint32_t device_id = 0;
   std::optional<MemoryLocation> output_location;
   std::unordered_map<std::string, std::optional<MemoryLocation>> output_overrides;
-  // ONNX node -> Triton TensorRT accelerator parameters. Empty parameters
-  // enable SDK defaults. See documentation for supported options.
+  // Defaults for every node: each node takes the keys its backend defines.
+  std::unordered_map<std::string, std::string> options;
+  // Node name -> options interpreted by that node's backend, replacing defaults
+  // with the same key. See documentation for supported options.
   std::unordered_map<std::string, std::unordered_map<std::string, std::string>>
-      onnx_tensorrt;
-  // Native ONNX nodes opting into CUDA graph replay with fixed CUDA buffers.
+      node_options;
+  // Node names whose backend replays a captured CUDA graph with fixed CUDA
+  // buffers. See documentation for requirements.
   std::vector<std::string> cuda_graph_replay;
 };
 

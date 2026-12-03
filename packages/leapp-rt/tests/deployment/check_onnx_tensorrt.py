@@ -10,6 +10,14 @@ import lrt
 import numpy as np
 
 
+def tensorrt(options):
+    """Select TensorRT and namespace its ONNX Runtime provider options."""
+    return {
+        "execution_provider": "tensorrt",
+        **{f"ort.tensorrt.{key}": value for key, value in options.items()},
+    }
+
+
 def check(fixtures, cache, engine):
     bundle = lrt.Bundle.open(fixtures / "named_ports_dynamic.yaml")
     left = np.arange(4, dtype=np.float32)
@@ -20,6 +28,10 @@ def check(fixtures, cache, engine):
 
         inputs = {port: cp.asarray(value) for port, value in inputs.items()}
     expected = {"arithmetic/sum": left + right, "arithmetic/difference": left - right}
+    # Options reach each engine's provider unchanged, so precision uses its names.
+    precision = (
+        {"trt_fp16_enable": "1"} if engine == "native" else {"precision_mode": "FP16"}
+    )
     cases = (
         [(None, True)]
         if engine == "triton"
@@ -29,7 +41,7 @@ def check(fixtures, cache, engine):
         directory = cache / (excluded or "default")
         directory.mkdir(parents=True, exist_ok=True)
         parameters = {
-            "precision_mode": "FP16",
+            **precision,
             "trt_engine_cache_enable": "1",
             "trt_engine_cache_path": str(directory),
             "trt_builder_optimization_level": "0",
@@ -44,7 +56,7 @@ def check(fixtures, cache, engine):
             engine=engine,
             device="cuda:0",
             output_device="cpu",
-            onnx_tensorrt={"arithmetic": parameters},
+            node_options={"arithmetic": tensorrt(parameters)},
         )
         snapshot = None
         for _ in range(2):
@@ -58,30 +70,30 @@ def check(fixtures, cache, engine):
                 assert engines == snapshot, "Cache was rebuilt on warm open"
             snapshot = engines
         print(f"PASS {engine}: profiles, cache reuse, operator exclusion {excluded}")
-    invalid_options = [({"precision_mode": "invalid"}, "precision")]
     if engine == "native":
-        invalid_options.extend(
-            [
-                ({"unknown_option": "1"}, "Unknown provider option"),
-                ({"unknown_option": ""}, "key/value cannot be empty"),
-            ]
-        )
+        invalid_options = [
+            ({"trt_fp16_enable": "invalid"}, "Failed to parse provider option"),
+            ({"unknown_option": "1"}, "Unknown provider option"),
+            ({"unknown_option": ""}, "key/value cannot be empty"),
+        ]
     else:
-        invalid_options.extend(
-            [
-                ({"unknown_option": "1"}, "unknown parameter"),
-                ({"unknown_option": ""}, "unknown parameter"),
-                ({"trt_op_types_to_exclude": "Add,Sub"}, "unknown parameter"),
-            ]
-        )
+        invalid_options = [
+            ({"precision_mode": "invalid"}, "precision"),
+            ({"unknown_option": "1"}, "unknown parameter"),
+            ({"unknown_option": ""}, "unknown parameter"),
+            ({"trt_op_types_to_exclude": "Add,Sub"}, "unknown parameter"),
+        ]
     for parameters, expected_error in invalid_options:
+        # Without a cache, the error comes from the option, not from creating the
+        # default cache beside read-only fixtures.
+        parameters = {"trt_engine_cache_enable": "0", **parameters}
         try:
             with lrt.Session.open(
                 bundle,
                 lrt.SessionOptions(
                     engine=engine,
                     device="cuda:0",
-                    onnx_tensorrt={"arithmetic": parameters},
+                    node_options={"arithmetic": tensorrt(parameters)},
                 ),
             ):
                 raise AssertionError(f"Invalid parameters accepted: {parameters}")

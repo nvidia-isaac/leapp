@@ -30,27 +30,54 @@ use std::{
 
 const MODEL_VERSION: i64 = 1;
 
+/// Selects the TensorRT accelerator for ONNX nodes on CUDA unless
+/// `execution_provider: cuda` keeps ONNX Runtime's CUDA provider. As in native
+/// execution, nodes take `SessionOptions::options` under their own keys,
+/// `ort.tensorrt.*` keys pass through without the prefix and override the engine
+/// cache defaults, and the default cache folder is created here.
 pub(super) fn configure_tensorrt(
     pipeline: &mut TritonPipeline,
     bundle: &Bundle,
-    options: &HashMap<String, HashMap<String, String>>,
-) {
-    for (node, model) in bundle.0.description.models.keys().zip(&mut pipeline.models) {
-        if let Some(parameters) = options.get(node) {
-            model
-                .config
-                .optimization
-                .mut_or_insert_default()
-                .execution_accelerators
-                .mut_or_insert_default()
-                .gpu_execution_accelerator
-                .push(Accelerator {
-                    name: "tensorrt".into(),
-                    parameters: parameters.clone(),
-                    ..Default::default()
-                });
-        }
+    options: &crate::SessionOptions,
+) -> Result<()> {
+    if !matches!(options.device, ExecutionDevice::Cuda { .. }) {
+        return Ok(());
     }
+    for ((node, spec), model) in bundle.0.description.models.iter().zip(&mut pipeline.models) {
+        let parameters = crate::engines::native::backends::node_options(spec, options, node);
+        if spec.parameters.backend != "onnx"
+            || parameters
+                .get("execution_provider")
+                .is_some_and(|provider| provider == "cuda")
+        {
+            continue;
+        }
+        let mut parameters = parameters
+            .iter()
+            .filter_map(|(key, value)| {
+                Some((key.strip_prefix("ort.tensorrt.")?.into(), value.clone()))
+            })
+            .collect();
+        crate::engines::tensorrt_cache_defaults(
+            &mut parameters,
+            &crate::engines::node_cache_directory(bundle, node),
+            &spec.parameters.model_path,
+        )
+        .with_context(|| format!("node {node}"))?;
+        model
+            .config
+            .optimization
+            .mut_or_insert_default()
+            .execution_accelerators
+            .mut_or_insert_default()
+            .gpu_execution_accelerator
+            .push(Accelerator {
+                name: "tensorrt".into(),
+                parameters,
+                ..Default::default()
+            });
+    }
+    Ok(())
 }
 
 pub(super) fn configure_plugins(

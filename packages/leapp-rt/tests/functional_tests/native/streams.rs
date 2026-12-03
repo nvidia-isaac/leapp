@@ -28,6 +28,7 @@ fn exercise_with_options(
     inputs: &HashMap<&str, BorrowedTensor<'_>>,
     options: SessionOptions,
 ) {
+    let options = cuda_provider(options);
     // The external owner outlives both the original session and all peers.
     let owner = HandoffStream::new(0).unwrap();
     let stream = unsafe { CudaStream::from_raw(owner.address() as *mut _) };
@@ -85,7 +86,16 @@ fn external_streams_support_onnx_tensorrt() {
         SessionOptions {
             engine: crate::EngineKind::Native,
             device: ExecutionDevice::Cuda { device_id: 0 },
-            onnx_tensorrt: [("accumulator".into(), HashMap::new())].into(),
+            // The default engine cache would write beside the fixture.
+            node_options: [(
+                "accumulator".into(),
+                [
+                    ("execution_provider".into(), "tensorrt".into()),
+                    ("ort.tensorrt.trt_engine_cache_enable".into(), "0".into()),
+                ]
+                .into(),
+            )]
+            .into(),
             ..Default::default()
         },
     );
@@ -128,18 +138,18 @@ fn legacy_stream_and_rejected_thread_local_stream() {
     };
     let value = placed(&[1_f32; 4], &[4], MemoryLocation::Cuda { device_id: 0 }).unwrap();
     let input = HashMap::from([("accumulator/observation", value.view())]);
-    let mut session = Session::open(&bundle, options.clone()).unwrap();
+    let mut session = support::open(&bundle, options.clone()).unwrap();
     assert_eq!(values(&session.run(&input).unwrap())[0].1, [1.; 4]);
     session.close();
     let options = SessionOptions {
         cuda_streams: HashMap::from([(0, per_thread)]),
         ..options
     };
-    let error = Session::open(&bundle, options.clone()).err().unwrap();
+    let error = support::open(&bundle, options.clone()).err().unwrap();
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert!(error.to_string().contains("cudaStreamPerThread"));
     if std::env::var("LEAPP_TEST_ENGINE").as_deref() == Ok("triton") {
-        let mut session = Session::open(
+        let mut session = support::open(
             &bundle,
             SessionOptions {
                 engine: crate::EngineKind::Triton,

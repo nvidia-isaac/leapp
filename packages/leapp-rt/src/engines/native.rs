@@ -3,7 +3,7 @@
 
 //! Shared loaded models with one reusable, exclusively owned workspace per session.
 
-mod backends;
+pub(super) mod backends;
 mod plan;
 mod transfers;
 
@@ -71,12 +71,14 @@ impl NativeEngine {
             .models
             .iter()
             .map(|(name, spec)| {
+                let node_options = backends::node_options(spec, options, name);
                 backends::load(
                     spec,
                     location,
                     compute_stream,
-                    options.onnx_tensorrt.get(name),
+                    (!node_options.is_empty()).then_some(&node_options),
                     options.cuda_graph_replay.contains(name),
+                    &super::node_cache_directory(bundle, name),
                 )
                 .map_err(|e| backends::error("load", e.context(format!("load node {name}"))))
             })
@@ -174,14 +176,7 @@ impl NativeEngine {
         };
         // Workspace's field order also protects buffers on failed preparation.
         for call in &workspace.plan.calls {
-            let replay = options.cuda_graph_replay.contains(&call.name)
-                || options
-                    .onnx_tensorrt
-                    .get(&call.name)
-                    .map(crate::session::onnx_tensorrt::replay_requested)
-                    .transpose()
-                    .map_err(|e| RuntimeError::new("prepare", e))?
-                    .unwrap_or(false);
+            let replay = options.cuda_graph_replay.contains(&call.name);
             let mut external_inputs = Vec::new();
             let mut forwarded_inputs = Vec::new();
             let mut staged_inputs = Vec::new();

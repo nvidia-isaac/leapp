@@ -191,7 +191,14 @@ def main():
                     lrt.SessionOptions(
                         engine=args.engine,
                         device="cuda:0",
-                        onnx_tensorrt={"accumulator": {}},
+                        # Without the default engine cache, a failure can only
+                        # come from the missing provider, not a read-only bundle.
+                        node_options={
+                            "accumulator": {
+                                "execution_provider": "tensorrt",
+                                "ort.tensorrt.trt_engine_cache_enable": "0",
+                            }
+                        },
                     ),
                 ):
                     raise AssertionError(

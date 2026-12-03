@@ -5,7 +5,7 @@
 
 use super::super::InputRoute;
 use crate::{
-    dlpack::{DLDataType, DLTensor},
+    dlpack::{DLDataType, DLDevice, DLTensor},
     engines::error::{Error, ErrorKind},
 };
 use anyhow::{ensure, Context, Result};
@@ -101,6 +101,14 @@ pub(super) struct Port {
 }
 
 #[repr(C)]
+pub(super) struct NodeOption {
+    pub key: *const c_char,
+    pub key_size: usize,
+    pub value: *const c_char,
+    pub value_size: usize,
+}
+
+#[repr(C)]
 pub(super) struct LoadArgs {
     pub path: *const c_char,
     pub path_size: usize,
@@ -110,6 +118,11 @@ pub(super) struct LoadArgs {
     pub input_count: usize,
     pub outputs: *const Port,
     pub output_count: usize,
+    pub options: *const NodeOption,
+    pub option_count: usize,
+    pub cuda_graph_replay: bool,
+    pub cache_directory: *const c_char,
+    pub cache_directory_size: usize,
 }
 
 #[repr(C)]
@@ -181,7 +194,12 @@ api! {
     destroy_outputs: unsafe extern "C" fn(*mut c_void),
     forwarded_output: unsafe extern "C" fn(*const c_void, usize, *mut DLTensor) -> bool,
     release_outputs: unsafe extern "C" fn(*mut c_void),
+    output_location: unsafe extern "C" fn(*const c_void, usize, *mut DLDevice) -> bool,
 }
+
+/// Paired with `kAbiVersion` in abi.h and kept equal. Check
+/// packages/leapp-rt/AGENTS.md before bumping either.
+const ABI_VERSION: u32 = 1;
 
 pub(super) struct Library {
     pub api: Api,
@@ -205,7 +223,8 @@ impl Library {
                 );
                 let header = *descriptor;
                 ensure!(
-                    header.version == 1 && header.size as usize >= std::mem::size_of::<Api>(),
+                    header.version == ABI_VERSION
+                        && header.size as usize >= std::mem::size_of::<Api>(),
                     "incompatible {backend} backend ABI {} ({} bytes)",
                     header.version,
                     header.size
