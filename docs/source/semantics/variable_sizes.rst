@@ -145,15 +145,10 @@ input. You can use these sizes:
    but not every unsupported use produces a warning. Keep size calculations in
    the supported operations above, and test representative sizes before deployment.
 
-NumPy inputs and outputs support variable-size export for supported operations,
-including functions such as ``np.sort`` and ``np.quantile`` that use the length
-internally. The ``onnx-torchscript`` backend cannot export those functions with
-variable dimensions; use ``onnx-dynamo`` or ``pt2``. A NumPy function whose
-result depends on the captured length in another way, such as
-``np.array_split``, is rejected when a declared output uses it. Size reads in
-your own code, including ``x.shape`` and ``x.size``, still use the captured
-size. For these and for changing reshape or slice sizes, convert with
-``torch.from_numpy(x)`` and use the supported size calculations above.
+NumPy inputs and outputs support variable sizes. Compilation reports a NumPy
+function that cannot be exported for the full size range. Size reads in your
+own code, such as ``x.shape`` and ``x.size``, use the captured size. In these
+cases, convert with ``torch.from_numpy(x)`` and use the size calculations above.
 
 Variable dimensions between nodes
 ---------------------------------
@@ -189,9 +184,8 @@ dimensions that has:
 * a TorchScript backend (``jit``, ``jit-script``, ``jit-trace``). Use ``pt2``,
   ``onnx-dynamo``, ``onnx-torchscript`` or ``executorch`` for variable sizes;
   see :ref:`export-variable-sizes`;
-* an ``executorch`` program that cannot hold the largest declared size. The
-  ``cuda`` delegate fixes the captured size around ``topk``, for example. Use
-  the ``xnnpack`` delegate or another backend for that node;
+* an ``executorch`` node that the delegate cannot export for its full size
+  range. Use another delegate or backend for that node;
 * a Warp input or output when exporting a model. Variable-size Warp kernel
   export is not supported yet;
 * an indexed assignment (``y[:, 0] = value``, ``y[mask] = value``) or
@@ -222,20 +216,10 @@ smallest required size. If the application does not need length 2, use
 Validation
 ----------
 
-``compile_graph(validate=True)`` compares each exported model with the
-captured input/output examples, at the sizes they were captured with. It does
-not generate inputs at other sizes in the declared range, and decorated
-functions are not re-executed.
-
-What compilation checks across the whole range is structure, not values:
-
-* every retained example must fit its declared sizes;
-* export fails if the graph fixes a declared dimension, for example a reshape
-  to the captured length.
-
-A size that became a constant value instead, for example through ``float()``
-or ``len()``, still exports. Only an example at a different size reveals it.
-To cover this:
+``compile_graph(validate=True)`` checks each exported model only at the
+captured sizes. Export fails if the graph fixes a declared dimension, but a
+size that became a constant value, for example through ``float()``, still
+exports and only shows at another size. To cover the declared range:
 
 1. Capture several different sizes, and set ``max_cached_io`` high enough to
    retain them. Include the smallest size the application uses.
