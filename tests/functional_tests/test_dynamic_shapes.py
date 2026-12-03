@@ -965,15 +965,23 @@ def test_deep_static_pipeline_preserves_variable_detection(dynamic_session):
 
 
 def test_output_only_sizes_propagate_to_unannotated_consumer(dynamic_session):
-    """A no-backend producer's declared output drives consumer capture/export."""
-    x = annotate.input_tensors("external", {"x": torch.ones(8)})
-    y = annotate.output_tensors(
-        "external",
-        TensorSemantics("y", x * 2, axes=[Axis(size=(4, 16, 2))]),
-        export_with=None,
-    )
-    z = annotate.input_tensors("consumer", {"z": y})
-    annotate.output_tensors("consumer", {"result": z + z.shape[0]}, export_with="pt2")
+    """A no-backend producer's declared output drives consumer capture/export.
+
+    Its fixed input yields a different output length on re-entry, which only
+    the output declaration admits.
+    """
+    for positives in (8, 4):
+        sample = torch.tensor([1.0] * positives + [-1.0] * (8 - positives))
+        x = annotate.input_tensors("external", {"x": sample})
+        y = annotate.output_tensors(
+            "external",
+            TensorSemantics("y", x[x > 0] * 2, axes=[Axis(size=(4, 16, 2))]),
+            export_with=None,
+        )
+        z = annotate.input_tensors("consumer", {"z": y})
+        annotate.output_tensors(
+            "consumer", {"result": z + z.shape[0]}, export_with="pt2"
+        )
     leapp.stop()
     leapp.compile_graph(visualize=False, validate=True, strict=True)
     bundle = yaml.safe_load(dynamic_session.read_text())

@@ -461,7 +461,9 @@ class LeappNode:
             current_io_description_dict = io_description.dict()
             current_io_description_dict["name"] = existing_io_description.name
 
-            if has_variable_inputs(self):
+            # A declared port's sizes were checked above; an output-only
+            # declaration also lets the captured shape change.
+            if has_variable_inputs(self) or self._declared_ports:
                 # Output and inherited-input contracts are inferred at compile time;
                 # cached samples are checked against those final contracts there.
                 if (
