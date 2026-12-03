@@ -5,7 +5,7 @@ use crate::dlpack::{BorrowedTensor, DLDataType, DLDevice, DLTensor, SharedTensor
 use crate::{
     engines::Engine,
     session::graph::{Graph, InputSource},
-    Bundle, DataType, MemoryLocation, PortRef, RuntimeError,
+    Bundle, DataType, MemoryLocation, PortRef, PortSpec, RuntimeError,
 };
 use anyhow::{ensure, Context};
 use indexmap::IndexMap;
@@ -102,21 +102,33 @@ fn zero_input(
     let spec = bundle
         .input_info(&port.node, &port.port)
         .context("missing state input")?;
+    ensure!(
+        spec.shape.iter().all(|&dim| dim >= 0),
+        "dynamic state input {port} requires an exported initial value"
+    );
+    host_tensor(spec, location, engine, |_| {})
+}
+
+/// A tensor with the port's declared dtype and fully static shape. `fill`
+/// writes its zeroed host bytes before they are copied to `location`.
+pub(super) fn host_tensor(
+    spec: &PortSpec,
+    location: MemoryLocation,
+    engine: &dyn Engine,
+    fill: impl FnOnce(&mut [u8]),
+) -> anyhow::Result<SharedTensor> {
     let mut size = usize::from(dl_dtype(spec.dtype).bits / 8);
     for &dim in &spec.shape {
-        ensure!(
-            dim >= 0,
-            "dynamic state input {port} requires an exported initial value"
-        );
         size = size
             .checked_mul(usize::try_from(dim)?)
-            .context("state tensor size overflow")?;
+            .context("tensor size overflow")?;
     }
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(size)
-        .context("allocate initial state")?;
+        .context("allocate host tensor")?;
     bytes.resize(size, 0);
+    fill(&mut bytes);
     copy_initial(&bytes, spec.dtype, &spec.shape, location, engine)
 }
 

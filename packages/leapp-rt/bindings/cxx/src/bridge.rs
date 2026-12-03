@@ -174,6 +174,7 @@ pub mod ffi {
             name: &[u8],
             value: usize,
         ) -> StatusData;
+        fn session_warmup(session: &SessionHandle) -> StatusData;
 
         // C++ guarantees that all addresses reference readable allocations until return.
         unsafe fn session_run(

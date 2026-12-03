@@ -201,6 +201,7 @@ void FeedbackAndLifetimes(const std::filesystem::path& fixtures) {
   CHECK(session.SetFeedback("accumulator/observation", Cpu(state, &shape))
             .code() == lrt::ErrorCode::kNotFound);
   Ok(session.Reset());
+  Ok(session.Warmup());
   Expect(Step(session), 1);
   Ok(runtime.Close());
   Ok(runtime.Close());
@@ -212,6 +213,7 @@ void FeedbackAndLifetimes(const std::filesystem::path& fixtures) {
   Ok(session.Close());
   CHECK(!session.Reset().ok());
   CHECK(!session.SetFeedback("accumulator/state", Cpu(state, &shape)).ok());
+  CHECK(!session.Warmup().ok());
   Expect(Step(fresh), 2);
   lrt::Session closed;
   CHECK(!runtime.NewSession(&closed).ok());

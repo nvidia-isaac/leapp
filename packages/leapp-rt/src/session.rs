@@ -11,11 +11,13 @@
 //! outputs at their public placement before exposing them to writable consumers.
 //! Reset and peer creation use captured initial values, never live feedback or
 //! reread artifacts; mutable backend model state may remain shared and is not reset.
+//! Warmup runs once on synthetic public inputs and keeps the feedback held before it.
 pub(crate) mod graph;
 mod initial_state;
 #[cfg(test)]
 #[path = "../tests/unit_tests/session.rs"]
 mod tests;
+mod warmup;
 
 use crate::{
     bundle::shapes::ExecutionShape,
@@ -111,6 +113,7 @@ pub struct Session {
     feedback_sources: IndexSet<String>,
     placement: OutputPlacement,
     engine_placement: OutputPlacement,
+    cuda_graph_replay: bool,
 }
 
 impl Session {
@@ -184,6 +187,7 @@ impl Session {
                     .insert(source.clone(), Some(state_location));
             }
         }
+        let cuda_graph_replay = !options.cuda_graph_replay.is_empty();
         Ok(Self {
             engine: Some(engine),
             bundle: bundle.clone(),
@@ -196,6 +200,7 @@ impl Session {
             feedback_sources,
             placement: options.output_placement,
             engine_placement,
+            cuda_graph_replay,
         })
     }
 
@@ -230,6 +235,7 @@ impl Session {
             feedback_sources: self.feedback_sources.clone(),
             placement: self.placement.clone(),
             engine_placement: self.engine_placement.clone(),
+            cuda_graph_replay: self.cuda_graph_replay,
         })
     }
 
@@ -286,6 +292,33 @@ impl Session {
         let value = engine.copy(value, self.state_location)?;
         self.inputs.insert(name.to_owned(), value);
         Ok(())
+    }
+
+    /// Run once on synthetic public inputs and discard the results, keeping the
+    /// feedback held before the call. Use it to trigger first-run work, such as
+    /// Warp compilation, before real data. Rejects dynamic (`-1`) public inputs
+    /// and `cuda_graph_replay` sessions; model-internal state is not restored.
+    pub fn warmup(&mut self) -> Result<(), RuntimeError> {
+        let engine = self.engine()?;
+        if self.cuda_graph_replay {
+            let message =
+                "CUDA graph replay captures the first run_into() buffers; warmup is unavailable";
+            return Err(RuntimeError::new(
+                "execute",
+                crate::error::Unsupported(message.into()).into(),
+            ));
+        }
+        let inputs = warmup::inputs(&self.bundle, self.state_location, engine.as_ref())?;
+        let views = inputs
+            .iter()
+            // SAFETY: private synthetic tensors stay alive and unpublished through the run.
+            .map(|(name, tensor)| (name.as_str(), unsafe { tensor.borrow() }))
+            .collect();
+        // Runs publish new state tensors and never write held ones, as reset relies on.
+        let state = self.inputs.clone();
+        let result = self.run(&views);
+        self.inputs = state;
+        result.map(drop)
     }
 
     /// Borrow every public input exactly once until synchronous execution completes.

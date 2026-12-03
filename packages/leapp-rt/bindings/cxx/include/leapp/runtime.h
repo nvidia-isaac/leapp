@@ -72,7 +72,7 @@ class RunResult {
   std::shared_ptr<const Data> data_;
 };
 
-/// @brief Independent feedback state. Run/Reset/SetFeedback serialize
+/// @brief Independent feedback state. Run/Warmup/Reset/SetFeedback serialize
 /// through the shared Rust layer. Moving or destroying a handle requires no
 /// concurrent operations on that handle.
 class Session {
@@ -123,6 +123,10 @@ class Session {
   /// (node/port) with a copy of value, which must match its declared dtype and
   /// shape. Like a Run input, value must stay valid and ready until return.
   Status SetFeedback(std::string_view name, const DLTensor& value);
+
+  /// @brief Run once on synthetic public inputs, discarding results and
+  /// keeping the feedback held before the call.
+  Status Warmup();
 
  private:
   Bundle bundle_;

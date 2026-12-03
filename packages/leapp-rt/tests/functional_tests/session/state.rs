@@ -116,6 +116,10 @@ fn feedback_with_host_and_device_memory_placement() {
                 let mut session =
                     crate::engines::tests::support::open(&bundle, options.clone()).unwrap();
                 check_state(&session, 0.);
+                // Nonzero synthetic inputs are created on the execution device;
+                // warmup must leave the state at its initial zeros.
+                session.warmup().unwrap();
+                check_state(&session, 0.);
                 let input = placed(&[2f32; 4], &[4], input_location).unwrap();
                 let inputs = HashMap::from([("accumulator/observation", input.view())]);
                 for expected in [2., 4.] {

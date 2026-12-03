@@ -143,6 +143,13 @@ pub fn session_reset(session: &SessionHandle) -> ffi::StatusData {
     crate::binding_status(session.reset())
 }
 
+pub fn session_warmup(session: &SessionHandle) -> ffi::StatusData {
+    let Some(session) = &session.0 else {
+        return crate::invalid("session is empty");
+    };
+    crate::binding_status(session.warmup())
+}
+
 /// # Safety
 /// The value must reference live, ready, immutable storage at its declared location.
 pub unsafe fn session_set_feedback(
