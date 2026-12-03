@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
         platform:
           - {runner: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu}
           - {runner: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu}
@@ -131,7 +131,7 @@ jobs:
           python-version: "3.12"
       - name: Check complete distribution set
         run: |
-          python -c "from pathlib import Path; assert len(list(Path('distributions').glob('*.whl'))) == 10"
+          python -c "from pathlib import Path; assert len(list(Path('distributions').glob('*.whl'))) == 8"
           python -m pip install twine
           python -m twine check distributions/*.tar.gz distributions/*.whl
       - name: Attach core distributions to the GitHub release

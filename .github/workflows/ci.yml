@@ -415,31 +415,48 @@ jobs:
           done
 
       - name: Check native pip extras without Pixi
-        if: matrix.backend != 'tensorrt'
         run: |
-          if [[ "$BACKEND" == onnx ]]; then
-            extras=(onnx-cuda)
-          else
-            extras=(torchscript nativert)
-          fi
+          # check_installation.py opens an ONNX bundle for its missing-Triton
+          # check; the TensorRT generator writes its ONNX sources under onnx/.
+          onnx_fixtures=/fixtures/onnx
+          tensorrt_fixtures=/fixtures/tensorrt
+          pip_env=()
+          case "$BACKEND" in
+            onnx) extras=(onnx onnx-cuda) ;;
+            torchscript) extras=(torchscript nativert) ;;
+            tensorrt)
+              extras=(tensorrt)
+              # Engines from the conda-forge TensorRT release the extra installs.
+              tensorrt_fixtures=/fixtures/tensorrt-pip
+              onnx_fixtures=/fixtures/tensorrt-pip/onnx
+              # The extra requires NVIDIA's tensorrt-cu13-libs. pypi.org has only
+              # a stub that --only-binary rejects; the wheel is on NVIDIA's index.
+              pip_env=(--env PIP_EXTRA_INDEX_URL=https://pypi.nvidia.com
+                --env PIP_CONSTRAINT=/fixtures/tensorrt-pip/constraints.txt)
+              ;;
+          esac
           for extra in "${extras[@]}"; do
             docker run --rm --gpus all \
               --mount "type=bind,src=$PWD/target/backend-ci/core,dst=/core,readonly" \
               --mount "type=bind,src=$PWD/target/backend-ci/pip-packages/backend-wheels,dst=/backends,readonly" \
               --mount "type=bind,src=$PWD/target/backend-ci/fixtures,dst=/fixtures,readonly" \
               --mount "type=bind,src=$PWD/tests/deployment,dst=/tests,readonly" \
-              --env BACKEND --env EXTRA="$extra" --env LEAPP_TRITON_FIXTURES=/fixtures/onnx \
+              --env BACKEND --env EXTRA="$extra" --env LEAPP_TRITON_FIXTURES="$onnx_fixtures" \
               --env LEAPP_TORCHSCRIPT_FIXTURES=/fixtures/torchscript --env LEAPP_PT2_FIXTURES=/fixtures/pt2 \
+              --env LEAPP_TENSORRT_FIXTURES="$tensorrt_fixtures" "${pip_env[@]}" \
               ubuntu:24.04 bash -euc '
                 apt-get update
                 apt-get install -y --no-install-recommends ca-certificates python3-venv
                 python3 -m venv /app
                 set -- /core/*.whl
                 /app/bin/python -m pip install --only-binary=:all: --find-links=/backends "$1[$EXTRA]" cupy-cuda13x==14.2.0
-                export CUDA_PATH=/app/lib/python3.12/site-packages/_leapp_rt_backends
+                # CuPy uses the CUDA runtime from NVIDIA'"'"'s wheel, as LEAPP does.
+                export CUDA_PATH=/app/lib/python3.12/site-packages/nvidia/cu13
                 backend=$BACKEND
                 if [[ "$EXTRA" == nativert ]]; then backend=nativert; fi
-                /app/bin/python /tests/check_installation.py --backend "$backend" --engine native --cuda --installed-only --without-triton
+                device=--cuda
+                if [[ "$EXTRA" == onnx ]]; then device=--without-cuda; fi
+                /app/bin/python /tests/check_installation.py --backend "$backend" --engine native "$device" --installed-only --without-triton
               '
           done
 

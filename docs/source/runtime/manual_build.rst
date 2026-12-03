@@ -22,7 +22,7 @@ Toolchain
 
 * Linux ``x86-64`` or ``aarch64``. On Jetson, only JetPack 7 is supported.
 * Rust 1.88+, CMake 3.24+ (3.22+ for the C++ binding alone), Ninja, a C++20
-  compiler, and Python 3.10+.
+  compiler, and Python 3.11+.
 * Build on the target architecture; cross-compilation is not configured.
 
 The Pixi environment in ``packages/leapp-rt`` provides a pinned toolchain,
@@ -176,10 +176,18 @@ as wheels:
 .. code-block:: bash
 
    pixi run package-wheels
-   python -m pip install --find-links=target/packaging/backend-wheels 'leapp-rt[onnx]'
+   python -m pip install --find-links=target/packaging/backend-wheels 'leapp-rt[torchscript]'
 
-* Wheels cover ``onnx``, ``torchscript``, and ``nativert``, without the ONNX
-  TensorRT provider.
+* Wheels hold only the ``torchscript``, ``nativert``, and ``tensorrt`` plugins
+  that LEAPP compiles. They require the PyPI packages for everything else,
+  with the same ranges as the conda-forge packages: ``torch`` in the minor
+  release of ``TORCH_ROOT`` (exactly that release for ``nativert``), NVIDIA's
+  ``nvidia-cuda-runtime``, and ``tensorrt-cu13-libs`` from the release of
+  ``TENSORRT_ROOT`` to the next major release. Packaging fails if a plugin
+  needs a library that none of its required PyPI packages provide.
+* ``onnx`` needs no wheel: its extras install ``onnxruntime`` or
+  ``onnxruntime-gpu``.
+* ARM servers and Jetson with JetPack 7 use the same ``aarch64`` wheels.
 * The producer requires a clean checkout at the matching ``runtime-vVERSION``
   tag.
 * For a development build, pass ``--allow-unreleased`` and install the core
@@ -190,7 +198,7 @@ as wheels:
      pixi run package-wheels --allow-unreleased
      python -m pip wheel --no-deps --wheel-dir target/wheels ./bindings/python
      python -m pip install --find-links=target/packaging/backend-wheels \
-       "$(ls target/wheels/leapp_rt-*.whl)[onnx]"
+       "$(ls target/wheels/leapp_rt-*.whl)[torchscript]"
 
 Warp operators
 ~~~~~~~~~~~~~~
@@ -222,7 +230,7 @@ Rust 1.88+. Build only the interface you use.
       :sync: python
 
       Building the binding compiles the Rust core, so it needs Rust 1.88+ and
-      Python 3.10+. pip fetches Maturin, the build backend, by itself. The
+      Python 3.11+. pip fetches Maturin, the build backend, by itself. The
       installed module doesn't need Rust. To skip the build, install
       ``leapp-rt`` from PyPI or conda-forge as described in :doc:`installation`.
 
