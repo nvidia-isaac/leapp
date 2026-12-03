@@ -11,6 +11,7 @@
 //! outputs at their public placement before exposing them to writable consumers.
 //! Reset and peer creation use captured initial values, never live feedback or
 //! reread artifacts; mutable backend model state may remain shared and is not reset.
+//! Warmup runs once on zero public inputs and keeps the feedback held before it.
 pub(crate) mod graph;
 mod initial_state;
 #[cfg(test)]
@@ -111,6 +112,7 @@ pub struct Session {
     feedback_sources: IndexSet<String>,
     placement: OutputPlacement,
     engine_placement: OutputPlacement,
+    cuda_graph_replay: bool,
 }
 
 impl Session {
@@ -184,6 +186,7 @@ impl Session {
                     .insert(source.clone(), Some(state_location));
             }
         }
+        let cuda_graph_replay = !options.cuda_graph_replay.is_empty();
         Ok(Self {
             engine: Some(engine),
             bundle: bundle.clone(),
@@ -196,6 +199,7 @@ impl Session {
             feedback_sources,
             placement: options.output_placement,
             engine_placement,
+            cuda_graph_replay,
         })
     }
 
@@ -230,6 +234,7 @@ impl Session {
             feedback_sources: self.feedback_sources.clone(),
             placement: self.placement.clone(),
             engine_placement: self.engine_placement.clone(),
+            cuda_graph_replay: self.cuda_graph_replay,
         })
     }
 
@@ -286,6 +291,58 @@ impl Session {
         let value = engine.copy(value, self.state_location)?;
         self.inputs.insert(name.to_owned(), value);
         Ok(())
+    }
+
+    /// Run the pipeline once on zero-filled public inputs, discard the results,
+    /// and keep the feedback and default inputs held before the call, whether it
+    /// succeeds or fails. Use it after opening a session to trigger first-run
+    /// work, such as Warp module compilation, before the first real step.
+    ///
+    /// Inputs use each port's dtype and exported capture shape on the execution
+    /// device. Ports with unbounded dynamic (`-1`) dimensions are unsupported;
+    /// run real inputs and `reset` instead. Model-internal state and backend
+    /// caches are not restored and may be shared with peers. Sessions using
+    /// `SessionOptions::cuda_graph_replay` reject warmup, because their first
+    /// run captures the caller's input and output addresses.
+    pub fn warmup(&mut self) -> Result<(), RuntimeError> {
+        let engine = self.engine()?;
+        let unsupported = |message: String| {
+            RuntimeError::new("execute", crate::error::Unsupported(message).into())
+        };
+        if self.cuda_graph_replay {
+            return Err(unsupported(
+                "warmup is unavailable with CUDA graph replay; the first run_into() captures its buffers".into(),
+            ));
+        }
+        let inputs = self
+            .bundle
+            .pipeline_inputs()
+            .iter()
+            .map(|port| {
+                let spec = self
+                    .bundle
+                    .input_info(&port.node, &port.port)
+                    .expect("graph validated public inputs");
+                if spec.shape.iter().any(|&dim| dim < 0) {
+                    return Err(unsupported(format!(
+                        "warmup cannot synthesize dynamic public input {port}"
+                    )));
+                }
+                let tensor = initial_state::zeros(spec, self.state_location, engine.as_ref())
+                    .map_err(|e| RuntimeError::new("execute", e))?;
+                Ok((port.name(), tensor))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let views = inputs
+            .iter()
+            // SAFETY: private zero tensors stay alive and unpublished through the run.
+            .map(|(name, tensor)| (name.as_str(), unsafe { tensor.borrow() }))
+            .collect();
+        // Runs publish new state tensors and never write held ones, as reset relies on.
+        let state = self.inputs.clone();
+        let result = self.run(&views);
+        self.inputs = state;
+        result.map(drop)
     }
 
     /// Borrow every public input exactly once until synchronous execution completes.

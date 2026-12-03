@@ -5,7 +5,7 @@ use crate::dlpack::{BorrowedTensor, DLDataType, DLDevice, DLTensor, SharedTensor
 use crate::{
     engines::Engine,
     session::graph::{Graph, InputSource},
-    Bundle, DataType, MemoryLocation, PortRef, RuntimeError,
+    Bundle, DataType, MemoryLocation, PortRef, PortSpec, RuntimeError,
 };
 use anyhow::{ensure, Context};
 use indexmap::IndexMap;
@@ -102,20 +102,29 @@ fn zero_input(
     let spec = bundle
         .input_info(&port.node, &port.port)
         .context("missing state input")?;
+    ensure!(
+        spec.shape.iter().all(|&dim| dim >= 0),
+        "dynamic state input {port} requires an exported initial value"
+    );
+    zeros(spec, location, engine)
+}
+
+/// A zero-filled tensor with the port's declared dtype and fully static shape.
+pub(super) fn zeros(
+    spec: &PortSpec,
+    location: MemoryLocation,
+    engine: &dyn Engine,
+) -> anyhow::Result<SharedTensor> {
     let mut size = usize::from(dl_dtype(spec.dtype).bits / 8);
     for &dim in &spec.shape {
-        ensure!(
-            dim >= 0,
-            "dynamic state input {port} requires an exported initial value"
-        );
         size = size
             .checked_mul(usize::try_from(dim)?)
-            .context("state tensor size overflow")?;
+            .context("zero tensor size overflow")?;
     }
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(size)
-        .context("allocate initial state")?;
+        .context("allocate zero tensor")?;
     bytes.resize(size, 0);
     copy_initial(&bytes, spec.dtype, &spec.shape, location, engine)
 }

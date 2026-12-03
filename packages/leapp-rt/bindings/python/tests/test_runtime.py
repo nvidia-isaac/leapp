@@ -66,6 +66,7 @@ def test_output_lifetime_feedback_and_close():
         assert error.value.code == lr.ErrorCode.NOT_FOUND
         assert error.value.phase == "state"
         session.reset()
+        session.warmup()
         np.testing.assert_array_equal(np.from_dlpack(step(session)), [1] * 4)
         assert view.shape == (4,)
         assert view.dtype == np.float32
@@ -80,6 +81,7 @@ def test_output_lifetime_feedback_and_close():
         rt.new_session,
         session.reset,
         lambda session=session: session.set_feedback("accumulator/state", state),
+        session.warmup,
         lambda session=session: step(session),
     ):
         with pytest.raises(lr.RuntimeError) as error:

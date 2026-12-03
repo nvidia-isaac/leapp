@@ -427,8 +427,9 @@ when replay is disabled.
 * **Session lifecycle:** ``new_session`` is unavailable when an ONNX node replays;
   open an independent session instead. Peers of sessions that replay only
   ``trt`` nodes capture their own graphs. ``reset`` restores feedback without
-  discarding capture or relaxing the binding requirements. After a replay
-  backend error, close and reopen the session before retrying.
+  discarding capture or relaxing the binding requirements. ``warmup`` is
+  unavailable because the first call with caller buffers performs the capture.
+  After a replay backend error, close and reopen the session before retrying.
 
 Caller-owned CUDA streams (Rust)
 --------------------------------

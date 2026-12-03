@@ -3,12 +3,26 @@
 
 use super::*;
 use crate::dlpack::{DLManagedTensorVersioned, DLPackVersion, ManagedTensor};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
-// A CPU engine lets the test inject an output copy failure.
+// A CPU engine lets the test inject an output copy failure and records the
+// public input of each run.
 #[derive(Default)]
 struct CpuEngine {
     fail_copy: AtomicBool,
+    observations: Mutex<Vec<Vec<f32>>>,
+}
+
+fn open_fixture(yaml: &str) -> (tempfile::TempDir, Bundle) {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("model.bin"), b"abc").unwrap();
+    let path = directory.path().join("pipeline.yaml");
+    std::fs::write(&path, yaml).unwrap();
+    let bundle = Bundle::open(path).unwrap();
+    (directory, bundle)
 }
 
 fn tensor(values: Vec<f32>) -> SharedTensor {
@@ -56,6 +70,10 @@ impl Engine for CpuEngine {
                 .as_cpu_slice::<f32>()
                 .unwrap()
         };
+        self.observations
+            .lock()
+            .unwrap()
+            .push(get("z_observation/joint_pos").to_vec());
         let next = tensor(
             get("z_observation/joint_pos")
                 .iter()
@@ -103,11 +121,7 @@ impl Engine for CpuEngine {
 
 #[test]
 fn copy_failure_preserves_feedback() {
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("model.bin"), b"abc").unwrap();
-    let path = directory.path().join("pipeline.yaml");
-    std::fs::write(&path, include_str!("../fixtures/pipeline.yaml")).unwrap();
-    let bundle = Bundle::open(path).unwrap();
+    let (_directory, bundle) = open_fixture(include_str!("../fixtures/pipeline.yaml"));
     let graph = graph::Graph::new(&bundle).unwrap();
     let engine = Arc::new(CpuEngine::default());
     let mut session =
@@ -166,11 +180,7 @@ fn copy_failure_preserves_feedback() {
 
 #[test]
 fn peers_inherit_placement_and_close_independently() {
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("model.bin"), b"abc").unwrap();
-    let path = directory.path().join("pipeline.yaml");
-    std::fs::write(&path, include_str!("../fixtures/pipeline.yaml")).unwrap();
-    let bundle = Bundle::open(path).unwrap();
+    let (_directory, bundle) = open_fixture(include_str!("../fixtures/pipeline.yaml"));
     let graph = graph::Graph::new(&bundle).unwrap();
     let options = SessionOptions {
         output_placement: OutputPlacement {
@@ -254,4 +264,71 @@ fn set_feedback_replaces_the_next_value() {
     assert_eq!(step(&mut session), [12.; 3]);
     session.reset().unwrap();
     assert_eq!(step(&mut session), [1.; 3]);
+}
+
+#[test]
+fn warmup_runs_zero_inputs_and_keeps_feedback() {
+    let (_directory, bundle) = open_fixture(include_str!("../fixtures/pipeline.yaml"));
+    let graph = graph::Graph::new(&bundle).unwrap();
+    let engine = Arc::new(CpuEngine::default());
+    let mut session =
+        Session::initialize(&bundle, SessionOptions::default(), &graph, engine.clone()).unwrap();
+    let ones = HashMap::from([(
+        "z_observation/joint_pos",
+        BorrowedTensor::cpu(&[1_f32; 3], &[3]).unwrap(),
+    )]);
+    session.run(&ones).unwrap();
+    // SAFETY: the session retains its ready state tensor while the address is read.
+    let state = |session: &Session| {
+        unsafe { session.inputs["a_policy/state"].borrow() }
+            .descriptor()
+            .data
+    };
+    let held = state(&session);
+    session.warmup().unwrap();
+    assert_eq!(
+        engine.observations.lock().unwrap().last().unwrap(),
+        &[0.; 3]
+    );
+    // The run published a new next state; warmup restores the held tensor itself.
+    assert_eq!(state(&session), held);
+    let next = session.run(&ones).unwrap();
+    assert_eq!(
+        next.get("a_policy/next_state")
+            .unwrap()
+            .to_cpu_vec::<f32>()
+            .unwrap(),
+        [2.; 3]
+    );
+    session.close();
+    assert_eq!(
+        session.warmup().unwrap_err().code(),
+        crate::ErrorCode::InvalidArgument
+    );
+
+    let replay = SessionOptions {
+        cuda_graph_replay: HashSet::from(["a_policy".into()]),
+        ..Default::default()
+    };
+    let (_dynamic_directory, dynamic) =
+        open_fixture(&include_str!("../fixtures/pipeline.yaml").replace(
+            "      shape: [3]\n      type: tensor\n      kind: state/joint/position",
+            "      shape: [-1]\n      type: tensor\n      kind: state/joint/position",
+        ));
+    for (bundle, options, message) in [
+        (&bundle, replay, "CUDA graph replay"),
+        (
+            &dynamic,
+            SessionOptions::default(),
+            "dynamic public input z_observation/joint_pos",
+        ),
+    ] {
+        let graph = graph::Graph::new(bundle).unwrap();
+        let engine = Arc::new(CpuEngine::default());
+        let mut session = Session::initialize(bundle, options, &graph, engine.clone()).unwrap();
+        let error = session.warmup().unwrap_err();
+        assert_eq!(error.code(), crate::ErrorCode::Unsupported);
+        assert!(error.to_string().contains(message), "{error}");
+        assert!(engine.observations.lock().unwrap().is_empty());
+    }
 }

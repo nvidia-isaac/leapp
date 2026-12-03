@@ -27,6 +27,10 @@ Lifecycle
      - ``session.run(inputs, outputs=buffers)``
      - ``session.Run(inputs, &result, buffers)``
      - ``session.run_into(&inputs, &mut buffers)``
+   * - Run once on zero inputs, keeping feedback
+     - ``session.warmup()``
+     - ``session.Warmup()``
+     - ``session.warmup()``
    * - Restore captured initial state
      - ``session.reset()``
      - ``session.Reset()``
@@ -52,7 +56,7 @@ The retained bundle is available through ``session.bundle()`` even after closing
 the session.
 
 * **Python:** Use ``with Session.open(...) as session`` for automatic closure.
-  Operations on one session serialize; loading, execution, reset, feedback
+  Operations on one session serialize; loading, execution, warmup, reset, feedback
   updates, and close release the GIL.
 * **C++:** ``Open`` and ``NewSession`` require empty destinations; assign a default
   instance to reuse a handle. Sessions are movable and noncopyable, and
@@ -247,10 +251,19 @@ These snippets use the open session and input tensors from
          println!("{targets:?}");
 
 
-Reset and new sessions
-----------------------
+Warmup, reset, and new sessions
+-------------------------------
 
 Each session owns its feedback state and captures its initial values when opened.
+
+* **Warmup:** Run the pipeline once with zero-filled public inputs and discard
+  the results, then keep the feedback and default inputs held before the call,
+  even if the run fails. Use it after opening a session to trigger first-run work,
+  such as Warp module compilation, without advancing feedback. Inputs use each
+  port's dtype and exported capture shape on the execution device. Bundles
+  with unbounded dynamic (``-1``) public input dimensions and sessions using
+  :ref:`runtime-cuda-graph-replay` reject warmup; for those, run real inputs and
+  then reset.
 
 * **Reset:** Restore captured feedback and default inputs without rereading files,
   reloading models, or changing retained outputs. Fixed-shape feedback keeps
@@ -262,7 +275,7 @@ Each session owns its feedback state and captures its initial values when opened
   reject this operation; open an independent session instead.
 
 Mutable state inside a backend model may remain shared between sessions;
-neither operation resets it.
+none of these operations resets it.
 
 .. _runtime-feedback-values:
 
