@@ -38,6 +38,7 @@ ignored() {
       ;;
     tensorrt)
       echo "engines::tests::tensorrt:: any"
+      echo "engines::native::tests::tensorrt:: any"
       ;;
     warp)
       # No CI runner builds the Warp adapters or fixtures yet.
@@ -174,7 +175,9 @@ case $mode in
     ;;
   tensorrt)
     export LEAPP_TENSORRT_FIXTURES=$fixtures/tensorrt
-    require "$LEAPP_TENSORRT_FIXTURES"
+    # The native plugin staged by the channel build, against the image's TensorRT.
+    export LEAPP_NATIVE_BACKENDS=$PWD/$work/packages/stage/leapp-backend-tensorrt/lib/leapp/native-backends
+    require "$LEAPP_TENSORRT_FIXTURES" "$LEAPP_NATIVE_BACKENDS/tensorrt/libleapp_tensorrt_backend.so"
     ;;
 esac
 for engine in triton native; do

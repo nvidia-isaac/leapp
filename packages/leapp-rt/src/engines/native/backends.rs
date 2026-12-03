@@ -251,6 +251,19 @@ const BACKENDS: &[Backend] = &[
         replay: false,
         load: |context| bridge::load(context, "nativert", "libleapp_nativert_backend.so"),
     },
+    Backend {
+        name: "trt",
+        validate: |_, location| {
+            anyhow::ensure!(
+                matches!(location, MemoryLocation::Cuda { .. }),
+                crate::error::Unsupported("TensorRT engines require CUDA execution".into())
+            );
+            Ok(())
+        },
+        options: None,
+        replay: true,
+        load: |context| bridge::load(context, "tensorrt", "libleapp_tensorrt_backend.so"),
+    },
 ];
 
 fn backend(spec: &NodeSpec) -> Result<&'static Backend> {

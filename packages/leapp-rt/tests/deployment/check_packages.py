@@ -33,8 +33,6 @@ def audit(prefix, backends, report, onnx_tensorrt=False, engines=("native",)):
     for engine, kind in (("native", "backend"), ("triton", "triton")):
         marker = f"leapp-{kind}-"
         expected = set(backends) if engine in engines else set()
-        if engine == "native":
-            expected.discard("tensorrt")
         assert {
             name.removeprefix(marker) for name in names if name.startswith(marker)
         } == expected, names
@@ -237,7 +235,7 @@ def main():
                 sys.executable,
                 __file__,
                 "--backends",
-                *(b for b in args.backends if engine != "native" or b != "tensorrt"),
+                *args.backends,
                 "--report",
                 str(child_report),
                 "--engine",

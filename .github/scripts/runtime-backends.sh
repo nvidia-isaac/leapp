@@ -6,9 +6,6 @@
 set -euo pipefail
 backend=$1
 engines=(native triton)
-if [[ "$backend" == tensorrt ]]; then
-  engines=(triton)
-fi
 work=target/backend-ci
 unset PYTHONPATH
 git config --global --add safe.directory "$(realpath ../..)"

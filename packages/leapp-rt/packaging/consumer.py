@@ -39,8 +39,6 @@ def main():
     parser.add_argument("--cuda", action="store_true")
     parser.add_argument("--onnx-tensorrt", action="store_true")
     args = parser.parse_args()
-    if "tensorrt" in args.backends and "triton" not in args.engines:
-        parser.error("precompiled TensorRT engines require --engines triton")
     channel = args.channel.resolve() if args.channel else None
     report = (
         json.loads((channel / "packages.json").read_text())
@@ -101,11 +99,7 @@ def main():
         selected += [f"leapp-rt-{binding}" for binding in bindings]
     for engine in sorted(set(args.engines)):
         kind = "backend" if engine == "native" else "triton"
-        selected += [
-            f"leapp-{kind}-{name}"
-            for name in args.backends
-            if engine != "native" or name != "tensorrt"
-        ]
+        selected += [f"leapp-{kind}-{name}" for name in args.backends]
         selected += [f"leapp-warp-{engine}-{name}" for name in args.warp]
     if "triton" in args.engines:
         selected.append("leapp-libs-triton")

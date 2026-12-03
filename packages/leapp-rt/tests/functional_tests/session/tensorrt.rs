@@ -17,9 +17,11 @@ fn bundle(name: &str) -> Bundle {
     )
 }
 
-fn options() -> SessionOptions {
+const ENGINES: [lrt::EngineKind; 2] = [lrt::EngineKind::Triton, lrt::EngineKind::Native];
+
+fn options(engine: lrt::EngineKind) -> SessionOptions {
     SessionOptions {
-        engine: lrt::EngineKind::Triton,
+        engine,
         device: ExecutionDevice::Cuda { device_id: 0 },
         ..Default::default()
     }
@@ -32,14 +34,22 @@ fn locations() -> [MemoryLocation; 2] {
 #[test]
 #[ignore = "requires TensorRT backend, GPU, and generated engines"]
 fn ensembles_support_host_and_device_buffers_and_retained_results() {
-    for name in ["policy", "mixed"] {
-        let runtime = support::open(&bundle(name), options()).unwrap();
+    for (engine, name) in ENGINES
+        .into_iter()
+        .flat_map(|e| [(e, "policy"), (e, "mixed")])
+    {
+        let runtime = support::open(&bundle(name), options(engine)).unwrap();
 
         let mut retained = None;
         for location in locations() {
-            let observation = placed(&[1f32, 2., 3., 4.], &[4], location).unwrap();
-            let bias = placed(&[10f32, 20., 30., 40.], &[4], location).unwrap();
-            let mut options = options();
+            // Native binds inputs directly, so they must be on the execution device.
+            let input = match engine {
+                lrt::EngineKind::Native => MemoryLocation::Cuda { device_id: 0 },
+                _ => location,
+            };
+            let observation = placed(&[1f32, 2., 3., 4.], &[4], input).unwrap();
+            let bias = placed(&[10f32, 20., 30., 40.], &[4], input).unwrap();
+            let mut options = options(engine);
             options.output_placement.default_location = Some(location);
             let mut session = support::open(runtime.bundle(), options).unwrap();
             let result = session
@@ -65,23 +75,28 @@ fn ensembles_support_host_and_device_buffers_and_retained_results() {
 #[test]
 #[ignore = "requires TensorRT backend, GPU, and generated engines"]
 fn dynamic_profile_bounds_report_errors_without_poisoning_session() {
-    let runtime = support::open(&bundle("dynamic"), options()).unwrap();
-    let mut session = runtime.new_session().unwrap();
-    // Triton uses optimization profile 0.
+    let runtimes =
+        ENGINES.map(|engine| support::open(&bundle("dynamic"), options(engine)).unwrap());
+    let mut sessions = runtimes
+        .each_ref()
+        .map(|runtime| runtime.new_session().unwrap());
+    // Both engines use optimization profile 0.
     for size in [1, 2, 4, 9, 4] {
         let data: Vec<f32> = (0..size).map(|v| v as f32).collect();
         let input = placed(&data, &[size], MemoryLocation::Cuda { device_id: 0 }).unwrap();
-        let result = session.run(&std::collections::HashMap::from([(
-            "dynamic/input",
-            input.view(),
-        )]));
-        if size == 9 {
-            assert_eq!(result.err().unwrap().phase(), "execute");
-        } else {
-            let result = result.unwrap();
-            let output = result.get("dynamic/output").unwrap();
-            assert_eq!(output.shape(), [size]);
-            assert_eq!(output.to_cpu_vec::<f32>().unwrap(), data);
+        for session in &mut sessions {
+            let result = session.run(&std::collections::HashMap::from([(
+                "dynamic/input",
+                input.view(),
+            )]));
+            if size == 9 {
+                assert_eq!(result.err().unwrap().phase(), "execute");
+            } else {
+                let result = result.unwrap();
+                let output = result.get("dynamic/output").unwrap();
+                assert_eq!(output.shape(), [size]);
+                assert_eq!(output.to_cpu_vec::<f32>().unwrap(), data);
+            }
         }
     }
 }

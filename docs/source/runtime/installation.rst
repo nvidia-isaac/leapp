@@ -253,6 +253,9 @@ a compatible NVIDIA driver, rather than the exporter environment or build tools.
            - TorchScript plugin and dependencies
          * - ``leapp-backend-nativert``
            - NativeRT library and PT2 plugin
+         * - ``leapp-backend-tensorrt``
+           - :ref:`TensorRT engine <runtime-native-tensorrt>` plugin and
+             TensorRT runtime
          * - ``leapp-onnx-cuda``
            - ONNX Runtime CUDA provider and dependencies
          * - ``leapp-onnx-tensorrt``

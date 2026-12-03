@@ -43,6 +43,22 @@ and ``--jobs`` controls parallelism. The default build directory is
 can be reused, but each invocation starts with a fresh CMake configuration so SDK
 paths are rediscovered. The command does not install SDK dependencies.
 
+The :ref:`TensorRT engine <runtime-native-tensorrt>` plugin builds with CMake.
+Set ``TENSORRT_ROOT`` to a TensorRT 10 or 11 SDK with ``include/`` and ``lib/``,
+and ``CUDAToolkit_ROOT`` for a nonstandard CUDA Toolkit:
+
+.. code-block:: bash
+
+   cmake -S src/engines/native/backends/tensorrt -B target/tensorrt \
+     -DCMAKE_BUILD_TYPE=Release -DTENSORRT_ROOT=<tensorrt-sdk> \
+     -DLEAPP_NATIVE_BACKEND_TESTS=OFF \
+     -DCMAKE_INSTALL_PREFIX=<backend-install-prefix>
+   cmake --build target/tensorrt -j4
+   cmake --install target/tensorrt
+
+The dynamic loader needs the CUDA runtime, TensorRT's ``libnvinfer``, and its
+standard plugin library ``libnvinfer_plugin``.
+
 ONNX needs no LEAPP plugin build. Point ``ORT_DYLIB_PATH`` at a compatible ONNX
 Runtime shared library, or place it under
 ``$LEAPP_NATIVE_BACKENDS/onnxruntime/libonnxruntime.so``. GPU execution needs its

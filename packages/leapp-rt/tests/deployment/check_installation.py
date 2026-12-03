@@ -71,11 +71,22 @@ def execute(backend, engine, device, inspect):
             assert "libonnxruntime" in mappings
             if device.startswith("cuda"):
                 assert "libonnxruntime_providers_cuda.so" in mappings
+        if backend == "tensorrt" and engine == "native":
+            assert "libnvinfer_plugin.so" in Path("/proc/self/maps").read_text()
         inspect()
     with peer:
         np.testing.assert_array_equal(
             np.from_dlpack(peer.run(inputs)[output]), expected
         )
+        if (
+            backend == "tensorrt"
+            and engine == "native"
+            and xp.cuda.runtime.getDeviceCount() > 1
+        ):
+            with xp.cuda.Device(1):
+                # Release the final context and shared engine on another device.
+                peer.close()
+                assert xp.cuda.runtime.getDevice() == 1
     np.testing.assert_array_equal(retained, expected)
     np.testing.assert_array_equal(
         xp.asnumpy(values) if xp is not np else values, [1, 2, 3, 4]
@@ -180,11 +191,8 @@ def main(inspect=lambda: None, argv=None):
         help="Only require fixtures for selected backends; skip missing-backend checks.",
     )
     args = parser.parse_args(argv)
-    if "tensorrt" in args.backend:
-        if args.engine != "triton":
-            parser.error("precompiled TensorRT engines require --engine triton")
-        if not args.cuda:
-            parser.error("TensorRT execution requires --cuda")
+    if "tensorrt" in args.backend and not args.cuda:
+        parser.error("TensorRT execution requires --cuda")
 
     if args.without_triton and args.engine != "native":
         parser.error("--without-triton requires --engine native")
@@ -213,9 +221,7 @@ def main(inspect=lambda: None, argv=None):
             continue
         bundle = fixture(backend)
         assert bundle.model_names(), backend
-        if backend in args.backend or (
-            backend == "tensorrt" and (not args.cuda or args.engine == "native")
-        ):
+        if backend in args.backend or (backend == "tensorrt" and not args.cuda):
             continue
         device = "cuda:0" if backend == "tensorrt" else "cpu"
         try:
