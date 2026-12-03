@@ -53,7 +53,6 @@ from leapp.utils.shape_export import (
     prepare_shape_contracts,
     validate_feedback_shape_contracts,
 )
-from leapp.utils.shape_contracts import validate_reentry_variable_axes
 
 
 class ExportManager:
@@ -143,6 +142,34 @@ class ExportManager:
     def get_nodes(self):
         return self.nodes
 
+    def set_semantics(
+        self,
+        node_name: str,
+        *,
+        inputs=None,
+        outputs=None,
+        states=None,
+        allow_unregistered_ports=False,
+    ):
+        """Declare or replace node metadata before compilation begins."""
+        if not isinstance(node_name, str) or not node_name.strip():
+            raise ValueError("node_name must be a non-empty string")
+        created = node_name not in self.nodes
+        node = self._setup_new_node(node_name) if created else self.nodes[node_name]
+        try:
+            node.set_semantics(
+                inputs=inputs,
+                outputs=outputs,
+                states=states,
+                allow_unregistered_ports=allow_unregistered_ports,
+            )
+        except Exception:
+            if created:
+                del self.nodes[node_name]
+            raise
+        if created and not any(node._semantics.values()):
+            del self.nodes[node_name]
+
     @classmethod
     def set_interpret_graph(cls, is_enabled: bool):
         cls._interpret_graph = is_enabled
@@ -180,6 +207,8 @@ class ExportManager:
         self._next_completed_node_index += 1
 
     def validate_nodes_ready_for_compile(self):
+        for node in self.nodes.values():
+            node.validate_semantics()
         incomplete_nodes = [
             name
             for name, node in self.nodes.items()
@@ -235,7 +264,7 @@ class ExportManager:
             or any(isinstance(t, TensorSemantics) for t in tensors)
         ):
             tensors, metadata = unwrap_tensor_semantics(tensors)
-            if api_name.startswith("output_tensors"):
+            if api_name.startswith("output_tensors") or api_name == "update_state":
                 for semantics in metadata.values():
                     if semantics.is_setpoint:
                         raise ValueError(
@@ -285,6 +314,17 @@ class ExportManager:
         # if the node is not tracing, we validate the inputs only and return the raw tensors
         # the node is not tracing if it is already compiled.
         if not traced_tensors_node.is_tracing:
+            # Aliases of one port resolve to one entry; as at capture, the
+            # last declaration wins.
+            reentry_semantics = {}
+            for name, semantics in metadata.items():
+                if name in traced_tensors_node.trimmed_inputs:
+                    continue
+                port = traced_tensors_node.get_io_description_by_name(
+                    name, traced_tensors_node.inputs
+                )
+                reentry_semantics[port.declared_name if port else name] = semantics
+            traced_tensors_node.set_semantics(inputs=list(reentry_semantics.values()))
             matching_origin = next(
                 (
                     identity
@@ -310,7 +350,6 @@ class ExportManager:
                 )
                 traced_tensors_node._caller_identities.add(_caller_identity)
 
-            validate_reentry_variable_axes(metadata, traced_tensors_node.inputs)
             traced_tensors_node.reentry_validate_inputs(tensors)
             rebound_tensors = {
                 tensor_name: traced_tensors_node._create_io_helper(
@@ -378,8 +417,9 @@ class ExportManager:
             flattened_static = {}
             if normalized_static_outputs is not None:
                 flattened_static = flatten_io_structure(normalized_static_outputs, "")
-
-            validate_reentry_variable_axes(metadata, traced_tensors_node.outputs)
+            traced_tensors_node.set_semantics(
+                outputs=[*metadata.values(), *static_outputs_metadata.values()]
+            )
             traced_tensors_node.reentry_validate_outputs(
                 flattened_tensors, flattened_static
             )
@@ -389,7 +429,17 @@ class ExportManager:
         warn_if_script_functions_in_scope()
 
         self._validate_initial_traced_payload(
-            "output_tensors", node_name, traced_tensors_node, flattened_tensors
+            "output_tensors",
+            node_name,
+            traced_tensors_node,
+            {
+                **flattened_tensors,
+                **{
+                    name: state["output"]
+                    for name, state in traced_tensors_node._state_tensors.items()
+                    if state["output"] is not None
+                },
+            },
         )
 
         # process static outputs (constant tensors that should be returned but aren't derived from inputs)
@@ -555,26 +605,28 @@ class ExportManager:
             _get_logger().fatal(msg, error_type=Exception)
 
     def state_tensors(
-        self, node_name: str, tensors: dict[str, torch.Tensor]
+        self, node_name: str, tensors
     ) -> TracedTensor | tuple[TracedTensor, ...]:
         """Register state tensors (both inputs AND outputs) for a traced node.
 
-        Call input_tensors() first to create the node. Use update_state() to set output values.
+        Creates the node if necessary. Use update_state() to set output values.
         """
+        tensors, metadata = self._normalize_named_tensor_payload(
+            "state_tensors", node_name, tensors
+        )
         if not ExportManager._interpret_graph:
             self._validate_flat_state_payload("state_tensors", node_name, tensors)
             return self._passthrough_dict_values(tensors)
 
         if node_name not in self.nodes:
-            msg = (
-                f"state_tensors() called for node '{node_name}' but node not found. "
-                "Call annotate.input_tensors() first to create the node."
-            )
-            _get_logger().fatal(msg, error_type=Exception)
+            self._setup_new_node(node_name)
 
         traced_node = self.nodes[node_name]
 
         self._validate_flat_state_payload("state_tensors", node_name, tensors)
+        traced_node.set_semantics(
+            states=list(metadata.values()), allow_unregistered_ports=True
+        )
 
         if not traced_node.is_tracing:
             traced_node.reentry_validate_inputs(tensors)
@@ -591,9 +643,12 @@ class ExportManager:
         return values[0] if len(values) == 1 else tuple(values)
 
     def update_state(
-        self, node_name: str, tensors: dict[str, TracedTensor]
+        self, node_name: str, tensors
     ) -> TracedTensor | tuple[TracedTensor, ...]:
         """Set output values for state tensors and return passthrough values."""
+        tensors, metadata = self._normalize_named_tensor_payload(
+            "update_state", node_name, tensors
+        )
         if not ExportManager._interpret_graph:
             self._validate_flat_state_payload("update_state", node_name, tensors)
             return self._passthrough_dict_values(tensors)
@@ -608,6 +663,9 @@ class ExportManager:
         traced_node = self.nodes[node_name]
 
         self._validate_flat_state_payload("update_state", node_name, tensors)
+        traced_node.set_semantics(
+            outputs=list(metadata.values()), allow_unregistered_ports=True
+        )
 
         if not traced_node.is_tracing:
             traced_node.reentry_validate_state_update(tensors)
@@ -676,7 +734,9 @@ class ExportManager:
             self.buffer_trackers.append(tracker)
         tracker.inject()
 
-        self.nodes[node_name]._buffer_tracker = tracker
+        node_trackers = self.nodes[node_name]._buffer_trackers
+        node_trackers[:] = [item for item in node_trackers if item._model is not model]
+        node_trackers.append(tracker)
 
     def method(self, **params):
         def decorator(func):

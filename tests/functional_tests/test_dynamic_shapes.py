@@ -1121,3 +1121,51 @@ def test_slice_cannot_silently_narrow_the_exported_domain(dynamic_session):
         torch.testing.assert_close(
             manager({"slice/x": value})["slice/y"], value[:, :12]
         )
+
+
+def test_set_semantics_replaces_metadata_but_not_axis_sizes(dynamic_session):
+    """Deferred metadata keeps captured size bounds and cannot add or change them."""
+    from leapp import Kind
+
+    with pytest.raises(ValueError, match="axis size declarations"):
+        annotate.set_semantics(
+            "node",
+            inputs=[TensorSemantics("x", axes=[Axis(size=(4, 16, 2))])],
+            allow_unregistered_ports=True,
+        )
+    x = annotate.input_tensors(
+        "node", TensorSemantics("x", torch.zeros(8), axes=[Axis(size=(4, 16, 2))])
+    )
+    annotate.output_tensors("node", {"y": x * 2}, export_with="pt2")
+    leapp.stop()
+    with pytest.raises(ValueError, match="axis size declarations"):
+        annotate.set_semantics(
+            "node", inputs=[TensorSemantics("x", axes=[Axis(size=(4, 32, 2))])]
+        )
+    annotate.set_semantics(
+        "node",
+        inputs=[
+            TensorSemantics("x", kind=Kind.JOINT_POSITION, axes=[Axis(size=(4, 16, 2))])
+        ],
+    )
+    leapp.compile_graph(visualize=False, validate=False)
+    port = yaml.safe_load(dynamic_session.read_text())["models"]["node"]["inputs"][0]
+    assert port["shape"] == [-1]
+    assert port["kind"] == Kind.JOINT_POSITION.value
+    assert port["axes"] == [{"size": [4, 16, 2]}]
+
+
+def test_set_semantics_rejects_names_on_inherited_variable_axis(dynamic_session):
+    """Deferred names on a connected port fail once its inherited bounds are known."""
+    x = annotate.input_tensors(
+        "producer", TensorSemantics("x", torch.zeros(8), axes=[Axis(size=(4, 16, 2))])
+    )
+    y = annotate.output_tensors("producer", {"y": x * 2}, export_with="pt2")
+    z = annotate.input_tensors("consumer", {"z": y})
+    annotate.output_tensors("consumer", {"w": z + 1}, export_with="pt2")
+    leapp.stop()
+    annotate.set_semantics(
+        "consumer", inputs=[TensorSemantics("z", axes=[Axis(names=["a"] * 8)])]
+    )
+    with pytest.raises(ValueError, match="cannot have fixed exhaustive names"):
+        leapp.compile_graph(visualize=False, validate=False)

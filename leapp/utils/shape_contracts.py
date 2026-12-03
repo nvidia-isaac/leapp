@@ -290,25 +290,23 @@ def merge_alias_axis_lengths(desc, semantics, alias):
     )
 
 
-def validate_reentry_variable_axes(metadata, descriptions):
-    """Reject a re-entry that changes a port's variable declarations.
+def validate_unchanged_axis_sizes(desc, name, semantics):
+    """Reject metadata that changes a port's captured size declarations.
 
-    Re-entry may add metadata; changing the accepted shapes needs a new capture.
+    Metadata may be replaced at any time before compilation; changing the
+    accepted shapes needs a new capture with the size declared inline.
     """
-    for desc in descriptions:
-        for name in desc.aliases:
-            current = metadata.get(name)
-            if current is None:
-                continue
-            old = desc.alias_axis_bounds.get(
-                name, _declared_axis_bounds(desc.semantics)
-            )
-            new = _declared_axis_bounds(current)
-            if old != new and any(limit is not None for limit in old + new):
-                _get_logger().fatal(
-                    f"{name}: length declarations changed on re-entry; recapture the node",
-                    error_type=ValueError,
-                )
+    new = _declared_axis_bounds(semantics)
+    if desc is None:
+        old = []
+    else:
+        old = desc.alias_axis_bounds.get(name, _declared_axis_bounds(desc.semantics))
+    if old != new and any(limit is not None for limit in old + new):
+        _get_logger().fatal(
+            f"{name}: axis size declarations must be passed with the tensor at capture "
+            "and cannot change afterwards; recapture the node to change them",
+            error_type=ValueError,
+        )
 
 
 def validate_declared_sizes(desc, shape, name):
