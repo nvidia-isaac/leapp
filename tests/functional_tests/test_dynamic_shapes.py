@@ -1145,9 +1145,7 @@ def test_set_semantics_replaces_metadata_but_not_axis_sizes(dynamic_session):
     annotate.set_semantics(
         "node",
         inputs=[
-            TensorSemantics(
-                "x", kind=Kind.JOINT_POSITION, axes=[Axis(size=(4, 16, 2))]
-            )
+            TensorSemantics("x", kind=Kind.JOINT_POSITION, axes=[Axis(size=(4, 16, 2))])
         ],
     )
     leapp.compile_graph(visualize=False, validate=False)

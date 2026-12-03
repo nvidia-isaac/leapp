@@ -498,7 +498,7 @@ See :doc:`/semantics/usage` for examples.
 * ``node_name`` defaults to the function name. ``export_with`` and
   ``backend_params`` select the backend and its options.
 * Uses the function signature for inputs and the return value for outputs.
-  Unpassed tensor-valued defaults become node-local constants.
+  Tensor-valued defaults that are not passed become node-local constants.
 * An argument may be a ``TensorSemantics``. Its name becomes the port name, its
   metadata (including variable axes) is recorded, and the function receives
   the tensor. See :ref:`variable-dimensions`.

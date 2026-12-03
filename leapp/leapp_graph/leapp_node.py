@@ -420,8 +420,10 @@ class LeappNode:
         semantics.validate_shape(description.shape)
         contract = get_shape_contract(description)["shape"]
         for index, axis in enumerate(semantics.axes or []):
-            if axis is not None and axis.names is not None and isinstance(
-                contract[index], str
+            if (
+                axis is not None
+                and axis.names is not None
+                and isinstance(contract[index], str)
             ):
                 raise ValueError(
                     f"'{description.declared_name}': variable axis {index} cannot "
