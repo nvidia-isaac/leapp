@@ -105,7 +105,12 @@ def export_shape_program(node, module=None) -> torch.export.ExportedProgram:
         )
     from leapp.backends.export_backend import prepare_tensors_for_export
 
-    values = tuple(prepare_tensors_for_export([d.value for d in node.inputs]))
+    # ExecuTorch reads inputs in the layout of the examples, and its runtime
+    # passes contiguous tensors.
+    values = tuple(
+        value.contiguous() if isinstance(value, torch.Tensor) else value
+        for value in prepare_tensors_for_export([d.value for d in node.inputs])
+    )
     # Legacy ONNX uses this program's bounds and checks its saved interface separately.
     kwargs = {}
     if (
@@ -287,7 +292,7 @@ def prepare_shape_contracts(node):
         for d in node.inputs
         for size in get_shape_contract(d)["shape"]
     ):
-        if node.backend in {"executorch", "jit-script", "jit-trace"}:
+        if node.backend in {"jit-script", "jit-trace"}:
             # That backend exports the captured shapes only.
             _get_logger().fatal(
                 f"{node.name}: variable axes are unsupported by the {node.backend} "

@@ -5,6 +5,7 @@
 
 """Variable dimensions through export, serialization, and runtime inference."""
 
+import importlib.util
 import math
 import os
 import subprocess
@@ -22,6 +23,11 @@ from leapp import Axis, InferenceManager, TensorSemantics, annotate
 from leapp.backends.export_backend import ExportBackend
 from leapp.export_manager import ExportManager
 from leapp.leapp import _MANAGER
+
+# The ExecuTorch backend refuses an older torch when it is imported.
+HAS_EXECUTORCH = importlib.util.find_spec("executorch") is not None and tuple(
+    int(part) for part in torch.__version__.split(".")[:2]
+) >= (2, 15)
 
 
 @pytest.mark.parametrize(
@@ -217,12 +223,29 @@ def _compile_image_pipeline(path):
     return InferenceManager(str(path))
 
 
-@pytest.mark.parametrize("backend", ["pt2", "onnx-dynamo", "onnx-torchscript"])
+@pytest.mark.parametrize(
+    "backend",
+    [
+        "pt2",
+        "onnx-dynamo",
+        "onnx-torchscript",
+        pytest.param(
+            "executorch",
+            marks=pytest.mark.skipif(
+                not HAS_EXECUTORCH, reason="needs ExecuTorch and torch 2.15"
+            ),
+        ),
+    ],
+)
 @pytest.mark.parametrize("device", ["cpu", "cuda"], indirect=True)
 def test_exported_models_accept_different_input_shapes(
     device, dynamic_session, backend
 ):
-    """Check saved backend artifacts on sizes never used for capture."""
+    """Check saved backend artifacts on sizes never used for capture.
+
+    ExecuTorch uses its default XNNPACK delegate. The capture example is
+    transposed, since ExecuTorch reads inputs in the exported layout.
+    """
 
     if device == "cuda" and backend.startswith("onnx"):
         assert "CUDAExecutionProvider" in ort.get_available_providers()
@@ -238,7 +261,7 @@ def test_exported_models_accept_different_input_shapes(
         "pairs",
         TensorSemantics(
             "x",
-            torch.arange(16, dtype=torch.float32, device=device).reshape(2, 8),
+            torch.arange(16, dtype=torch.float32, device=device).reshape(8, 2).t(),
             axes=[
                 None,
                 Axis(size=(4, 32, 2)),
@@ -587,12 +610,6 @@ def _state_sized_by_variable_input(x):
     annotate.output_tensors("node", {"y": updated * 2}, export_with="pt2")
 
 
-def _with_executorch_backend(x):
-    annotate.output_tensors("node", {"y": x * 2}, export_with="pt2")
-    # ExecuTorch is an optional install; the rejection reads the backend name.
-    _MANAGER.get_nodes()["node"].backend = "executorch"
-
-
 def _numpy_size_read_with_legacy_onnx(x):
     sorted_x = np.sort(x.numpy(), axis=1)
     annotate.output_tensors("node", {"y": sorted_x}, export_with="onnx-torchscript")
@@ -601,11 +618,6 @@ def _numpy_size_read_with_legacy_onnx(x):
 @pytest.mark.parametrize(
     "finish,error",
     [
-        pytest.param(
-            _with_executorch_backend,
-            "unsupported by the executorch export backend",
-            id="executorch-backend",
-        ),
         pytest.param(
             _numpy_size_read_with_legacy_onnx,
             "onnx-torchscript backend freezes",
@@ -784,6 +796,44 @@ def test_dynamo_preserves_aliased_inputs_and_outputs(dynamic_session, caplog):
             torch.testing.assert_close(actual[f"aliases/{name}"], expected)
     with pytest.raises(ValueError, match="must follow step"):
         manager({port: _camera_frame(6, 8)})
+
+
+@pytest.mark.skipif(
+    not (HAS_EXECUTORCH and torch.cuda.is_available()),
+    reason="needs ExecuTorch, torch 2.15 and a CUDA GPU",
+)
+@pytest.mark.parametrize("fixes_size", [False, True], ids=["softmax", "topk"])
+def test_executorch_cuda_checks_lowered_capacity(dynamic_session, fixes_size):
+    """The cuda delegate runs variable sizes unless its lowering fixes one.
+
+    Around topk the delegate keeps the captured size without an error, and the
+    program returns wrong values for smaller inputs. Only the lowered program's
+    capacity shows it, so compilation checks that.
+    """
+
+    def compute(x):
+        return torch.topk(x, 2, dim=1).values if fixes_size else x.softmax(dim=1)
+
+    x = annotate.input_tensors(
+        "node",
+        TensorSemantics("x", torch.rand(2, 8), axes=[None, Axis(size=(2, 32))]),
+    )
+    annotate.output_tensors(
+        "node",
+        {"y": compute(x)},
+        export_with="executorch",
+        backend_params={"delegate": "cuda"},
+    )
+    leapp.stop()
+    if fixes_size:
+        with pytest.raises(ValueError, match="cannot hold its largest declared shape"):
+            leapp.compile_graph(visualize=False, validate=False)
+        return
+    leapp.compile_graph(visualize=False, validate=True, strict=True)
+    manager = InferenceManager(str(dynamic_session))
+    for length in (2, 12, 32):
+        fresh = torch.rand(2, length)
+        torch.testing.assert_close(manager({"node/x": fresh})["node/y"], compute(fresh))
 
 
 @pytest.mark.parametrize("backend", ["pt2", "onnx-dynamo"])

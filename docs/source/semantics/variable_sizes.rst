@@ -186,10 +186,12 @@ Limits
 When exporting a model, ``compile_graph()`` rejects a node with variable
 dimensions that has:
 
-* a TorchScript backend (``jit``, ``jit-script``, ``jit-trace``) or
-  ``executorch``. Use ``pt2``,
-  ``onnx-dynamo`` or ``onnx-torchscript`` for variable sizes; see
-  :ref:`export-variable-sizes`;
+* a TorchScript backend (``jit``, ``jit-script``, ``jit-trace``). Use ``pt2``,
+  ``onnx-dynamo``, ``onnx-torchscript`` or ``executorch`` for variable sizes;
+  see :ref:`export-variable-sizes`;
+* an ``executorch`` program that cannot hold the largest declared size. The
+  ``cuda`` delegate fixes the captured size around ``topk``, for example. Use
+  the ``xnnpack`` delegate or another backend for that node;
 * a Warp input or output when exporting a model. Variable-size Warp kernel
   export is not supported yet;
 * an indexed assignment (``y[:, 0] = value``, ``y[mask] = value``) or

@@ -68,10 +68,15 @@ Backend support differs from fixed-shape export:
    * - ``onnx`` / ``onnx-dynamo``
      - Supported
    * - ``onnx-torchscript``
-     - Supported
+     - Supported, except NumPy functions that use a length internally, such as
+       ``np.sort``.
+   * - ``executorch``
+     - Supported. Compilation rejects a node whose lowered program cannot hold
+       its largest declared size, as the ``cuda`` delegate produces around
+       ``topk``.
    * - ``None``
      - Saves declared sizes for Torch, NumPy and Warp ports; no model is exported.
-   * - ``jit`` / ``jit-script`` / ``jit-trace``, ``executorch``
+   * - ``jit`` / ``jit-script`` / ``jit-trace``
      - Rejected when a node's input or output dimension is variable.
 
 Variable-size model exports support Torch and NumPy ports with fixed rank.
