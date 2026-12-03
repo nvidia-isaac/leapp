@@ -1794,7 +1794,9 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     torch.tensor([-1.75, 4.5, 2.25]),
                     torch.tensor([7.0, -1.5, 0.25]),
                 ):
-                    actual = manager.run_policy({"constructor/x": fresh})
+                    device = manager.nodes["constructor"].device
+                    actual = manager.run_policy({"constructor/x": fresh.to(device)})
+                    actual = {key: value.cpu() for key, value in actual.items()}
                     torch.testing.assert_close(
                         actual["constructor/tensor"], fresh.double()
                     )
@@ -1871,9 +1873,11 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 for a, b in ((3.0, 5.0), (-2.0, 7.0)):
                     fresh_x = torch.arange(24.0).reshape(1, 2, 1, 3, 4) + a
                     fresh_y = torch.full_like(fresh_x, b)
+                    device = manager.nodes["tiles"].device
                     actual = manager.run_policy(
-                        {"tiles/x": fresh_x, "tiles/y": fresh_y}
+                        {"tiles/x": fresh_x.to(device), "tiles/y": fresh_y.to(device)}
                     )
+                    actual = {key: value.cpu() for key, value in actual.items()}
                     for key, expected in compute(fresh_x, fresh_y).items():
                         torch.testing.assert_close(
                             actual[f"tiles/{key}"], expected, rtol=0, atol=0
@@ -1920,9 +1924,11 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     fresh = values + 7
                     expected = torch.ones(8, 3, dtype=torch.bool)
                     expected[padding, :] = False
+                    device = manager.nodes["mask"].device
                     actual = manager.run_policy(
-                        {"mask/x": fresh, "mask/padding": padding}
+                        {"mask/x": fresh.to(device), "mask/padding": padding.to(device)}
                     )
+                    actual = {key: value.cpu() for key, value in actual.items()}
                     torch.testing.assert_close(actual["mask/valid"], expected)
                     torch.testing.assert_close(
                         actual["mask/weighted"], fresh * expected
