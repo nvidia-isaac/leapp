@@ -627,7 +627,7 @@ class TracedTensorNode(LeappNode):
             if name not in surviving.aliases:
                 surviving.aliases.append(name)
             merge_alias_axis_lengths(surviving, semantics, name)
-            self._remember_axis_lengths([surviving], is_input=True)
+            self._index_declared_ports([surviving], is_input=True)
             if isinstance(data, TracedData):
                 # Rebind the object the caller holds rather than returning a new
                 # carrier. A buffer promoted in place stays the same object on

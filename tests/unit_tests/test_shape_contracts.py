@@ -242,35 +242,18 @@ def test_alias_axis_sizes_use_their_intersection(first, second, expected):
 
 
 @pytest.mark.parametrize(
-    "contract_version,changes,error",
+    "changes,error",
     [
         pytest.param(
-            3, {}, "Unsupported shape contract version 3", id="unknown-version"
+            {"axes": [None, None]}, "requires an axis size range", id="missing-size"
         ),
         pytest.param(
-            1,
-            {"axes": [None, {"size": [4, 32, 2]}]},
-            "require shape contract version 2",
-            id="step-under-version-1",
-        ),
-        pytest.param(
-            None, {}, "require shape contract version 1 or 2", id="missing-version"
-        ),
-        pytest.param(
-            1, {"axes": [None, None]}, "requires an axis size range", id="missing-size"
-        ),
-        pytest.param(
-            2, {"axes": [None, {"size": [4, 32, 0]}]}, "step > 0", id="invalid-step"
+            {"axes": [None, {"size": [4, 32, 0]}]}, "step > 0", id="invalid-step"
         ),
     ],
 )
-def test_loader_rejects_invalid_size_contracts(
-    tmp_path, contract_version, changes, error
-):
+def test_loader_rejects_invalid_size_contracts(tmp_path, changes, error):
     """Malformed public shapes fail before model loading or negative-size allocation."""
-    system = {}
-    if contract_version is not None:
-        system["shape contract version"] = contract_version
     port = {
         "name": "x",
         "dtype": "float32",
@@ -282,7 +265,7 @@ def test_loader_rejects_invalid_size_contracts(
     bundle = {
         "models": {"node": {"inputs": [port], "outputs": [], "parameters": {}}},
         "pipeline": {},
-        "system information": system,
+        "system information": {},
     }
     path = tmp_path / "bundle.yaml"
     path.write_text(yaml.safe_dump(bundle))
@@ -391,19 +374,16 @@ def test_connections_require_domain_containment(offered, accepted, error):
             },
         }
 
-    source, target = contract(offered), contract(accepted)
-    arguments = {
-        "source_name": "producer/out",
-        "source_shape": source["shape"],
-        "source_dtype": torch.float32,
-        "target_name": "consumer/in",
-        "target_shape": target["shape"],
-        "target_dtype": torch.float32,
-        "source_contract": source,
-        "target_contract": target,
-    }
+    arguments = (
+        "producer/out",
+        contract(offered),
+        torch.float32,
+        "consumer/in",
+        contract(accepted),
+        torch.float32,
+    )
     if error:
         with pytest.raises(ValueError, match="input does not encompass output"):
-            validate_connection_compatibility(**arguments)
+            validate_connection_compatibility(*arguments)
     else:
-        validate_connection_compatibility(**arguments)
+        validate_connection_compatibility(*arguments)

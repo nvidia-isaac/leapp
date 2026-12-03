@@ -400,6 +400,9 @@ def prepare_tensors_for_export(tensors):
 
 
 class ExportBackend(abc.ABC):
+    # Whether the saved model accepts the sizes declared by variable axes.
+    supports_variable_shapes = True
+
     def __init__(self, node_context, backend_params=None):
         self.node_context = node_context
         if backend_params is None:
@@ -410,6 +413,12 @@ class ExportBackend(abc.ABC):
         self.compiled_model = None
         self.compiled_module = None
         self.runtime_device = None
+
+    def export_kwargs(self):
+        """Keyword arguments this backend passes to ``torch.export.export``."""
+        if "strict" in self.backend_params:
+            return {"strict": self.backend_params["strict"]}
+        return {}
 
     def _verify_model_location_and_get_hash(self, model_path):
         if not os.path.exists(model_path):

@@ -37,6 +37,7 @@ from leapp.utils.shape_contracts import (
     build_declared_shape_contract,
     has_variable_axis_declaration,
     has_variable_inputs,
+    validate_declared_sizes,
     validate_shape_contract,
 )
 
@@ -93,8 +94,9 @@ class LeappNode:
         self.output_formats = []
         # trimmed inputs are inputs that are not used in the computation or directly returned as output
         self.trimmed_inputs = set()
-        # Keep declarations after pruning or filling the tensor sample cache.
-        self._axis_length_contracts = {}
+        # Ports with axis size declarations by (is_input, alias); kept after
+        # pruning so a re-entry still checks a pruned input's sizes.
+        self._declared_ports = {}
         # caller identities track which call sites created this node's inputs
         self._caller_identities = set()
 
@@ -365,7 +367,7 @@ class LeappNode:
                 torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
             ]
         self._validate_and_add_to_list(io_descriptions, self.outputs, self.name)
-        self._remember_axis_lengths(io_descriptions, is_input=False)
+        self._index_declared_ports(io_descriptions, is_input=False)
         for desc in io_descriptions:
             # An output is its own source. The name was just proven unique on
             # this node, which is what makes it usable as the port identity.
@@ -385,20 +387,16 @@ class LeappNode:
                 torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
             ]
         self._validate_and_add_to_list(io_descriptions, self.inputs, self.name)
-        self._remember_axis_lengths(io_descriptions, is_input=True)
+        self._index_declared_ports(io_descriptions, is_input=True)
         # used to rebuild the nested i/o
         self.input_formats.append(input_format)
         return io_descriptions
 
-    def _remember_axis_lengths(self, descriptions, *, is_input):
+    def _index_declared_ports(self, descriptions, *, is_input):
         for desc in descriptions:
-            if not has_variable_axis_declaration(desc):
-                continue
-            contract = build_declared_shape_contract(
-                desc, self.name, only_declared=True
-            )
-            for name in desc.aliases:
-                self._axis_length_contracts[is_input, name] = contract
+            if has_variable_axis_declaration(desc):
+                for name in desc.aliases:
+                    self._declared_ports[is_input, name] = desc
 
     def state_feedback_pairs(self):
         """Input/output description pairs this node feeds back into itself.
@@ -427,14 +425,14 @@ class LeappNode:
         """
         io_descriptions, _ = describe_io(io_name, raw_io_name, io_value)
         for io_description in io_descriptions:
-            contract = self._axis_length_contracts.get(
+            declared = self._declared_ports.get(
                 (current_io_list is self.inputs, io_description.name_str)
             )
-            if contract is not None:
-                validate_shape_contract(
-                    contract,
+            if declared is not None:
+                validate_declared_sizes(
+                    declared,
                     io_description.shape,
-                    name=f"{self.name}/{io_description.name_str}",
+                    f"{self.name}/{io_description.name_str}",
                 )
             if io_description.name_str in self.trimmed_inputs:
                 # we skip validation for inputs that are not used in the model
@@ -463,8 +461,7 @@ class LeappNode:
             current_io_description_dict = io_description.dict()
             current_io_description_dict["name"] = existing_io_description.name
 
-            dynamic_reentry = has_variable_inputs(self)
-            if dynamic_reentry:
+            if has_variable_inputs(self):
                 # Output and inherited-input contracts are inferred at compile time;
                 # cached samples are checked against those final contracts there.
                 if (

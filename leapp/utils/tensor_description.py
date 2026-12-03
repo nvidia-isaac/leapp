@@ -116,6 +116,8 @@ class TensorDescription:
         dtype, shape = TensorDescription.get_shape_and_dtype(value)
 
         self._aliases = [name]
+        # Each alias's own axis size declarations, recorded once aliases merge.
+        self.alias_axis_bounds = {}
         # Capture-only Python identifier, assigned once when registered as an
         # FX input. Public names and aliases remain unchanged.
         self.fx_name = None
@@ -246,31 +248,18 @@ class ParameterFormat:
 
 def validate_connection_compatibility(
     source_name,
-    source_shape,
+    source_contract,
     source_dtype,
     target_name,
-    target_shape,
+    target_contract,
     target_dtype,
-    *,
-    source_contract=None,
-    target_contract=None,
 ):
-    """Validate shape and dtype compatibility for a single pipeline edge."""
-    source_contract = (
-        source_contract
-        if source_contract is not None
-        else {"shape": list(source_shape)}
-    )
-    target_contract = (
-        target_contract
-        if target_contract is not None
-        else {"shape": list(target_shape)}
-    )
+    """Validate that a pipeline edge's input admits every shape and dtype its output gives."""
     if len(source_contract["shape"]) != len(target_contract["shape"]):
         _get_logger().fatal(
             f"Shape mismatch in pipeline connection (rank): "
-            f"{source_name} {tuple(source_shape)} -> "
-            f"{target_name} {tuple(target_shape)}",
+            f"{source_name} {source_contract['shape']} -> "
+            f"{target_name} {target_contract['shape']}",
             error_type=ValueError,
         )
 

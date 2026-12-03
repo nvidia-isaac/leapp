@@ -313,9 +313,8 @@ be returned or published.
 ----------------------
 
 Export provenance. Use this for debugging compatibility, support reports, and
-reproducibility. ``shape contract version`` also gates runtime interpretation
-of variable-size ports. Other fields describe the export environment and can
-support compatibility checks for LEAPP, PyTorch, Python, CUDA, or OS versions.
+reproducibility. The fields describe the export environment and can support
+compatibility checks for LEAPP, PyTorch, Python, CUDA, or OS versions.
 
 Semantic Fields
 ===============
@@ -400,13 +399,9 @@ Inferred output bounds may start at 0 for empty results, although Python
 ``InferenceManager`` checks each port against its own bounds and step.
 The YAML does not require dimensions on different ports to have equal lengths.
 
-Variable dimensions use config version ``1.5``. A bundle that uses them also
-writes a ``shape contract version`` under ``system information``: ``1`` for
-bounds and ``2`` when any size range has a step. Bundles without variable
-dimensions have no ``shape contract version``.
-
-``InferenceManager`` refuses to load variable shapes without a supported
-contract version or matching axis size bounds.
+Variable dimensions need config version ``1.5`` or newer.
+``InferenceManager`` refuses to load a ``-1`` dimension without an axis size
+range.
 
 ``spatial``
 -----------

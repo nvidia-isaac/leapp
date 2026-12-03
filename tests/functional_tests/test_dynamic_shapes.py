@@ -80,7 +80,6 @@ def test_axis_size_survives_connected_reload(dynamic_session, backend, size, cap
     assert port["shape"] == [2, -1]
     assert "example_shape" not in port
     assert port["axes"][0]["names"] == ["left", "right"]
-    assert bundle["system information"]["shape contract version"] == 2
     external = port["axes"][1]
     inherited = bundle["models"]["shift"]["inputs"][0]["axes"][1]
     assert external == {"size": [minimum, maximum, step]}
@@ -566,9 +565,9 @@ def test_derived_output_dimension_is_enforced_downstream(dynamic_session):
     assert produced["axes"][1] == {"size": [3, 65, 2]}
     assert consumed["axes"] == produced["axes"]
     assert bundle["models"]["halve"]["outputs"][0]["axes"][1] == {"size": [1, 32]}
-    system = bundle["system information"]
-    assert system["shape contract version"] == 2
-    assert system["leapp config version"] == leapp.__config_version__
+    assert (
+        bundle["system information"]["leapp config version"] == leapp.__config_version__
+    )
 
     manager = InferenceManager(str(dynamic_session))
     for length in (4, 11, 32):
@@ -932,7 +931,6 @@ def test_variable_ports_without_backend_save_declared_sizes(dynamic_session, lib
     leapp.stop()
     leapp.compile_graph(visualize=False, validate=True, strict=True)
     bundle = yaml.safe_load(dynamic_session.read_text())
-    assert bundle["system information"]["shape contract version"] == 2
     node = bundle["models"]["node"]
     assert node["parameters"]["model_path"] is None
     assert node["inputs"][0]["shape"] == [-1]

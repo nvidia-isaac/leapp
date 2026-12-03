@@ -112,19 +112,12 @@ def export_shape_program(node, module=None) -> torch.export.ExportedProgram:
         for value in prepare_tensors_for_export([d.value for d in node.inputs])
     )
     # Legacy ONNX uses this program's bounds and checks its saved interface separately.
-    kwargs = {}
-    if (
-        node.backend == "exported-program"
-        and "strict" in node.export_backend.backend_params
-    ):
-        kwargs["strict"] = node.export_backend.backend_params["strict"]
-    dynamic_shapes = build_torch_dynamic_shapes(node)
     try:
         program = torch.export.export(
             (node.m if module is None else module).eval(),
             values,
-            dynamic_shapes=dynamic_shapes,
-            **kwargs,
+            dynamic_shapes=build_torch_dynamic_shapes(node),
+            **node.export_backend.export_kwargs(),
         )
     # torch.export reports constraint failures through several exception types.
     except Exception as exc:  # noqa: BLE001 -- exporter constraint exceptions vary by Torch version
@@ -170,6 +163,10 @@ def _infer_output_bounds(node, program):
             lower = sympy.ceiling((minimum - offset) / coefficient)
             upper = sympy.floor((maximum - offset) / coefficient)
             compiler = program.range_constraints.get(root)
+            # torch.export assumes variable sizes are at least 2 (0/1
+            # specialization), so a lower bound raised to at most 2 is its
+            # default, not a requirement of the model. Bounds are in units of
+            # the root symbol, so with a step this tolerates a larger raise.
             if compiler is not None and (
                 (compiler.lower > 2 and compiler.lower > lower)
                 or compiler.upper < upper
@@ -292,8 +289,7 @@ def prepare_shape_contracts(node):
         for d in node.inputs
         for size in get_shape_contract(d)["shape"]
     ):
-        if node.backend in {"jit-script", "jit-trace"}:
-            # That backend exports the captured shapes only.
+        if not node.export_backend.supports_variable_shapes:
             _get_logger().fatal(
                 f"{node.name}: variable axes are unsupported by the {node.backend} "
                 "export backend",

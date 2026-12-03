@@ -106,12 +106,6 @@ def serialize_shape_axes(desc, axes):
     return axes
 
 
-def declares_variable_axis(description) -> bool:
-    """Whether a serialized shape marks a variable dimension with -1."""
-    shape = description["shape"]
-    return -1 in (json.loads(shape) if isinstance(shape, str) else shape)
-
-
 def parse_shape_contract(description) -> ShapeContract:
     """Read per-port bounds; local symbols are never shared between ports."""
     raw_shape = description["shape"]
@@ -143,24 +137,9 @@ def parse_shape_contract(description) -> ShapeContract:
     return result
 
 
-def get_shape_contract_version(specifications: list[ShapeContract]) -> int:
-    """Return 2 when a public size range uses a step, else 1."""
-    return (
-        2
-        if any(
-            "step" in bounds
-            for s in specifications
-            for bounds in s.get("dimension_ranges", {}).values()
-        )
-        else 1
-    )
-
-
-def build_declared_shape_contract(
-    desc, prefix: str, *, only_declared: bool = False
-) -> ShapeContract:
-    """Build axis length constraints, optionally ignoring undeclared dimensions."""
-    shape = [None] * len(desc.shape) if only_declared else list(desc.shape)
+def build_declared_shape_contract(desc, prefix: str) -> ShapeContract:
+    """Build axis length constraints from the port's declarations."""
+    shape = list(desc.shape)
     ranges: dict[str, DimensionRange] = {}
     for i, axis in enumerate(getattr(desc.semantics, "axes", None) or []):
         if axis is None or not axis.is_variable:
@@ -190,23 +169,25 @@ def validate_shape_contract(contract, actual, *, name="tensor"):
             f"{name}: expected rank {len(contract['shape'])}, got {len(actual)}"
         )
     for index, (dimension, size) in enumerate(zip(contract["shape"], actual)):
-        if dimension is None:
-            continue
         if isinstance(dimension, int):
             if size != dimension:
                 raise ValueError(
                     f"{name}: expected fixed dimension {dimension}, got {size}"
                 )
-            continue
-        minimum, maximum, step = size_bounds(contract, index)
-        if not minimum <= size <= maximum:
-            raise ValueError(
-                f"{name}: dimension {index} must be in [{minimum}, {maximum}], got {size}"
-            )
-        if (size - minimum) % step:
-            raise ValueError(
-                f"{name}: dimension {index} must follow step {step} from {minimum}, got {size}"
-            )
+        else:
+            _check_size(name, index, size, size_bounds(contract, index))
+
+
+def _check_size(name, index, size, bounds):
+    minimum, maximum, step = bounds
+    if not minimum <= size <= maximum:
+        raise ValueError(
+            f"{name}: dimension {index} must be in [{minimum}, {maximum}], got {size}"
+        )
+    if (size - minimum) % step:
+        raise ValueError(
+            f"{name}: dimension {index} must follow step {step} from {minimum}, got {size}"
+        )
 
 
 def get_max_shape(specification):
@@ -269,10 +250,9 @@ def merge_alias_axis_lengths(desc, semantics, alias):
         if previous is None and semantics is not None:
             desc.init_semantics(replace(semantics, name=None))
         return
-    declarations = dict(
-        getattr(desc, "_axis_length_declarations", {name: old for name in desc.aliases})
-    )
-    declarations[alias] = new
+    for name in desc.aliases:
+        desc.alias_axis_bounds.setdefault(name, old)
+    desc.alias_axis_bounds[alias] = new
     axes = list(getattr(previous, "axes", None) or [None] * len(desc.shape))
     for index, incoming in enumerate(getattr(semantics, "axes", None) or []):
         if incoming is None or not incoming.is_variable:
@@ -308,7 +288,6 @@ def merge_alias_axis_lengths(desc, semantics, alias):
             previous if previous is not None else semantics, axes=axes, name=desc.name
         )
     )
-    desc._axis_length_declarations = declarations
 
 
 def validate_reentry_variable_axes(metadata, descriptions):
@@ -321,7 +300,7 @@ def validate_reentry_variable_axes(metadata, descriptions):
             current = metadata.get(name)
             if current is None:
                 continue
-            old = getattr(desc, "_axis_length_declarations", {}).get(
+            old = desc.alias_axis_bounds.get(
                 name, _declared_axis_bounds(desc.semantics)
             )
             new = _declared_axis_bounds(current)
@@ -330,3 +309,13 @@ def validate_reentry_variable_axes(metadata, descriptions):
                     f"{name}: length declarations changed on re-entry; recapture the node",
                     error_type=ValueError,
                 )
+
+
+def validate_declared_sizes(desc, shape, name):
+    """Check a shape against the port's declared sizes, merged across aliases."""
+    declared = _declared_axis_bounds(desc.semantics)
+    if declared and len(declared) != len(shape):
+        raise ValueError(f"{name}: expected rank {len(declared)}, got {len(shape)}")
+    for index, bounds in enumerate(declared):
+        if bounds is not None:
+            _check_size(name, index, shape[index], bounds)

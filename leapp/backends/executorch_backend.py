@@ -290,14 +290,13 @@ class ExecuTorchExportBackend(ExportBackend):
                         error_type=RuntimeError,
                     )
 
-        export_kwargs = {}
-        if "strict" in self.backend_params:
-            export_kwargs["strict"] = self.backend_params["strict"]
         # With variable dimensions, lower the program exported for their ranges.
         exported_program = getattr(self.node_context, "shape_program", None)
         variable = exported_program is not None
         if not variable:
-            exported_program = torch.export.export(m, input_values, **export_kwargs)
+            exported_program = torch.export.export(
+                m, input_values, **self.export_kwargs()
+            )
         # Move the exported program rather than the module, which can hold the
         # user's own submodules. XNNPACK reads weights as host memory, so a weight
         # captured on the GPU would crash it. With autograd on, a buffer that
