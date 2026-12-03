@@ -259,24 +259,17 @@ class TensorSemantics:
         if self.axes is not None:
             if not isinstance(self.axes, list):
                 raise TypeError("axes must be a list or None")
-            _, shape = value_to_name_and_shape(
-                self.ref.tensor if isinstance(self.ref, TracedData) else self.ref
-            )
-            if len(self.axes) != len(shape):
-                raise ValueError("axes must have one entry per tensor dimension")
-            for size, axis in zip(shape, self.axes):
+            for axis in self.axes:
                 if axis is None:
                     continue
                 if not isinstance(axis, Axis):
                     raise TypeError("axes entries must be Axis or None")
-                if axis.is_variable:
-                    axis.validate_length(size)
-                if axis.names is not None and len(axis.names) != size:
-                    raise ValueError("Axis label count must match its tensor dimension")
             if sum(a is not None and a.kind == AxisKind.TIME for a in self.axes) > 1:
                 raise ValueError("A tensor may contain at most one time axis")
             if self.ref is not None:
-                _, shape = value_to_name_and_shape(self.ref)
+                _, shape = value_to_name_and_shape(
+                    self.ref.tensor if isinstance(self.ref, TracedData) else self.ref
+                )
                 self.validate_shape(shape)
 
     def validate_shape(self, shape):
@@ -286,7 +279,11 @@ class TensorSemantics:
         if len(self.axes) != len(shape):
             raise ValueError("axes must have one entry per tensor dimension")
         for size, axis in zip(shape, self.axes):
-            if axis is not None and axis.names is not None and len(axis.names) != size:
+            if axis is None:
+                continue
+            if axis.is_variable:
+                axis.validate_length(size)
+            if axis.names is not None and len(axis.names) != size:
                 raise ValueError("Axis label count must match its tensor dimension")
 
     def to_dict(self) -> Dict[str, Any]:

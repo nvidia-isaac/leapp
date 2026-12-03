@@ -36,9 +36,11 @@ from leapp.leapp_graph.custom_operator_registry.warp_operator.bundle import (
 from leapp.utils.logging import _get_logger
 from leapp.utils.shape_contracts import (
     build_declared_shape_contract,
+    get_shape_contract,
     has_variable_axis_declaration,
     has_variable_inputs,
     validate_declared_sizes,
+    validate_unchanged_axis_sizes,
     validate_shape_contract,
 )
 
@@ -172,7 +174,7 @@ class LeappNode:
         descriptions = {}
         for direction in ("inputs", "outputs"):
             descriptions[direction] = [
-                {**port.dict(), **self.get_port_semantics(direction, port)}
+                port.dict(semantics=self.get_port_semantics(direction, port))
                 for port in getattr(self, direction)
             ]
 
@@ -368,6 +370,7 @@ class LeappNode:
                         f"Invalid {direction[:-1]} port name {name!r} for node {self.name!r}. "
                         "To predefine semantics, pass allow_unregistered_ports=True."
                     )
+                validate_unchanged_axis_sizes(port, name, semantics)
                 name = port.declared_name if port is not None else name
                 if name in seen:
                     raise ValueError(f"Duplicate {direction} semantics for '{name}'")
@@ -415,6 +418,15 @@ class LeappNode:
             return None
         semantics = matches[0]
         semantics.validate_shape(description.shape)
+        contract = get_shape_contract(description)["shape"]
+        for index, axis in enumerate(semantics.axes or []):
+            if axis is not None and axis.names is not None and isinstance(
+                contract[index], str
+            ):
+                raise ValueError(
+                    f"'{description.declared_name}': variable axis {index} cannot "
+                    "have fixed exhaustive names"
+                )
         return semantics
 
     def get_port_semantics(self, direction, description):
@@ -465,6 +477,7 @@ class LeappNode:
             output_name, raw_output_name, output_value
         )
         self._record_semantics(io_descriptions, semantics, "outputs")
+        self._record_declared_sizes(io_descriptions, "outputs")
         for desc in io_descriptions:
             desc.cached_values = [
                 torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
@@ -485,6 +498,7 @@ class LeappNode:
             input_name, raw_input_name, input_value
         )
         self._record_semantics(io_descriptions, semantics, "inputs")
+        self._record_declared_sizes(io_descriptions, "inputs")
         for desc in io_descriptions:
             desc.cached_values = [
                 torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
@@ -494,6 +508,20 @@ class LeappNode:
         # used to rebuild the nested i/o
         self.input_formats.append(input_format)
         return io_descriptions
+
+    def _record_declared_sizes(self, descriptions, direction):
+        """Keep the capture-time declaration on the port for its size contract.
+
+        Size bounds are port structure; later metadata updates go only to the
+        node's semantic map and cannot change them. Ports without size
+        declarations carry no semantics.
+        """
+        for desc in descriptions:
+            declared = self._semantics[direction].get(desc.declared_name)
+            if declared is not None and any(
+                axis is not None and axis.is_variable for axis in declared.axes or []
+            ):
+                desc.init_semantics(copy(declared))
 
     def _index_declared_ports(self, descriptions, *, is_input):
         for desc in descriptions:

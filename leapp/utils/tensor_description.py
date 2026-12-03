@@ -190,8 +190,12 @@ class TensorDescription:
 
         return dtype, shape
 
-    def dict(self, ignore_value=True) -> Dict[str, Any]:
-        """Convert to a dictionary for YAML serialization."""
+    def dict(self, ignore_value=True, semantics=None) -> Dict[str, Any]:
+        """Convert to a dictionary for YAML serialization.
+
+        ``semantics`` replaces this description's own semantic fields; nodes
+        pass the current entry from their semantic map.
+        """
         result = {
             "name": self.name,
             "dtype": self.dtype,
@@ -200,8 +204,9 @@ class TensorDescription:
         }
         if self.value is not None and not ignore_value:
             result["value"] = self.value
-        # Merge in all non-None semantic fields
-        for key, value in self.get_semantics().items():
+        if semantics is None:
+            semantics = self.get_semantics()
+        for key, value in semantics.items():
             if hasattr(value, "value"):  # Enum → serialize to its .value string
                 result[key] = value.value
             else:
