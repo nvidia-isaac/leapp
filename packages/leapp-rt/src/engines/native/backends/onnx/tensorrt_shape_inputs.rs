@@ -55,7 +55,13 @@ use ort::{
     value::{Outlet, Shape, SymbolicDimensions, Tensor, ValueType},
     AsPointer,
 };
-use std::{collections::HashMap, fs::File, io::Read, path::Path, ptr};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::File,
+    io::Read,
+    path::Path,
+    ptr,
+};
 
 /// Reserved prefix for rewritten inputs and their helper values.
 const PREFIX: &str = "__leapp_trt_shape_input_v1_";
@@ -75,8 +81,10 @@ fn private(name: &str) -> String {
 pub(super) struct ShapeInputs {
     /// Element count by bundle input position, for rewritten inputs.
     counts: Vec<Option<i64>>,
-    /// Declared dims by public input name, for rewritten inputs.
-    dims: HashMap<String, Vec<i64>>,
+    /// Declared dims by public input name, for rewritten inputs. `commit` adds
+    /// graph nodes in this order, and ORT names cached TensorRT engines after
+    /// the graph, so the order must be the same in every process.
+    dims: BTreeMap<String, Vec<i64>>,
 }
 
 impl ShapeInputs {
@@ -270,7 +278,7 @@ mod tests {
     fn profiles_and_bindings_follow_rewritten_inputs() {
         let inputs = ShapeInputs {
             counts: vec![Some(3), None, Some(101)],
-            dims: HashMap::from([
+            dims: BTreeMap::from([
                 ("grid".into(), vec![1, 3]),
                 ("ids".into(), vec![1, 101]),
                 ("scope:grid".into(), vec![2, 3]),
