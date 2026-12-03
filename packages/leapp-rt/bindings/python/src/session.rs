@@ -197,7 +197,7 @@ impl PySession {
         Ok(PyRunResult { inner: result })
     }
 
-    /// Run once on zero-filled inputs, keeping the feedback held before the call.
+    /// Run once on synthetic inputs, keeping the feedback held before the call.
     fn warmup(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.inner.warmup())
             .map_err(|e| binding_error(py, e))

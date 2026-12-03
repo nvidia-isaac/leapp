@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::dlpack::{DLManagedTensorVersioned, DLPackVersion, ManagedTensor};
+use crate::DataType;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
@@ -267,7 +268,7 @@ fn set_feedback_replaces_the_next_value() {
 }
 
 #[test]
-fn warmup_runs_zero_inputs_and_keeps_feedback() {
+fn warmup_runs_synthetic_inputs_and_keeps_feedback() {
     let (_directory, bundle) = open_fixture(include_str!("../fixtures/pipeline.yaml"));
     let graph = graph::Graph::new(&bundle).unwrap();
     let engine = Arc::new(CpuEngine::default());
@@ -286,11 +287,13 @@ fn warmup_runs_zero_inputs_and_keeps_feedback() {
     };
     let held = state(&session);
     session.warmup().unwrap();
-    assert_eq!(
-        engine.observations.lock().unwrap().last().unwrap(),
-        &[0.; 3]
-    );
-    // The run published a new next state; warmup restores the held tensor itself.
+    let synthetic = engine.observations.lock().unwrap().last().unwrap().clone();
+    assert!(synthetic.iter().all(|value| (-1. ..1.).contains(value)));
+    // The seeded values are fixed and distinct, so a nonzero input would have
+    // advanced the next state; warmup restores the held tensor itself.
+    assert!(synthetic[0] != 0. && synthetic[0] != synthetic[1]);
+    session.warmup().unwrap();
+    assert_eq!(engine.observations.lock().unwrap().last(), Some(&synthetic));
     assert_eq!(state(&session), held);
     let next = session.run(&ones).unwrap();
     assert_eq!(
@@ -330,5 +333,39 @@ fn warmup_runs_zero_inputs_and_keeps_feedback() {
         assert_eq!(error.code(), crate::ErrorCode::Unsupported);
         assert!(error.to_string().contains(message), "{error}");
         assert!(engine.observations.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn warmup_fill_writes_unit_range_floats_and_keeps_other_dtypes_zero() {
+    // An IEEE magnitude is below 1.0 exactly when its bits, without the sign,
+    // are below the encoding of 1.0.
+    for (dtype, width, one) in [
+        (DataType::Float64, 8, 0x3ff0_0000_0000_0000),
+        (DataType::Float32, 4, 0x3f80_0000),
+        (DataType::Float16, 2, 0x3c00),
+        (DataType::Bfloat16, 2, 0x3f80),
+    ] {
+        let mut bytes = vec![0; width * 64];
+        warmup::fill(dtype, &mut bytes, &mut 1);
+        let elements: Vec<u64> = bytes
+            .chunks_exact(width)
+            .map(|e| match width {
+                8 => u64::from_ne_bytes(e.try_into().unwrap()),
+                4 => u32::from_ne_bytes(e.try_into().unwrap()).into(),
+                _ => u16::from_ne_bytes(e.try_into().unwrap()).into(),
+            })
+            .collect();
+        let sign = 1_u64 << (width * 8 - 1);
+        assert!(elements.iter().all(|&e| e & !sign < one), "{dtype:?}");
+        assert!(
+            elements.iter().all(|&e| e != 0) && elements[0] != elements[1],
+            "{dtype:?}"
+        );
+    }
+    for dtype in [DataType::Bool, DataType::Int64, DataType::Uint8] {
+        let mut bytes = vec![0; 64];
+        warmup::fill(dtype, &mut bytes, &mut 1);
+        assert!(bytes.iter().all(|&byte| byte == 0), "{dtype:?}");
     }
 }

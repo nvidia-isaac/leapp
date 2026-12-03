@@ -120,7 +120,7 @@ impl SessionHandle {
             .run_into(inputs, outputs)
             .map_err(Error::Runtime)
     }
-    /// Run once on zero inputs under the run lock, keeping the prior feedback.
+    /// Run once on synthetic inputs under the run lock, keeping the prior feedback.
     pub fn warmup(&self) -> Result<(), Error> {
         self.session
             .lock()

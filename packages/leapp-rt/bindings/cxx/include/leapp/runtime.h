@@ -123,7 +123,8 @@ class Session {
   /// (node/port) with a copy of value, which must match its declared dtype and
   /// shape. Like a Run input, value must stay valid and ready until return.
   Status SetFeedback(std::string_view name, const DLTensor& value);
-  /// @brief Run once on zero-filled public inputs, discarding results and
+
+  /// @brief Run once on synthetic public inputs, discarding results and
   /// keeping the feedback held before the call.
   Status Warmup();
 

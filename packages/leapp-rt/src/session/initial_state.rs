@@ -106,26 +106,29 @@ fn zero_input(
         spec.shape.iter().all(|&dim| dim >= 0),
         "dynamic state input {port} requires an exported initial value"
     );
-    zeros(spec, location, engine)
+    host_tensor(spec, location, engine, |_| {})
 }
 
-/// A zero-filled tensor with the port's declared dtype and fully static shape.
-pub(super) fn zeros(
+/// A tensor with the port's declared dtype and fully static shape. `fill`
+/// writes its zeroed host bytes before they are copied to `location`.
+pub(super) fn host_tensor(
     spec: &PortSpec,
     location: MemoryLocation,
     engine: &dyn Engine,
+    fill: impl FnOnce(&mut [u8]),
 ) -> anyhow::Result<SharedTensor> {
     let mut size = usize::from(dl_dtype(spec.dtype).bits / 8);
     for &dim in &spec.shape {
         size = size
             .checked_mul(usize::try_from(dim)?)
-            .context("zero tensor size overflow")?;
+            .context("tensor size overflow")?;
     }
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(size)
-        .context("allocate zero tensor")?;
+        .context("allocate host tensor")?;
     bytes.resize(size, 0);
+    fill(&mut bytes);
     copy_initial(&bytes, spec.dtype, &spec.shape, location, engine)
 }
 

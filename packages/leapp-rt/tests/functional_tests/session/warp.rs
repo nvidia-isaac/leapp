@@ -47,7 +47,7 @@ fn warp_plugins_execute_through_sessions() {
                 .unwrap()
             };
             let mut session = open();
-            // Warmup runs the Warp node on zero inputs before the first real step.
+            // Warmup runs the Warp node on synthetic inputs before the first real step.
             session.warmup().unwrap();
             let x = placed(
                 &(0..12).map(|i| i as f32).collect::<Vec<_>>(),
