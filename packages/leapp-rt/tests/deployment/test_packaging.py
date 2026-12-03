@@ -10,6 +10,7 @@ import os
 from types import SimpleNamespace
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -428,6 +429,98 @@ class PackagingTests(unittest.TestCase):
                 manifest = (output / "pixi.toml").read_text()
                 self.assertIn('platform = "linux-aarch64", glibc = "2.39"', manifest)
                 self.assertIn('build = "habc_0"', manifest)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("bash"), "Linux bash")
+    def test_onnx_tensorrt_install_keeps_target_on_failure(self):
+        script = (
+            Path(__file__).resolve().parents[2] / "scripts/leapp-install-onnx-tensorrt"
+        )
+        # Fake pixi and ldd: pixi writes the workspace's environment as
+        # onnxruntime-ep-tensorrt would, and ldd reports the libraries.
+        fake_pixi = """#!/usr/bin/env bash
+set -eu
+manifest=$3
+cp "$manifest" "$LOG/manifest.toml"
+[[ $FAKE != pixi-fails ]] || exit 1
+env=$(dirname "$manifest")/.pixi/envs/default
+mkdir -p "$env/bin" "$env/lib/python3.12/site-packages/onnxruntime/capi"
+printf '#!/usr/bin/env bash\\necho "$@" > "$LOG/patchelf"\\n' > "$env/bin/patchelf"
+chmod +x "$env/bin/patchelf"
+if [[ $FAKE != no-provider ]]; then
+  echo new > "$env/lib/python3.12/site-packages/onnxruntime/capi/libonnxruntime_providers_tensorrt.so"
+fi
+"""
+        fake_ldd = """#!/usr/bin/env bash
+echo "libonnxruntime_providers_shared.so => not found"
+case $FAKE in
+  missing-library) echo "libnvinfer.so.11 => not found" ;;
+  system-tensorrt) echo "libnvinfer.so.11 => /usr/lib/libnvinfer.so.11 (0x1)" ;;
+  *) echo "libnvinfer.so.11 => $CONDA_PREFIX/lib/libnvinfer.so.11 (0x1)" ;;
+esac
+"""
+        cases = {
+            "installed": ("h1_200_cuda134", None),
+            "no-environment": (None, "Run this with pixi run"),
+            "no-onnxruntime": ("", "onnxruntime-cpp is not installed"),
+            "cpu-build": ("h1_200_cpu", "Install a CUDA build"),
+            "pixi-fails": ("h1_200_cuda134", None),
+            "no-provider": ("h1_200_cuda134", "has no TensorRT provider"),
+            "missing-library": ("h1_200_cuda134", "missing libraries"),
+            "system-tensorrt": ("h1_200_cuda134", "Install libnvinfer"),
+        }
+        for case, (build, error) in cases.items():
+            with self.subTest(case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                bin_dir, log, tmp = root / "bin", root / "log", root / "tmp"
+                for path in (bin_dir, log, tmp, root / "prefix/conda-meta"):
+                    path.mkdir(parents=True)
+                for name, text in (("pixi", fake_pixi), ("ldd", fake_ldd)):
+                    (bin_dir / name).write_text(text)
+                    (bin_dir / name).chmod(0o755)
+                prefix = root / "prefix"
+                target = prefix / "lib/libonnxruntime_providers_tensorrt.so"
+                target.parent.mkdir()
+                target.write_text("old\n")
+                if build:
+                    meta = prefix / f"conda-meta/onnxruntime-cpp-1.32.0-{build}.json"
+                    meta.write_text("{}")
+                env = {
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "TMPDIR": str(tmp),
+                    "LOG": str(log),
+                    "FAKE": case,
+                }
+                if build is not None:
+                    env["CONDA_PREFIX"] = str(prefix)
+                result = subprocess.run(
+                    ["bash", str(script)], env=env, capture_output=True, text=True
+                )
+                # The temporary workspace and staged copy never outlive the run.
+                self.assertEqual(list(tmp.iterdir()), [])
+                self.assertEqual(
+                    sorted(p.name for p in target.parent.iterdir()), [target.name]
+                )
+                if case == "installed":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(target.read_text(), "new\n")
+                    self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+                    # The staged name is per process, so concurrent runs differ.
+                    self.assertRegex(
+                        (log / "patchelf").read_text(),
+                        rf"^--set-rpath \$ORIGIN {re.escape(str(target))}\.\d+\.partial\n$",
+                    )
+                    manifest = (log / "manifest.toml").read_text()
+                    self.assertIn(
+                        'onnxruntime-ep-tensorrt = { version = "==1.32.0", build = "*_200_cuda134" }',
+                        manifest,
+                    )
+                    subdir = {"x86_64": "linux-64", "aarch64": "linux-aarch64"}
+                    self.assertIn(f'subdir = "{subdir[os.uname().machine]}"', manifest)
+                    continue
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(target.read_text(), "old\n")
+                if error:
+                    self.assertIn(error, result.stderr)
 
 
 if __name__ == "__main__":
