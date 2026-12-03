@@ -40,9 +40,8 @@ that were captured as constants. ``max_cached_io`` limits the samples per node.
 
 Re-entry checks names, shapes, dtypes, and connectivity during tracing.
 Export validation checks the recorded values after compilation. It does not
-create additional input sizes or rerun decorated functions. For variable-size
-nodes, retain representative sizes in the cache and replay the saved model at
-other sizes the application needs; see :doc:`/semantics/variable_sizes`.
+create new inputs or rerun decorated functions. For nodes with variable
+dimensions, see :ref:`variable-sizes-validation`.
 
 When validation fails
 ---------------------

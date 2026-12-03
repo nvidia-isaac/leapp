@@ -215,13 +215,40 @@ reshape with ``size=(2, 32, 2)`` can reject length 2. Test the saved model at th
 smallest required size. If the application does not need length 2, use
 ``size=(4, 32, 2)`` instead.
 
+.. _variable-sizes-validation:
+
 Validation
 ----------
 
-``compile_graph(validate=True)`` compares each exported model with the captured
-input/output examples. Decorated functions are not re-executed during validation.
-Capture representative sizes with ``max_cached_io`` set to retain them, then
-check the saved model at the sizes needed by the application.
+``compile_graph(validate=True)`` compares each exported model with the
+captured input/output examples, at the sizes they were captured with. It does
+not generate inputs at other sizes in the declared range, and decorated
+functions are not re-executed.
+
+What compilation checks across the whole range is structure, not values:
+
+* every retained example must fit its declared sizes;
+* export fails if the graph fixes a declared dimension, for example a reshape
+  to the captured length.
+
+A size that became a constant value instead, for example through ``float()``
+or ``len()``, still exports. Only an example at a different size reveals it.
+To cover this:
+
+1. Capture several different sizes, and set ``max_cached_io`` high enough to
+   retain them. Include the smallest size the application uses.
+2. Replay the saved model at the sizes the application needs, especially
+   the minimum and maximum, and compare with the original computation:
+
+   .. code-block:: python
+
+      from leapp import InferenceManager
+
+      manager = InferenceManager("tokens/tokens.yaml")
+      for length in (1, 17, 32):
+          tokens = torch.rand(2, length)
+          outputs = manager.run_policy({"scale/tokens": tokens})
+          torch.testing.assert_close(outputs["scale/scaled"], tokens * 2)
 
 At runtime, inputs and outputs must satisfy their configured shapes, bounds
 and step. See :doc:`/leapp_runtime` for running the model with new inputs.
