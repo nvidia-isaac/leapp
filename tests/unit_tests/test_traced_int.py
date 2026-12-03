@@ -6,6 +6,7 @@
 """Unit tests for TracedInt, the traced integer read from data-dependent sizes."""
 
 import copy
+import json
 import operator
 import pickle
 import unittest
@@ -31,10 +32,12 @@ def _node_count(ctx):
 
 
 class TestTracedIntType(unittest.TestCase):
-    def test_is_int_and_traced_data(self):
+    def test_integer_protocol_and_traced_data(self):
         ctx, n = _traced_count()
         self.assertIsInstance(n, TracedInt)
         self.assertIsInstance(n, int)
+        self.assertEqual(operator.index(n), 2)
+        self.assertEqual(n**64, 2**64)
         self.assertIsInstance(n, TracedData)
         self.assertEqual(n, 2)
         self.assertIs(n.context_obj, ctx)
@@ -86,6 +89,7 @@ class TestTracedIntArithmetic(unittest.TestCase):
             (7 % n, 1, operator.mod),
             (-n, -2, operator.sub),
             (n + n, 4, operator.add),
+            (n + 2**63, 2**63 + 2, operator.add),
         ]
         for result, expected, op in cases:
             with self.subTest(op=op.__name__, expected=expected):
@@ -137,8 +141,9 @@ class TestTracedIntSerialization(unittest.TestCase):
                 self.assertIs(type(restored), int)
                 self.assertEqual(restored, 2)
 
-    def test_yaml_writes_a_plain_integer(self):
+    def test_json_and_yaml_write_plain_integers(self):
         _, n = _traced_count()
+        self.assertEqual(json.dumps({"count": n}), '{"count": 2}')
         self.assertEqual(yaml.safe_dump({"count": n}), "count: 2\n")
         self.assertEqual(yaml.dump({"count": n}), "count: 2\n")
         self.assertEqual(yaml.safe_load(yaml.safe_dump([n])), [2])
@@ -184,6 +189,47 @@ class TestTracedIntOutsideActiveTracing(unittest.TestCase):
 
 
 class TestTracedIntInTensorOps(unittest.TestCase):
+    def test_numel_forms_keep_data_dependencies(self):
+        """Function positional/keyword numel must behave like method numel."""
+        for form in (torch.numel, lambda x: torch.numel(input=x), lambda x: x.numel()):
+            with self.subTest(form=form):
+                ctx = TracedTensorNode("numel")
+                x = ctx.create_input(torch.tensor([1.0, 2.0, -1.0, -1.0]), "x")
+                selected = x[x > 0]
+                count = form(selected)
+                self.assertIsInstance(count, TracedInt)
+                ctx.compile_trace({"y": selected.sum() / count})
+                fresh = torch.tensor([1.0, 2.0, 3.0, -1.0])
+                torch.testing.assert_close(ctx.m(fresh), fresh[fresh > 0].mean())
+
+    def test_capture_identity_slices_keep_runtime_bounds(self):
+        """Sample identity in start, stop, or step must not freeze a slice."""
+        sample = torch.tensor([1.0, 2.0, -1.0, -1.0])
+        for bound, make_key, fresh in (
+            (
+                "start",
+                lambda n: slice(n - 2, None),
+                torch.tensor([1.0, 2.0, 3.0, -1.0]),
+            ),
+            (
+                "stop",
+                lambda n: slice(None, n * 2),
+                torch.tensor([1.0, -2.0, -3.0, -4.0]),
+            ),
+            (
+                "step",
+                lambda n: slice(None, None, n - 1),
+                torch.tensor([1.0, 2.0, 3.0, -1.0]),
+            ),
+        ):
+            with self.subTest(bound=bound):
+                ctx = TracedTensorNode("slice")
+                x = ctx.create_input(sample.clone(), "x")
+                count = torch.nonzero(x > 0).shape[0]
+                ctx.compile_trace({"y": x[make_key(count)].sum()})
+                expected = fresh[make_key(torch.nonzero(fresh > 0).shape[0])].sum()
+                torch.testing.assert_close(ctx.m(fresh), expected)
+
     def test_narrow_bound_uses_the_integer_proxy(self):
         ctx, n = _traced_count()
         destination = ctx.create_input(torch.zeros(5), name="d")
@@ -220,6 +266,8 @@ class TestTracedIntInTensorOps(unittest.TestCase):
         ctx._model_captured = True
         self.assertIs(type(idx.shape[0]), int)
         self.assertIs(type(idx.numel()), int)
+        self.assertIs(type(torch.numel(idx)), int)
+        self.assertIs(type(torch.numel(input=idx)), int)
 
 
 if __name__ == "__main__":

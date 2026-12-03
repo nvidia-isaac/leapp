@@ -349,31 +349,6 @@ class TestTracedNpArray(unittest.TestCase):
         output = ctx.m(input_tensor)
         self.assertTrue(torch.allclose(output, expected))
 
-    # ==================== Graph Building Tests ====================
-
-    def test_graph_basic_operations(self):
-        """Test that basic operations create an FX graph."""
-        ctx = TracedTensorNode(name="test", node_index=0)
-        x = ctx.create_input(np.array([1.0, 2.0, 3.0]), name="x")
-        y = x + 1
-        z = y * 2
-
-        # Compile and verify graph exists
-        ctx.compile_trace({"output": z})
-        self.assertIsNotNone(ctx.m)
-        self.assertIsNotNone(ctx.graph)
-        self.assertGreater(len(list(ctx.graph.nodes)), 0)
-
-    def test_graph_multiple_inputs(self):
-        """Test graph with multiple inputs."""
-        ctx = TracedTensorNode(name="test", node_index=0)
-        x = ctx.create_input(np.array([1.0, 2.0, 3.0]), name="x")
-        y = ctx.create_input(np.array([4.0, 5.0, 6.0]), name="y")
-        z = x + y
-
-        ctx.compile_trace({"output": z})
-        self.assertIsNotNone(ctx.m)
-
     # ==================== Operations After Compile Tests ====================
 
     def test_operations_after_compile_return_native_arrays(self):
@@ -1359,6 +1334,58 @@ class TestCompiledGraphExecution(unittest.TestCase):
             expected,
             "numpy_traced_index_plain_source",
         )
+
+    def test_constant_numpy_indices(self):
+        """Constant masks and integer arrays support reads and functional writes."""
+        for indices in (
+            np.array([True, False, True, False]),
+            np.array([[True, False, False, False], [False, False, False, False]]),
+            np.array([3, 1], dtype=np.int32)[::-1],
+            np.array([0, -1], dtype=np.int64),
+            np.array([False, False, False, False]),
+        ):
+            with self.subTest(indices=indices):
+
+                def operation(x):
+                    out = x.copy()
+                    out[..., indices] = x[..., indices] * 3 + 1
+                    return out
+
+                sample = np.arange(8, dtype=np.float32).reshape(2, 4)
+                model = _capture_numpy(operation, sample)
+                for fresh in (sample, sample + 7):
+                    _assert_numpy_output(
+                        model(torch.from_numpy(fresh)), operation(fresh)
+                    )
+
+    def test_constant_mask_normalization(self):
+        """Normalization's masked reads/writes survive export and changed inputs."""
+        for low, high in (
+            (np.array([0.0, 2.0, 0.0]), np.array([3.0, 2.0, 7.0])),
+            # Per-step statistics leave exactly one value to copy unchanged.
+            (np.zeros((2, 3)), np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 0.0]])),
+        ):
+            with self.subTest(stats_shape=low.shape):
+                mask = ~np.isclose(high, low)
+
+                def normalize(x):
+                    out = np.zeros_like(x)
+                    out[..., mask] = (x[..., mask] - low[mask]) / (
+                        high[mask] - low[mask]
+                    )
+                    out[..., mask] = 2 * out[..., mask] - 1
+                    out[..., ~mask] = x[..., ~mask]
+                    return out
+
+                sample = np.arange(6, dtype=np.float32).reshape(2, 3)
+                model = _capture_numpy(normalize, sample)
+                fresh = sample + 5
+                self._validate_dynamic_setitem(
+                    model,
+                    (torch.from_numpy(fresh),),
+                    torch.from_numpy(normalize(fresh)),
+                    "constant_mask_normalization",
+                )
 
 
 @pytest.mark.parametrize("width", [1, 4])

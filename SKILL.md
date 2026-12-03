@@ -51,7 +51,8 @@ Once available, record `leapp.__version__`, `leapp.__file__`, and relevant publi
 | `output_tensors(..., static_outputs=...)` | Deliberately constant output tensors. Never use to conceal lost tracing. |
 | `annotate.warp_op` | Explicit Warp segment within an existing node; see the Warp subsection below. |
 
-Avoid legacy private `annotate._method` for new integrations; investigate public interfaces first.
+Use `annotate.method` or explicit input/output annotations. The private
+`annotate._method` source-capture decorator is unavailable.
 
 ## Complete annotation and validation recipe
 
@@ -177,7 +178,7 @@ When needed, read [deployment semantics](references/semantics.md). **Prefer quan
 Warp is part of this skill. **Before integrating Warp, read [the complete Warp guide](references/warp.md)** for prerequisites, native runtime setup, automatic/explicit capture, limitations, replay, and troubleshooting. No separate skill or LEAPP source checkout is required.
 
 - Use the matching `leapp[warp-cu12]` or `leapp[warp-cu13]` extra, then run `leapp-build-warp-runtime` and `leapp-build-warp-runtime --status` in that environment.
-- Export capture currently requires Linux, a CUDA GPU, the matching CUDA toolkit, and Warp >=1.18. Verify current requirements in the online setup guide.
+- Export capture currently requires Linux, a CUDA GPU, the matching CUDA toolkit, and Warp >=1.19. Verify current requirements in the online setup guide.
 - Initialize Warp before `start(global_patching=True)`. Run the same Warp path at least twice: discovery then capture. A segment groups Warp calls inside a node; it is not a reason to split the full pipeline into multiple models.
 - Use ONNX Dynamo by default; PT2 is the other supported Warp exporter. Deploy the corresponding native runtime dependency along with the bundle.
 

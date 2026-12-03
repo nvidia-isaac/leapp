@@ -14,12 +14,16 @@ import operator
 from functools import lru_cache
 
 import numpy as np
+import sympy
 import torch
 import torch._numpy as tnp
+from torch.fx.experimental import _config as fx_config
 from torch.fx.experimental.proxy_tensor import make_fx
 from torch.fx.node import map_arg
+from torch.utils._sympy.value_ranges import ValueRanges, bound_sympy
 
 from leapp.utils.logging import _get_logger
+from leapp.utils.shape_contracts import has_variable_inputs
 
 from ..traced_data import TracedData
 from .overrides import NUMPY_OVERRIDES
@@ -137,6 +141,42 @@ def capture_numpy_call(source, func, args, kwargs):
         return TracedData._map_structure(expected, wrap)
 
 
+# Size arithmetic that a symbolic capture records as Python operators.
+_SIZE_OPERATORS = {
+    operator.add,
+    operator.sub,
+    operator.mul,
+    operator.floordiv,
+    operator.mod,
+    operator.neg,
+}
+
+
+def _is_size_arithmetic(node):
+    return node.target in _SIZE_OPERATORS and isinstance(
+        node.meta.get("val"), torch.SymInt
+    )
+
+
+def _fixed_size_assumption(captured):
+    """Return a size assumption the symbolic capture made that may not always hold.
+
+    An equality between sizes comes from the recorded operations (e.g.
+    broadcasting), so export derives it again. Any other assumption is kept only
+    if it holds for every practical size; otherwise the lowering may have taken
+    a Python branch that the exported graph would not repeat.
+    """
+    fake = next(n.meta["val"] for n in captured.graph.nodes if n.op == "placeholder")
+    for guard in fake.fake_mode.shape_env.guards:
+        expr = guard.expr
+        if isinstance(expr, sympy.Eq) and all(a.is_Symbol for a in expr.args):
+            continue
+        sizes = {symbol: ValueRanges(1, 2**31 - 1) for symbol in expr.free_symbols}
+        if bound_sympy(expr, sizes) != ValueRanges(sympy.true, sympy.true):
+            return expr
+    return None
+
+
 def _capture_numpy_call(source, func, args, kwargs, implementation, label):
     inputs = []
     TracedData._map_structure(
@@ -167,10 +207,23 @@ def _capture_numpy_call(source, func, args, kwargs, implementation, label):
 
     try:
         examples = tuple(torch.from_numpy(np.array(x.data, copy=True)) for x in inputs)
-        captured = make_fx(lower)(*examples)
-        # Composite ATen kernels (e.g. isclose) introduce temporary mutations
-        # during decomposition. Functionalize the decomposed graph itself.
-        captured = make_fx(torch.func.functionalize(captured))(*examples)
+        # With variable axes, record sizes symbolically so a size the lowering
+        # reads (e.g. sort's topk k) follows the runtime size. Without duck
+        # shaping, equal example sizes are not assumed equal at runtime.
+        mode = "symbolic" if has_variable_inputs(source.context_obj) else "real"
+        with fx_config.patch(use_duck_shape=False):
+            captured = make_fx(lower, tracing_mode=mode)(*examples)
+            # Composite ATen kernels (e.g. isclose) introduce temporary mutations
+            # during decomposition. Functionalize the decomposed graph itself.
+            captured = make_fx(torch.func.functionalize(captured), tracing_mode=mode)(
+                *examples
+            )
+        assumption = _fixed_size_assumption(captured) if mode == "symbolic" else None
+        if assumption is not None:
+            raise ValueError(
+                f"lowering assumes {assumption} for a variable size; use the "
+                "Torch operation on torch.from_numpy(x)"
+            )
         for node in captured.graph.nodes:
             if (
                 isinstance(node.target, torch._ops.OpOverload)
@@ -189,7 +242,9 @@ def _capture_numpy_call(source, func, args, kwargs, implementation, label):
         for node in captured.graph.nodes:
             if node.op not in ("placeholder", "get_attr", "call_function", "output"):
                 raise ValueError(f"unsupported graph node: {node.op}")
-            if node.op == "call_function" and node.target is not operator.getitem:
+            if node.op == "call_function" and not (
+                node.target is operator.getitem or _is_size_arithmetic(node)
+            ):
                 if not isinstance(node.target, torch._ops.OpOverload):
                     raise ValueError(f"non-ATen operation: {node.target}")
 
@@ -231,12 +286,17 @@ def _capture_numpy_call(source, func, args, kwargs, implementation, label):
             if node.target is torch.ops.aten.lift_fresh_copy.default:
                 # Constants need a copy, but legacy ONNX has no lift lowering.
                 target = torch.clone
+            # Record a size read as Torch tracing does (shape_values.dimension).
+            size_read = node.target is torch.ops.aten.sym_size.int
             bindings[node] = tracer.create_proxy(
-                node.op,
-                target,
+                "call_method" if size_read else node.op,
+                "size" if size_read else target,
                 map_arg(node.args, bindings.__getitem__),
                 map_arg(node.kwargs, bindings.__getitem__),
             )
+            if size_read:
+                # Legacy ONNX freezes a size passed to an ATen overload packet.
+                bindings[node].node.meta["leapp_numpy_size"] = True
         elif node.op == "output":
             output = map_arg(node.args[0], bindings.__getitem__)
 

@@ -809,6 +809,47 @@ class TestWarpCompoundType(WarpTestCase, LEAPPFunctionalTestBase):
 class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
     NODE_NAME = "node_a"
 
+    def test_pt2_runner_recompiles_incompatible_exported_modules(self):
+        """Exercise source packaging and native replay beyond eager FX execution.
+
+        Rejecting the packaged CUBIN forces the destination's native runner to
+        compile the retained source, as it would on a different GPU architecture.
+        """
+        from leapp.leapp_graph import warp_op
+
+        pack_bundle = warp_op.pack_bundle
+
+        def pack_incompatible_bundle(wrp_path):
+            modules_dir = wrp_path.with_name(wrp_path.stem + "_modules")
+            binaries = list(modules_dir.glob("*.cubin"))
+            self.assertTrue(binaries)
+            self.assertTrue(list(modules_dir.glob("*.cu")))
+            for binary in binaries:
+                binary.write_bytes(b"incompatible CUDA module")
+            return pack_bundle(wrp_path)
+
+        with (
+            mock.patch.object(wp.config, "cuda_output", "cubin"),
+            mock.patch.object(warp_op, "pack_bundle", pack_incompatible_bundle),
+        ):
+            source = wp.ones(3, dtype=wp.float32, device=self.DEVICE)
+            self._launch_add(source, 2.0)  # Also cover modules compiled before tracing.
+            node = self._run_single_node_operation(
+                lambda values: self._launch_add(values, 2.0), export_with="pt2"
+            )
+            leapp.compile_graph(visualize=False)
+            self.assertEqual(wp.config.cuda_output, "cubin")
+
+        self._assert_compiled_segments(node, 1)
+        self.verify_inference_manager(
+            source_inputs={
+                "node_a/in_a": torch.tensor([10.0, 20.0, 30.0], device=self.DEVICE)
+            },
+            source_outputs={
+                "node_a/out_a": torch.tensor([12.0, 22.0, 32.0], device=self.DEVICE)
+            },
+        )
+
     def test_pt2_runner_executes_distinct_warp_segments(self):
         def operation(values):
             values = self._launch_add(values, 1.0)

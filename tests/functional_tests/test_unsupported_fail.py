@@ -1100,6 +1100,7 @@ class TestDiagnostics(unittest.TestCase):
                     )
         self.assertIn("NVIDIA_TF32_OVERRIDE=0 before starting Python", _TF32_HINT)
         self.assertIn("ONNX Runtime", _ROUNDING_HINT)
+        self.assertNotIn("LEAPP does not record", _ROUNDING_HINT)
         self.assertIn(
             "For such math, try float32 without torch.autocast", _ROUNDING_HINT
         )

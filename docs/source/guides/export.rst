@@ -49,6 +49,39 @@ LEAPP supports these public backend names:
      - No compilation
 
 
+.. _export-variable-sizes:
+
+Variable input sizes
+====================
+
+Declare changing dimension lengths with :doc:`/semantics/variable_sizes`.
+Backend support differs from fixed-shape export:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - Backend
+     - Variable tensor dimensions
+   * - ``pt2`` / ``exported-program``
+     - Supported
+   * - ``onnx`` / ``onnx-dynamo``
+     - Supported
+   * - ``onnx-torchscript``
+     - Supported, except some NumPy functions.
+   * - ``executorch``
+     - Supported. Compilation reports a node that the delegate cannot export
+       for its full size range.
+   * - ``None``
+     - Saves declared sizes for Torch, NumPy and Warp ports; no model is exported.
+   * - ``jit`` / ``jit-script`` / ``jit-trace``
+     - Rejected when a node's input or output dimension is variable.
+
+Variable-size model exports support Torch and NumPy ports with fixed rank.
+Warp ports require ``export_with=None``. See the size guide for operation
+restrictions and validation recommendations.
+
+
 TorchScript export
 ==================
 
@@ -84,6 +117,15 @@ Use this backend when you want the modern ``torch.export`` graph
 representation rather than TorchScript or ONNX. It is a good fit for
 feedforward PyTorch graphs that already compile cleanly through LEAPP's
 FX capture path.
+
+``InferenceManager`` relocates a loaded PT2 program to CUDA when available,
+otherwise CPU. Parameters, constants, tensor factories, and captured device
+transfers move together; dtype conversions are retained. Supply inputs on that
+runtime device, as returned by ``get_mock_input()``. Outputs also use that
+device. The target must support the program's operations; moving a program
+does not provide missing device kernels or guarantee identical CPU/CUDA
+floating-point results. Loading directly with ``torch.export.load`` retains
+the artifact's original placement.
 
 .. code-block:: python
 
@@ -346,7 +388,7 @@ Bringing your own model
 Set ``export_with=None`` when you want a node to appear in the graph
 without asking LEAPP to compile it. This is useful for:
 
-* prebuilt ``.pt``, ``.pt2``, or ``.onnx`` artifacts
+* prebuilt ``.pt``, ``.pt2``, ``.onnx``, or TensorRT engine artifacts
 * placeholder nodes that will be filled in later
 * flows where LEAPP should capture I/O and graph edges but not produce a
   model

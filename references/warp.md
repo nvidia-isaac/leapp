@@ -6,7 +6,7 @@ LEAPP records Warp regions as `leapp::warp_runner` custom operations, embedding 
 
 ## Set up the export environment
 
-Current export/capture requirements are Linux, a CUDA GPU, Warp >=1.18, and a matching CUDA toolkit with `nvcc`. Native builds also need a C++17 compiler (C++20 for PyTorch >=2.13), CMake >=3.18, and network access to download ONNX Runtime headers. PTX is currently targeted at compute capability 7.5: older GPUs and kernels relying on newer hardware features are outside this export contract. Verify version-specific requirements before installing.
+Current export/capture requirements are Linux, a CUDA GPU, Warp >=1.19, and a matching CUDA toolkit with `nvcc`. Native builds also need a C++17 compiler (C++20 for PyTorch >=2.13), CMake >=3.18, and network access to download ONNX Runtime headers. Exports retain generated CUDA source so Warp can recompile an incompatible binary for the destination GPU. Kernels must use features supported by that GPU. Verify version-specific requirements before installing.
 
 Use the application's environment and package manager. A default `leapp` installation does not install Warp support. Select **one** extra matching the CUDA toolkit (not merely the driver's maximum supported CUDA version):
 
@@ -39,7 +39,7 @@ Windows library builds use corresponding `.dll` names and need `LEAPP_WARP_IMPOR
 
 ## Capture and export
 
-1. Initialize Warp with `wp.init()` before `leapp.start(..., global_patching=True)` and before compiling application kernels under incompatible settings. Keep global patching enabled.
+1. Initialize Warp with `wp.init()` before `leapp.start(..., global_patching=True)`. Keep global patching enabled.
 2. Pass application inputs through `annotate.input_tensors` and use returned values. Public Warp calls involving actively traced Warp arrays participate in capture. Work on unrelated raw arrays may be absent from the export.
 3. Execute the annotated path **at least twice** before stopping: discovery, then APIC capture. Calls and region ordering must agree. Repeated identical inputs alone are not a correctness test; also validate fresh values on the supported path.
 4. Export with `"onnx"` / `"onnx-dynamo"` by default. `"pt2"` / `"exported-program"` is the other supported route. Legacy ONNX and JIT do not support these Warp bundles.
@@ -98,8 +98,8 @@ A Warp operation must not consume active arrays owned by different nodes. Finish
 - CPU Warp arrays can execute eagerly but cannot replay in the exported CUDA runner. Successful discovery does not prove export compatibility.
 - Private `warp._*` entrypoints are not intercepted. Kernel-language symbols inside `@wp.kernel` belong to the captured kernel, not independent Python patches.
 - Data-dependent changes to the sequence of host Warp calls can diverge between passes. This concerns captured call structure, not every conditional inside a kernel body.
-- Capture changes process-wide PTX configuration and Torch CUDA caching allocator behavior that can persist after `stop()`. Prefer an isolated export process for a long-lived application; stopping does not restore every CUDA/Warp setting.
-- Driver compilation of embedded PTX can add first-load latency; separate it from steady-state replay when measuring performance.
+- Capture disables Torch's CUDA caching allocator for the rest of the process. Warp compiler settings remain unchanged, including on import.
+- Recompilation of retained CUDA source can add first-load latency; separate it from steady-state replay when measuring performance.
 
 ## Troubleshooting and delivery
 

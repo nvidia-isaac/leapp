@@ -102,7 +102,8 @@ void WarpApicRunner::LoadOnce(const std::uint8_t* bundle_data, std::size_t bundl
         ExtractWRPBToDirectory(bundle_data, bundle_size, directory->path());
         const std::filesystem::path wrp_path = directory->path() / kWrpFilename;
         std::unique_ptr<APICGraph, decltype(&wp_apic_destroy_graph)> graph(
-            wp_apic_load_graph(cuda_context_, wrp_path.string().c_str(), APIC_DEVICE_CUDA),
+            wp_apic_load_graph_ex(cuda_context_, wrp_path.string().c_str(), APIC_DEVICE_CUDA,
+                                  LEAPP_WARP_INCLUDE_DIR),
             wp_apic_destroy_graph);
         if (graph == nullptr) {
             throw std::runtime_error("Failed to load embedded APIC graph '" + std::string(kWrpFilename) +

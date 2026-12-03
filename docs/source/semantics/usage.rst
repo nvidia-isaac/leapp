@@ -31,10 +31,11 @@ it can interpret those values correctly.
 
 Semantic annotations record this meaning alongside the tensor in the exported
 YAML. They help a robot runtime, simulator, or controller connect model ports
-to physical quantities. They do not change the computation or transform values.
+to physical quantities. Descriptive metadata does not transform values.
 Use them when a downstream consumer needs this information; ordinary named
 raw tensors are sufficient when names, shapes, and dtypes already define the
-interface.
+interface. To declare which dimension lengths an exported node accepts, use
+``Axis.size`` as described in :doc:`variable_sizes`.
 
 Semantic annotations describe four parts of that contract:
 
@@ -63,13 +64,6 @@ Semantic annotations describe four parts of that contract:
 The :doc:`convenience` helpers provide a concise way to construct these
 annotations. Start with the controller example below, then see
 :doc:`kind_element_names` for the meaning of individual fields.
-
-.. note::
-
-   Semantic annotation is only available for
-   :func:`~leapp.annotate.input_tensors` and
-   :func:`~leapp.annotate.output_tensors`. It is **not** supported for
-   :func:`~leapp.annotate.method` nodes.
 
 General Usage
 =============
@@ -251,7 +245,8 @@ also stored in ``extra`` and serialized this way.
 Passing conventions
 ===================
 
-``TensorSemantics`` are passed as a **single object**, a **list**, or a **tuple**. They
+For ``input_tensors()`` and ``output_tensors()``, pass ``TensorSemantics``
+as a **single object**, a **list**, or a **tuple**. They
 cannot be placed inside a dict --- use the standard dict format for raw
 tensors and a list or tuple for ``TensorSemantics``. The only supported
 top-level formats are:
@@ -261,7 +256,8 @@ top-level formats are:
 * a list or tuple of ``TensorSemantics``
 
 Bare top-level tensors and other unnamed top-level collections are not
-supported.
+supported by these two APIs. For ``annotate.method``, pass a ``TensorSemantics``
+object in place of each tensor argument that needs metadata.
 
 .. code-block:: python
 
@@ -299,10 +295,6 @@ supported.
 Limitations
 ===========
 
-#. ``input_tensors`` and ``output_tensors`` only --- semantic annotations
-   are not available for :func:`~leapp.annotate.method` nodes. These
-   nodes derive their I/O descriptions automatically from function
-   signatures and traced values.
 #. **No mixing** --- when using ``TensorSemantics``, all items must be
    ``TensorSemantics``. You cannot mix raw tensors and ``TensorSemantics``
    in the same list or tuple.

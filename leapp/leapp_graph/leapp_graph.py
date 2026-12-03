@@ -25,6 +25,7 @@ from leapp.utils.tensor_description import (
     CompactYamlList,
     validate_connection_compatibility,
 )
+from leapp.utils.shape_contracts import get_shape_contract
 from leapp.utils.logging import _get_logger
 
 
@@ -377,10 +378,10 @@ class LeappGraph:
                 target_desc = target["node"].inputs[target["idx"]]
                 target_name = f"{target['node'].name}/{target_desc.name_str}"
                 validate_connection_compatibility(
-                    source_name=source_name,
-                    source_shape=source_desc.shape,
-                    source_dtype=source_desc.dtype,
-                    target_name=target_name,
-                    target_shape=target_desc.shape,
-                    target_dtype=target_desc.dtype,
+                    source_name,
+                    get_shape_contract(source_desc),
+                    source_desc.dtype,
+                    target_name,
+                    get_shape_contract(target_desc),
+                    target_desc.dtype,
                 )
