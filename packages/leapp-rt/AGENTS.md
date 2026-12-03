@@ -290,7 +290,7 @@ Its native build fixtures need no model SDKs or GPU; test real SDK builds locall
 when changing orchestration or install layout.
 
 Build plugins from the same source revision as the core, using CMake 3.24+
-and C++20. Follow [Model Dependencies](../../docs/source/runtime/dependencies.rst)
+and C++20. Follow [Manual Build](../../docs/source/runtime/manual_build.rst)
 for ONNX, TorchScript, NativeRT, and Warp build/install commands and SDK settings.
 ONNX requires API 24; it is built into the core and needs no separate plugin.
 SDKs and sources are build dependencies; deployment needs the installed libraries.
@@ -302,7 +302,7 @@ The backend library paths and `LEAPP_NATIVE_BACKENDS` override are listed in
 
 Use these CMake recipes when developing plugins outside the package producer.
 Set `LEAPP_NATIVE_BACKENDS` to the install prefix and supply matching SDKs as in
-[Model Dependencies](../../docs/source/runtime/dependencies.rst). `TORCH_CXX11_ABI`
+[Manual Build](../../docs/source/runtime/manual_build.rst). `TORCH_CXX11_ABI`
 defaults to `1`; match LibTorch. `CUDAToolkit_ROOT` selects a nonstandard toolkit.
 
 #### TorchScript
@@ -634,10 +634,14 @@ public. The first release is being prepared, but nothing has been uploaded yet:
   declares
   Apache-2.0. There is no TensorRT package: conda-forge installs ONNX
   Runtime's TensorRT provider only inside the Python `onnxruntime` package.
-  Until the onnxruntime feedstock installs it into `lib/`, the installation docs
-  give users an opt-in pixi task that copies the provider from
-  `onnxruntime-ep-tensorrt` and resets its RUNPATH to `$ORIGIN`. Replace that
-  workaround with the upstream package once it exists.
+  Until the onnxruntime feedstock installs it into `lib/`,
+  `scripts/leapp-install-onnx-tensorrt` copies the provider from
+  `onnxruntime-ep-tensorrt` and resets its RUNPATH to `$ORIGIN`. Users run it
+  on request; the `cuda*` build of `leapp-backend-onnx` must install it as
+  `bin/leapp-install-onnx-tensorrt` (the feedstock does not yet).
+  `tests/deployment/test_packaging.py` covers it with fake `pixi` and `ldd`.
+  Remove the script, its test and the installation docs section once
+  `onnxruntime-cpp` ships the provider.
 - **Bazel Central Registry:** the docs use `bazel_dep(name="leapp_rt")`.
 - **Backend wheels:** built by `package-wheels` in this repository, without
   TensorRT; PyPI does not offer TensorRT acceleration.
@@ -772,7 +776,7 @@ shared across these trials; each extra gets a separate consumer environment.
 
 ### Install an application environment
 
-Use [Model Dependencies](../../docs/source/runtime/dependencies.rst) for consumer
+Use [Manual Build](../../docs/source/runtime/manual_build.rst) for consumer
 creation and CPU/CUDA selection. Internal engine variants use `--engines triton`
 or `--engines native triton` (native is the default); `--warp onnx` adds Warp.
 Warp requires CUDA even for CPU model instances. Dependency-only Rust/C++

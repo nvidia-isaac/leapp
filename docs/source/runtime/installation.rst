@@ -12,8 +12,8 @@ Language interface
 Choose a language, then one installation method. The core is published on
 PyPI and crates.io as ``leapp-rt``, on conda-forge as ``leapp-rt`` (Python) and
 ``libleapp-rt`` (C++), and in the Bazel Central Registry as ``leapp_rt``.
-Source builds run from ``packages/leapp-rt`` in the LEAPP checkout. Keep the
-core and backend packages on the same release.
+To build from a LEAPP checkout instead, see :doc:`manual_build`. Keep the core
+and backend packages on the same release.
 
 .. tab-set::
 
@@ -84,7 +84,8 @@ core and backend packages on the same release.
          .. tab-item:: CMake
 
             Building the core requires Rust 1.88+, CMake 3.22+, and a C++20
-            compiler. Build and install the SDK into a prefix:
+            compiler. From ``packages/leapp-rt`` in a LEAPP checkout, build and
+            install the SDK into a prefix:
 
             .. code-block:: bash
 
@@ -255,16 +256,19 @@ Use **one** of these sources, matching the method chosen above:
       Keep only the backends the bundle needs. C++ applications replace
       ``python`` and ``leapp-rt`` with ``libleapp-rt``; Rust applications list
       only the backends. Packages for embedded Warp operators are not published;
-      build the adapters as described in :doc:`dependencies`.
+      build the adapters as described in :doc:`manual_build`.
+
+      .. _onnx-tensorrt-provider:
 
       .. rubric:: TensorRT acceleration (temporary workaround)
 
       TensorRT is optional. ONNX Runtime loads its TensorRT provider from the
       directory of ``libonnxruntime.so``, but conda-forge currently installs that
       provider only inside its Python ``onnxruntime`` package. Until conda-forge
-      ships it with ``onnxruntime-cpp``, add TensorRT to the CUDA environment above
-      and a task that copies only the provider from conda-forge's
-      ``onnxruntime-ep-tensorrt``:
+      ships it with ``onnxruntime-cpp``, the ``cuda*`` build of
+      ``leapp-backend-onnx`` includes ``leapp-install-onnx-tensorrt``, which copies
+      only the provider from conda-forge's ``onnxruntime-ep-tensorrt``. Add
+      TensorRT to the CUDA environment above, then run the command:
 
       .. code-block:: toml
 
@@ -272,65 +276,15 @@ Use **one** of these sources, matching the method chosen above:
          libnvinfer = ">=11.5,<12"
          libnvonnxparser = ">=11.5,<12"
 
-         [tasks]
-         install-onnx-tensorrt = "bash leapp-onnx-tensorrt.sh"
-
-      Save this script as ``leapp-onnx-tensorrt.sh`` beside ``pixi.toml``:
-
       .. code-block:: bash
 
-         #!/usr/bin/env bash
-         # Copy ONNX Runtime's TensorRT provider next to libonnxruntime.so.
-         set -euo pipefail
-         : "${CONDA_PREFIX:?Run this with pixi run.}"
-         metas=("$CONDA_PREFIX"/conda-meta/onnxruntime-cpp-*.json)
-         [[ -f ${metas[0]} ]] || { echo "onnxruntime-cpp is not installed in this environment." >&2; exit 1; }
-         pkg=$(basename "${metas[0]}" .json)
-         version=${pkg#onnxruntime-cpp-}; version=${version%%-*}
-         build=${pkg##*-}
-         [[ $build == *cuda* ]] || { echo "Install a CUDA build of onnxruntime-cpp first." >&2; exit 1; }
-         case $(uname -m) in
-           x86_64) subdir=linux-64 ;;
-           aarch64) subdir=linux-aarch64 ;;
-           *) echo "Unsupported architecture $(uname -m)." >&2; exit 1 ;;
-         esac
-         glibc=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)
-         target="$CONDA_PREFIX/lib/libonnxruntime_providers_tensorrt.so"
-         staged="$target.partial"
-         work=$(mktemp -d)
-         trap 'rm -rf "$work" "$staged"' EXIT
-         # A throwaway workspace with the provider built with this onnxruntime-cpp.
-         cat > "$work/pixi.toml" <<EOF
-         [workspace]
-         name = "leapp-onnx-tensorrt"
-         channels = ["conda-forge"]
-         platforms = [{ name = "host", subdir = "$subdir", cuda = { driver = "13.0", arch = "7.5" }, glibc = "$glibc" }]
+         pixi run leapp-install-onnx-tensorrt
 
-         [dependencies]
-         onnxruntime-ep-tensorrt = { version = "==$version", build = "*_${build#*_}" }
-         patchelf = "*"
-         EOF
-         pixi install --manifest-path "$work/pixi.toml" --platform host
-         env="$work/.pixi/envs/default"
-         providers=("$env"/lib/python3*/site-packages/onnxruntime/capi/libonnxruntime_providers_tensorrt.so)
-         [[ -f ${providers[0]} ]] || { echo "onnxruntime-ep-tensorrt has no TensorRT provider." >&2; exit 1; }
-         install -m 755 "${providers[0]}" "$staged"
-         # The provider's search path is relative to site-packages; point it at lib/.
-         "$env/bin/patchelf" --set-rpath '$ORIGIN' "$staged"
-         deps=$(ldd "$staged")
-         if grep -v providers_shared <<<"$deps" | grep 'not found' >&2; then
-           echo "The TensorRT provider is missing libraries; check the TensorRT dependencies." >&2
-           exit 1
-         fi
-         mv "$staged" "$target"
-         echo "Installed $target"
-
-      Run ``pixi run install-onnx-tensorrt`` once, and again whenever
-      ``onnxruntime-cpp`` changes: the provider must come from the same ONNX
-      Runtime build. Pixi does not track the copied file, so ``pixi install``
-      neither updates nor removes it. The script deletes its temporary workspace;
-      the downloaded packages stay in Pixi's cache. Then enable TensorRT per ONNX
-      node as described in :doc:`session_options`.
+      Run it again whenever ``onnxruntime-cpp`` changes: the provider must come
+      from the same ONNX Runtime build. Pixi does not track the copied file, so
+      ``pixi install`` neither updates nor removes it. The command deletes its
+      temporary workspace; the downloaded packages stay in Pixi's cache. Then
+      enable TensorRT per ONNX node as described in :doc:`session_options`.
 
       Each backend package's activation script sets ``LEAPP_NATIVE_BACKENDS`` to
       ``$CONDA_PREFIX/lib/leapp/native-backends`` unless you set it yourself, so
@@ -340,7 +294,7 @@ Use **one** of these sources, matching the method chosen above:
    .. tab-item:: SDKs and CMake
 
       Use ``leapp-build-runtime-backends`` to build TorchScript and PT2 plugins
-      without Pixi. Follow :doc:`dependencies` for the command and SDK setup, or
+      without Pixi. Follow :doc:`manual_build` for the command and SDK setup, or
       for producing backend packages from your own SDKs. Plugin builds require
       CMake 3.24+ and C++20. SDK headers and sources are build dependencies;
       deployment needs the resulting libraries and their shared dependencies.
@@ -377,4 +331,4 @@ CUDA 13 packages as ARM servers.
 .. toctree::
    :maxdepth: 1
 
-   dependencies
+   manual_build
