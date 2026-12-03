@@ -294,6 +294,14 @@ def prepare_shape_contracts(node):
                 "export backend",
                 error_type=ValueError,
             )
+        if node.backend == "onnx-torchscript" and any(
+            n.meta.get("leapp_numpy_size") for n in node.m.graph.nodes
+        ):
+            _get_logger().fatal(
+                f"{node.name}: a NumPy operation reads a variable size, which the "
+                "onnx-torchscript backend freezes; use onnx-dynamo or pt2",
+                error_type=ValueError,
+            )
         for desc in node.inputs:
             # A later producer is checked once its output contract is known.
             if (

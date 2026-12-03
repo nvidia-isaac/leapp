@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 
+import numpy as np
 import onnx
 import onnxruntime as ort
 import pytest
@@ -592,6 +593,11 @@ def _with_executorch_backend(x):
     _MANAGER.get_nodes()["node"].backend = "executorch"
 
 
+def _numpy_size_read_with_legacy_onnx(x):
+    sorted_x = np.sort(x.numpy(), axis=1)
+    annotate.output_tensors("node", {"y": sorted_x}, export_with="onnx-torchscript")
+
+
 @pytest.mark.parametrize(
     "finish,error",
     [
@@ -599,6 +605,11 @@ def _with_executorch_backend(x):
             _with_executorch_backend,
             "unsupported by the executorch export backend",
             id="executorch-backend",
+        ),
+        pytest.param(
+            _numpy_size_read_with_legacy_onnx,
+            "onnx-torchscript backend freezes",
+            id="numpy-size-read-on-legacy-onnx",
         ),
         pytest.param(
             _state_sized_by_variable_input,
@@ -780,7 +791,9 @@ def test_numpy_variable_ports_survive_reload(dynamic_session, backend):
     """Replay changed sizes through saved NumPy-origin PT2 and ONNX models.
 
     PT2 covers elementwise NumPy. ONNX combines Torch size operations and a
-    constant cast with variable NumPy ports in the same saved model.
+    constant cast with variable NumPy ports in the same saved model. Sort and
+    quantile lowerings read the size, as topk's k and in index arithmetic; a
+    captured value would truncate or skew every other length.
     """
     sample = torch.ones(2, 8)
     x = annotate.input_tensors(
@@ -792,24 +805,53 @@ def test_numpy_variable_ports_survive_reload(dynamic_session, backend):
         ),
     )
     y = x * 2
-    outputs = {"y": y}
+    outputs = {
+        "y": y,
+        "sorted": np.sort(x, axis=1),
+        "median": np.quantile(x, 0.5, axis=1),
+    }
     if backend == "onnx-dynamo":
         y = torch.from_numpy(y)
         constant = torch.ones(1).type_as(y)
-        outputs = {"y": (y + constant).reshape(y.numel()).numpy(), "constant": constant}
+        outputs |= {
+            "y": (y + constant).reshape(y.numel()).numpy(),
+            "constant": constant,
+        }
     annotate.output_tensors("node", outputs, export_with=backend)
     leapp.stop()
     leapp.compile_graph(visualize=False, validate=True, strict=True)
     manager = InferenceManager(str(dynamic_session))
     for length in (1, 12, 32):
-        fresh = torch.arange(2 * length, dtype=torch.float32).reshape(2, length)
+        # Descending rows, so sorting changes them.
+        fresh = torch.arange(2 * length, 0, -1, dtype=torch.float32).reshape(2, length)
         expected = fresh * 2
         if backend == "onnx-dynamo":
             expected = (expected + 1).flatten()
         actual = manager({"node/x": fresh})
         torch.testing.assert_close(actual["node/y"], expected)
+        torch.testing.assert_close(actual["node/sorted"], fresh.sort(dim=1).values)
+        torch.testing.assert_close(
+            actual["node/median"], torch.quantile(fresh, 0.5, dim=1)
+        )
         if backend == "onnx-dynamo":
             torch.testing.assert_close(actual["node/constant"], torch.ones(1))
+
+
+def test_numpy_lowering_cannot_branch_on_a_variable_size(dynamic_session):
+    """A NumPy lowering whose Python branches depend on a size fails export.
+
+    array_split chooses its pieces by the captured length's divisibility; the
+    exported graph would not repeat that choice for other lengths.
+    """
+    x = annotate.input_tensors(
+        "node",
+        TensorSemantics(
+            "x", np.ones((2, 8), np.float32), axes=[None, Axis(size=(32,))]
+        ),
+    )
+    y = np.array_split(x, 3, axis=1)[0]
+    with pytest.raises(NotImplementedError, match="lowering assumes"):
+        annotate.output_tensors("node", {"y": y}, export_with="pt2")
 
 
 @pytest.mark.parametrize("library", ["torch", "numpy", "warp"])
@@ -983,13 +1025,21 @@ def test_jit_rejects_variable_io(dynamic_session, backend, port):
 
 
 def test_python_shape_escapes_are_diagnosed(dynamic_session, caplog):
-    """Each Python size protocol is diagnosed in the same capture session."""
+    """Each Python size protocol is diagnosed in the same capture session.
+
+    Selecting an axis by a traced size is rejected: no warning can make the
+    exported query follow the runtime size.
+    """
     x = annotate.input_tensors("escape", _sequence())
     size = x.shape[1]
     for operation in (bool, lambda n: n > 4, int, float):
         caplog.clear()
         operation(size)
         assert "traced size used by Python" in caplog.text
+    selector = x.shape[0] - 1
+    for query in (lambda: x.size(selector), lambda: torch.Tensor.size(x, selector)):
+        with pytest.raises(ValueError, match="axis cannot be a traced size"):
+            query()
 
 
 def test_slice_cannot_silently_narrow_the_exported_domain(dynamic_session):

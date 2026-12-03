@@ -145,11 +145,15 @@ input. You can use these sizes:
    but not every unsupported use produces a warning. Keep size calculations in
    the supported operations above, and test representative sizes before deployment.
 
-NumPy inputs and outputs support variable-size export for supported operations
-such as ``x * 2``. NumPy size reads, including ``x.shape`` and
-``x.size``, still use the captured size. For changing reshape or slice sizes,
-convert with ``torch.from_numpy(x)`` and use the supported size calculations
-above.
+NumPy inputs and outputs support variable-size export for supported operations,
+including functions such as ``np.sort`` and ``np.quantile`` that use the length
+internally. The ``onnx-torchscript`` backend cannot export those functions with
+variable dimensions; use ``onnx-dynamo`` or ``pt2``. A NumPy function whose
+result depends on the captured length in another way, such as
+``np.array_split``, is rejected when a declared output uses it. Size reads in
+your own code, including ``x.shape`` and ``x.size``, still use the captured
+size. For these and for changing reshape or slice sizes, convert with
+``torch.from_numpy(x)`` and use the supported size calculations above.
 
 Variable dimensions between nodes
 ---------------------------------

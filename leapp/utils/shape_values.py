@@ -46,6 +46,12 @@ def enabled(tensor):
 @suppress_dynamic_shape_tracing
 def dimension(tensor, axis):
     """Return ``tensor.size(axis)`` as a traced integer recorded in the graph."""
+    if isinstance(axis, TracedInt) and axis.is_recording:
+        # The rank is fixed, so the axis a size query selects must be too.
+        _get_logger().fatal(
+            f"{tensor.context}: size() axis cannot be a traced size; use a fixed axis",
+            error_type=ValueError,
+        )
     axis = operator.index(axis)
     value = tensor.tensor.size(axis)
     proxy = tensor.context_obj.tracer.create_proxy(
