@@ -55,7 +55,6 @@ fn plan(nodes: usize) -> Arc<Plan> {
         shape: vec![1].into(),
     };
     Arc::new(Plan {
-        symbols: Default::default(),
         calls: (0..nodes)
             .map(|i| plan::Call {
                 checked_inputs: Vec::new(),

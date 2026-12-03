@@ -153,7 +153,6 @@ fn onnx_peers_share_models_and_run_with_independent_workspaces() {
         // size overflow exercises the allocation failure path without an OOM.
         let workspace = engine.workspace.lock().unwrap();
         let invalid = Plan {
-            symbols: Default::default(),
             calls: vec![],
             inputs: IndexMap::new(),
             public_inputs: 0,
@@ -662,29 +661,32 @@ fn dynamic_outputs_feed_fixed_and_dynamic_nodes_and_recover_after_shape_errors()
 #[path = "native/torch.rs"]
 mod torch;
 
+/// Check that bundle loading rejects a narrower consumer, then replay through
+/// a wider consumer to verify that producer output bounds apply before routing.
 #[test]
-fn bounded_outputs_validate_downstream_shapes_before_execution() {
+fn bounded_outputs_route_to_wider_consumers_and_recover_after_errors() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut data = fixture("dynamic");
+    data["system information"]["leapp config version"] = json!("1.5");
+    let model = &mut data["models"]["dynamic"];
+    model["inputs"][0]["axes"] = json!([{"size":[1, 11, 2]}]);
+    let mut consumer = model.clone();
+    model["outputs"][0]["axes"] = json!([{"size":[3, 9, 2]}]);
+    consumer["outputs"][0]["axes"] = json!([{"size":[1, 11, 2]}]);
+    consumer["inputs"][0]["axes"][0]["size"] = json!([3, 7, 2]);
+    data["models"]["consumer"] = consumer;
+    data["pipeline"]["data_flow"] = json!({"dynamic/output":["consumer/input"]});
+    data["pipeline"]["outputs"] = json!({"consumer":["output"]});
+
+    let path = directory.path().join("bundle.yaml");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let error = Bundle::open(path).unwrap_err();
+    assert_eq!(error.phase(), "validate");
+    assert!(error.message().contains("dynamic/output -> consumer/input"));
+
+    data["models"]["consumer"]["inputs"][0]["axes"][0]["size"] = json!([1, 11, 2]);
+    let bundle = write_bundle(&data, directory.path());
     for device in devices() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut data = fixture("dynamic");
-        data["system information"]["shape contract version"] = json!(2);
-        let model = &mut data["models"]["dynamic"];
-        for ports in ["inputs", "outputs"] {
-            model[ports][0]["shape"] = json!([4]);
-            model[ports][0]["axes"] =
-                json!([{"variable":{"symbol":"n","min":2,"max":8,"multiple_of":2}}]);
-        }
-        let mut consumer = model.clone();
-        // Same rank and dtype, but a narrower consumer bound and different capture.
-        for ports in ["inputs", "outputs"] {
-            consumer[ports][0]["shape"] = json!([2]);
-            consumer[ports][0]["axes"][0]["variable"]["max"] = json!(4);
-            consumer[ports][0]["axes"][0]["variable"]["symbol"] = json!("consumer_n");
-        }
-        data["models"]["consumer"] = consumer;
-        data["pipeline"]["data_flow"] = json!({"dynamic/output":["consumer/input"]});
-        data["pipeline"]["outputs"] = json!({"consumer":["output"]});
-        let bundle = write_bundle(&data, directory.path());
         let mut session = support::open(
             &bundle,
             SessionOptions {
@@ -694,15 +696,25 @@ fn bounded_outputs_validate_downstream_shapes_before_execution() {
         )
         .unwrap();
         let location = crate::engines::tests::support::execution_location(device);
-        for size in [2, 4, 6, 3, 10, 4, 2] {
+        for (size, expected_error) in [
+            (3, None),
+            (9, None),
+            (4, Some("port input does not match declared dtype/shape")),
+            (11, Some("ONNX output output does not match declared shape")),
+            (3, None),
+        ] {
             let values = vec![size as f32; size];
             let input = placed(&values, &[size as i64], location).unwrap();
             let result = session.run(&HashMap::from([("dynamic/input", input.view())]));
-            if size == 2 || size == 4 {
+            if let Some(expected_error) = expected_error {
+                let error = result.err().expect("expected shape validation to fail");
+                assert!(
+                    error.to_string().contains(expected_error),
+                    "size {size}: {error}"
+                );
+            } else {
                 let value = result.unwrap().get("consumer/output").unwrap().clone();
                 assert_eq!(value.to_cpu_vec::<f32>().unwrap(), values);
-            } else {
-                assert!(result.is_err(), "size {size}");
             }
         }
     }

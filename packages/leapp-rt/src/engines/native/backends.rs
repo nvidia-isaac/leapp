@@ -162,7 +162,7 @@ pub(super) trait BackendPlugin: Send {
     /// survive later runs/plugin destruction and must not alias inputs or mutable
     /// backend state. Use workspace transfers to isolate SDK-owned data.
     /// Inputs have already passed layout, device and consumer port validation.
-    /// Bounded output dimensions and shared symbols are checked before downstream use.
+    /// Bounded output dimensions are checked before downstream use.
     /// # Safety
     /// Supplied outputs satisfy the same contract as run and are not retained.
     unsafe fn run_dynamic(

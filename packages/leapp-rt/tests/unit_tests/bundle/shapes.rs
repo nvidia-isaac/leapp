@@ -4,145 +4,101 @@
 use super::*;
 use serde_json::{json, Value};
 
-fn execution_shape(port: &PortSpec) -> Result<ExecutionShape> {
-    Compiler::default().port(port)
-}
-
-fn port(variable: Value) -> PortSpec {
-    serde_json::from_value(json!({"name":"x", "dtype":"float32", "shape":[4,6],
-        "axes":[{"variable":variable},{}]}))
-    .unwrap()
+fn port(shape: Value, axes: Value) -> PortSpec {
+    serde_json::from_value(json!({"name":"x", "dtype":"float32", "shape":shape, "axes":axes}))
+        .unwrap()
 }
 
 #[test]
-fn bounds_change_execution_shape_without_changing_capture() {
-    let spec = port(json!({"symbol":"rows","min":0,"max":8,"multiple_of":2}));
-    let shape = execution_shape(&spec).unwrap();
-    assert_eq!(spec.shape, [4, 6]);
-    assert_eq!(shape.dims, [-1, 6]);
-    for actual in [[0, 6], [2, 6], [4, 6], [8, 6]] {
-        assert!(shape.matches(&actual));
-    }
-    for actual in [[-1, 6], [3, 6], [10, 6], [4, 3]] {
-        assert!(!shape.matches(&actual));
-    }
-    assert!(!shape.matches(&[4]));
-    assert!(!shape.matches(&[4, 6, 1]));
-}
-
-#[test]
-fn malformed_and_unsupported_constraints_are_rejected() {
-    for variable in [
-        json!(true),
-        json!({"symbol":"n","min":0}),
-        json!({"symbol":"n","min":0,"max":8,"multiple_of":0}),
-        json!({"symbol":"n","min":-1,"max":8}),
-        json!({"symbol":"n","min":0,"max":2147483648i64}),
-        json!({"symbol":"n","min":0,"max":3}),
-        json!({"symbol":"","min":0,"max":8}),
-        json!({"symbol":"n","min":0,"max":8,"multiple_of":3}),
-        json!({"symbol":"n","min":0,"max":8,"expression":{"formula":"n*2"}}),
-        json!({"symbol":"n","min":0,"max":8,"roots":{}}),
+fn axis_sizes_check_rank_fixed_dimensions_and_steps_from_the_minimum() {
+    for (size, accepted, rejected) in [
+        (json!([8]), [1, 8], [0, 9]),
+        (json!([0, 8]), [0, 8], [-1, 9]),
+        (json!([3, 12, 2]), [3, 11], [4, 12]),
     ] {
-        assert!(
-            execution_shape(&port(variable.clone())).is_err(),
-            "{variable}"
+        let spec = port(json!([2, -1]), json!([null, {"size": size}]));
+        let shape = compile_port(&spec, true).unwrap();
+        assert_eq!(shape.dims, [2, -1]);
+        for length in accepted {
+            assert!(shape.matches(&[2, length]), "{size}: {length}");
+        }
+        for length in rejected {
+            assert!(!shape.matches(&[2, length]), "{size}: {length}");
+        }
+        assert!(!shape.matches(&[1, accepted[0]]));
+        assert!(!shape.matches(&[accepted[0]]));
+    }
+}
+
+#[test]
+fn invalid_axis_size_declarations_are_rejected() {
+    for axes in [
+        json!(null),
+        json!([{}]),
+        json!([{"size":[1,8,2,4]}]),
+        json!([{"size":[1.5,8]}]),
+        json!([{"size":[-1,8]}]),
+        json!([{"size":[8,1]}]),
+        json!([{"size":[1,8,0]}]),
+        json!([{"size":[8],"names":["x"]}]),
+    ] {
+        let spec = port(json!([-1]), axes.clone());
+        assert!(compile_port(&spec, true).is_err(), "{axes}");
+    }
+    let fixed = port(json!([8]), json!([{"size":[8]}]));
+    assert!(compile_port(&fixed, true).is_err());
+    let partial_axes = port(json!([-1, 2]), json!([{"size":[8]}]));
+    assert!(compile_port(&partial_axes, true).is_err());
+}
+
+#[test]
+fn connection_domains_account_for_steps_and_singletons() {
+    let variable = |size| compile_port(&port(json!([-1]), json!([{"size":size}])), true).unwrap();
+    let producer = variable(json!([3, 12, 2]));
+    for (size, valid) in [
+        (json!([1, 11, 2]), true),
+        (json!([2, 12, 2]), false),
+        (json!([3, 15, 4]), false),
+    ] {
+        assert_eq!(
+            variable(size.clone()).accepts_source(&producer),
+            valid,
+            "{size}"
         );
     }
-    for variable in [Value::Null, json!(false)] {
-        let shape = execution_shape(&port(variable)).unwrap();
-        assert_eq!(shape, ExecutionShape::from(vec![4, 6]));
-    }
-    for expression in [
-        json!({"formula":{"op":"add","args":[1]}}),
-        json!({"formula":{"op":"add","args":[1,2,3]}}),
-        json!({"formula":{"op":"div","args":[4,1]}}),
-        json!({"formula":1.5}),
-        json!({"terms":{"n":1.5},"offset":0}),
-        json!({"terms":{"n":1},"offset":"0"}),
-    ] {
-        let spec = port(json!({"symbol":"n","min":0,"max":8,"expression":expression}));
-        assert!(execution_shape(&spec).is_err());
-    }
+    assert!(!ExecutionShape::from(vec![3]).accepts_source(&producer));
+    assert!(ExecutionShape::from(vec![3]).accepts_source(&variable(json!([3, 4, 2]))));
 }
 
 #[test]
-fn shared_and_derived_dimensions_use_invocation_local_values() {
-    let mut compiler = Compiler::default();
-    let root = json!({"symbol":"n","min":2,"max":16,"multiple_of":2});
-    let input = compiler.port(&port(root.clone())).unwrap();
-    let derived = port(json!({"symbol":"half","min":1,"max":8,
-        "roots":{"n":{"min":2,"max":16,"multiple_of":2}},
-        "expression":{"formula":{"op":"floordiv","args":["n",2]}}}));
-    let output = compiler.port(&derived).unwrap();
-    let symbols = &compiler.symbols;
-    for size in [4, 8, 4] {
-        let mut values = vec![None; symbols.len()];
-        input.bind(&[size, 6], symbols, &mut values).unwrap();
-        output.bind(&[size / 2, 6], symbols, &mut values).unwrap();
-        assert!(input.bind(&[size + 2, 6], symbols, &mut values).is_err());
-        assert!(output
-            .bind(&[size / 2 + 1, 6], symbols, &mut values)
-            .is_err());
-    }
-    let affine = port(json!({"symbol":"twice","min":0,"max":32,
-        "roots":{"n":{"min":2,"max":16,"multiple_of":2}},
-        "expression":{"terms":{"n":2},"offset":0}}));
-    let twice = compiler.port(&affine).unwrap();
-    let symbols = &compiler.symbols;
-    for (size, valid) in [(4, true), (8, true), (6, false), (5, false), (36, false)] {
-        let mut values = vec![None; symbols.len()];
-        assert_eq!(twice.bind(&[size, 6], symbols, &mut values).is_ok(), valid);
-    }
-    let mut conflicting = root;
-    conflicting["max"] = 32.into();
-    assert!(compiler.port(&port(conflicting)).is_err());
-}
-
-#[test]
-fn formulas_use_checked_integer_arithmetic() {
-    for (formula, expected) in [
-        (json!({"op":"floordiv","args":[-3,2]}), Some(-2)),
-        (json!({"op":"mod","args":[-3,2]}), Some(1)),
-        (
-            json!({"op":"mul","args":[{"op":"add","args":[2,3]},4]}),
-            Some(20),
-        ),
-        (json!({"op":"add","args":[i64::MAX,1]}), None),
-        (json!({"op":"mul","args":[i64::MAX,2]}), None),
-        (json!({"op":"floordiv","args":[4,0]}), None),
-    ] {
-        let expression =
-            Expression::parse(&yaml_serde::to_value(formula).unwrap(), &Symbols::new()).unwrap();
-        assert_eq!(expression.evaluate(&[]).ok(), expected);
-    }
-}
-
-#[test]
-fn shape_contract_versions_and_default_upper_bound() {
-    let spec = port(json!({"symbol":"n","min":1,"max":2147483647}));
-    assert!(execution_shape(&spec).is_ok());
+fn schema_version_controls_bounded_and_legacy_shapes() {
     let mut description: BundleDescription = serde_json::from_value(json!({
-        "models":{"node":{"inputs":[],"outputs":[],"parameters":{"backend":"onnx","model_path":"model.onnx"}}},
-        "pipeline":{"inputs":{},"outputs":{}}, "system information":{}
-    })).unwrap();
-    description.models["node"].inputs.push(spec);
-    assert!(compile(&mut description).is_err());
-    for (version, valid) in [(0, false), (1, true), (2, true), (3, false)] {
+        "models":{"node":{"inputs":[], "outputs":[],
+            "parameters":{"backend":"onnx", "model_path":"model.onnx"}}},
+        "pipeline":{"inputs":{}, "outputs":{}}, "system information":{}
+    }))
+    .unwrap();
+    let labels = json!([["hip", "knee", "ankle"]]);
+    for (version, dimension, axes, valid) in [
+        ("1.4", 3, labels.clone(), true),
+        ("1.4", -1, json!(null), true),
+        ("1.4", -1, json!([{"size":[8]}]), false),
+        ("1.5", 3, labels, false),
+        ("1.5", -1, json!(null), false),
+        ("1.5", -1, json!([{"size":[8]}]), true),
+        ("1.10", -1, json!([{"size":[8]}]), true),
+    ] {
         description
             .system_information
-            .insert("shape contract version".into(), version.into());
-        assert_eq!(compile(&mut description).is_ok(), valid);
+            .insert("leapp config version".into(), version.into());
+        description.models["node"].inputs = vec![port(json!([dimension]), axes)];
+        assert_eq!(compile(&mut description).is_ok(), valid, "{version}");
     }
-    description.models["node"].inputs[0] = port(json!({"symbol":"half","min":1,"max":8,
-        "roots":{"n":{"min":2,"max":16,"multiple_of":2}},
-        "expression":{"terms":{"n":1},"offset":-2}}));
-    description
-        .system_information
-        .insert("shape contract version".into(), 1.into());
-    assert!(compile(&mut description).is_err());
     description
         .system_information
         .insert("shape contract version".into(), 2.into());
-    compile(&mut description).unwrap();
+    assert!(compile(&mut description)
+        .unwrap_err()
+        .to_string()
+        .contains("re-export"));
 }

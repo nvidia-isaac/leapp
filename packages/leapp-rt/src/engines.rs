@@ -297,8 +297,15 @@ pub(crate) fn open(
     options: &crate::SessionOptions,
 ) -> Result<Arc<dyn Engine>, RuntimeError> {
     validate_options(bundle, options).map_err(|error| RuntimeError::new("configure", error))?;
-    // Symbols exist only when some port declares variable-axis bounds.
-    if options.engine == EngineKind::Triton && !bundle.0.description.symbols.is_empty() {
+    if options.engine == EngineKind::Triton
+        && bundle.0.description.models.values().any(|model| {
+            model
+                .input_shapes
+                .iter()
+                .chain(&model.output_shapes)
+                .any(|shape| shape.is_bounded())
+        })
+    {
         return Err(RuntimeError::new(
             "configure",
             anyhow::anyhow!("variable-axis bounds are unsupported by Triton ensembles"),

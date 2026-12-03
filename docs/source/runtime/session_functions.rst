@@ -91,6 +91,15 @@ connections and feedback; supply only public input ports.
   work on nondefault CUDA streams. The caller guarantees sufficient storage;
   the descriptor cannot establish allocation bounds.
 
+For schema 1.5 bundles, each ``-1`` dimension has an independent range in
+``axes[i].size``. Bounds are inclusive; an optional step starts at the minimum.
+For example, ``[3, 12, 2]`` permits 3, 5, 7, 9, and 11. Equal declarations on
+different ports do not require equal runtime lengths. The runtime checks rank,
+dtype, fixed dimensions, bounds, and step, and rejects a connection whose
+consumer cannot accept every producer size when loading the bundle. Supplied
+output buffers must also match the actual result shape for that invocation.
+See :ref:`config-variable-dimensions` for the saved format.
+
 Allocated outputs
 -----------------
 
@@ -263,9 +272,9 @@ Each session owns its feedback state and captures its initial values when opened
   port's dtype and exported capture shape on the execution device.
   Floating-point values are uniform in [-1, 1) from a fixed seed; integer and
   boolean inputs are zero, since they often index or mask other data. Bundles
-  with unbounded dynamic (``-1``) public input dimensions and sessions using
-  :ref:`runtime-cuda-graph-replay` reject warmup; for those, run real inputs and
-  then reset.
+  with dynamic (``-1``) public input dimensions, including bounded dimensions,
+  and sessions using :ref:`runtime-cuda-graph-replay` reject warmup; for those,
+  run real inputs and then reset.
 
 * **Reset:** Restore captured feedback and default inputs without rereading files,
   reloading models, or changing retained outputs. Fixed-shape feedback keeps

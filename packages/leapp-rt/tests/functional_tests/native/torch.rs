@@ -269,14 +269,14 @@ fn torch_bounded_shapes_and_supplied_outputs_recover_after_errors() {
             let description = &mut Arc::get_mut(&mut bundle.0).unwrap().description;
             description
                 .system_information
-                .insert("shape contract version".into(), 1.into());
+                .insert("leapp config version".into(), "1.5".into());
             let model = &mut description.models["model"];
             for (port, shape, max) in [
-                (&mut model.inputs[0], vec![4], 8),
-                (&mut model.outputs[0], vec![2, 2], 3),
+                (&mut model.inputs[0], vec![-1], 8),
+                (&mut model.outputs[0], vec![-1, 2], 3),
             ] {
                 let mut axes = vec![json!({}); shape.len()];
-                axes[0] = json!({"variable":{"symbol":port.name,"min":0,"max":max}});
+                axes[0] = json!({"size":[0,max]});
                 port.shape = shape;
                 port.metadata
                     .insert("axes".into(), yaml_serde::to_value(axes).unwrap());

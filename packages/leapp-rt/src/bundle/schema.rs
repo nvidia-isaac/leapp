@@ -28,9 +28,6 @@ pub(crate) struct BundleDescription {
     pub system_information: Metadata,
     #[serde(flatten)]
     pub metadata: Metadata,
-    /// Compiled at load by `shapes::compile`.
-    #[serde(skip)]
-    pub symbols: super::shapes::Symbols,
 }
 
 #[derive(Debug, Deserialize)]
