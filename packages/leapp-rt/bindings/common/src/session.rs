@@ -4,7 +4,7 @@
 // Shared Python/C++ session ownership and serialization, not another runtime.
 //
 // Adapters retain producer owners while forwarding borrowed input/output maps.
-// One handle serializes run, reset, peer creation, and close; peer handles keep
+// One handle serializes run, reset, feedback updates, peer creation, and close; peer handles keep
 // independent state and engine references. Close waits for an active operation,
 // recovers a poisoned lock to release resources, then reports the lock error.
 // Normal execution must not recover poison. Clearing it after cleanup makes
@@ -127,6 +127,13 @@ impl SessionHandle {
             .lock()
             .map_err(|_| Error::Lock)?
             .reset()
+            .map_err(Error::Runtime)
+    }
+    pub fn set_feedback(&self, name: &str, value: BorrowedTensor<'_>) -> Result<(), Error> {
+        self.session
+            .lock()
+            .map_err(|_| Error::Lock)?
+            .set_feedback(name, value)
             .map_err(Error::Runtime)
     }
 }

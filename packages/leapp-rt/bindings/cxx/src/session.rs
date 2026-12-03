@@ -144,6 +144,25 @@ pub fn session_reset(session: &SessionHandle) -> ffi::StatusData {
 }
 
 /// # Safety
+/// The value must reference live, ready, immutable storage at its declared location.
+pub unsafe fn session_set_feedback(
+    session: &SessionHandle,
+    name: &[u8],
+    value: usize,
+) -> ffi::StatusData {
+    let Some(session) = &session.0 else {
+        return crate::invalid("session is empty");
+    };
+    let Ok(name) = std::str::from_utf8(name) else {
+        return crate::invalid("feedback name is not UTF-8");
+    };
+    // SAFETY: Session::SetFeedback requires a valid, ready descriptor until return.
+    let value =
+        unsafe { lrt::dlpack::BorrowedTensor::new(&*(value as *const lrt::dlpack::DLTensor)) };
+    crate::binding_status(session.set_feedback(name, value))
+}
+
+/// # Safety
 /// Inputs must reference live, ready, immutable storage at their declared locations.
 /// Output descriptors must retain live, writable storage and metadata until return.
 pub unsafe fn session_run(

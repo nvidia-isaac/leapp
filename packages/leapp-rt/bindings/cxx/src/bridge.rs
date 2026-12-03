@@ -168,6 +168,13 @@ pub mod ffi {
 
         fn session_reset(session: &SessionHandle) -> StatusData;
 
+        // C++ guarantees that the value references a ready, readable tensor until return.
+        unsafe fn session_set_feedback(
+            session: &SessionHandle,
+            name: &[u8],
+            value: usize,
+        ) -> StatusData;
+
         // C++ guarantees that all addresses reference readable allocations until return.
         unsafe fn session_run(
             session: &SessionHandle,

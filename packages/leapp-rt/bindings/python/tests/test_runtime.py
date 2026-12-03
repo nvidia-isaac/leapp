@@ -56,6 +56,15 @@ def test_output_lifetime_feedback_and_close():
         mutable[:] = 99
         np.testing.assert_array_equal(np.from_dlpack(step(session)), [2] * 4)
         np.testing.assert_array_equal(view, [retained_value] * 4)
+        # set_feedback copies the value the next run reads.
+        state = np.full(4, 10, np.float32)
+        session.set_feedback("accumulator/state", state)
+        state[:] = 99
+        np.testing.assert_array_equal(np.from_dlpack(step(session)), [11] * 4)
+        with pytest.raises(lr.RuntimeError) as error:
+            session.set_feedback("accumulator/observation", state)
+        assert error.value.code == lr.ErrorCode.NOT_FOUND
+        assert error.value.phase == "state"
         session.reset()
         np.testing.assert_array_equal(np.from_dlpack(step(session)), [1] * 4)
         assert view.shape == (4,)
@@ -70,6 +79,7 @@ def test_output_lifetime_feedback_and_close():
     for operation in (
         rt.new_session,
         session.reset,
+        lambda session=session: session.set_feedback("accumulator/state", state),
         lambda session=session: step(session),
     ):
         with pytest.raises(lr.RuntimeError) as error:

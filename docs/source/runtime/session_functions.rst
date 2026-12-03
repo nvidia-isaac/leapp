@@ -31,6 +31,10 @@ Lifecycle
      - ``session.reset()``
      - ``session.Reset()``
      - ``session.reset()``
+   * - Set the feedback value the next run reads
+     - ``session.set_feedback(name, value)``
+     - ``session.SetFeedback(name, value)``
+     - ``session.set_feedback(name, value)``
    * - Create a session with fresh state
      - ``session.new_session()``
      - ``session.NewSession(&peer)``
@@ -48,8 +52,8 @@ The retained bundle is available through ``session.bundle()`` even after closing
 the session.
 
 * **Python:** Use ``with Session.open(...) as session`` for automatic closure.
-  Operations on one session serialize; loading, execution, reset, and close
-  release the GIL.
+  Operations on one session serialize; loading, execution, reset, feedback
+  updates, and close release the GIL.
 * **C++:** ``Open`` and ``NewSession`` require empty destinations; assign a default
   instance to reuse a handle. Sessions are movable and noncopyable, and
   operations on one session serialize.
@@ -259,6 +263,58 @@ Each session owns its feedback state and captures its initial values when opened
 
 Mutable state inside a backend model may remain shared between sessions;
 neither operation resets it.
+
+.. _runtime-feedback-values:
+
+Setting feedback values
+-----------------------
+
+Feedback starts from the values captured at export, or zeros when the bundle has
+none. To start from other values, or to change feedback between runs, set the
+input that receives feedback by its ``node/port`` name.
+
+* **Copying:** The session copies the value to the execution device before the
+  call returns, from CPU or CUDA memory, so the caller can reuse or free it.
+  The copy never changes the captured values or other sessions. The next run
+  reads it, later runs advance from it as usual, and reset restores the
+  captured value.
+* **Requirements:** The value must match the input's declared dtype and shape,
+  and is borrowed like a run input. Python waits for the producer's stream.
+* **Errors:** Names that aren't feedback inputs fail with ``NotFound``, and
+  mismatched values fail with ``InvalidArgument``. A failed call keeps the
+  current value.
+
+These snippets assume a session whose ``policy/hidden`` input receives feedback
+as a ``float32`` tensor with four elements.
+
+.. tab-set::
+
+   .. tab-item:: Python
+      :sync: python
+
+      .. code-block:: python
+
+         # Replace the exported initial value before the first run.
+         session.set_feedback("policy/hidden", np.ones(4, np.float32))
+
+   .. tab-item:: C++
+      :sync: cpp
+
+      .. code-block:: cpp
+
+         // Replace the exported initial value before the first run.
+         std::array<float, 4> ones{1.0f, 1.0f, 1.0f, 1.0f};
+         int64_t four = 4;
+         DLTensor hidden{ones.data(), {kDLCPU, 0}, 1, {kDLFloat, 32, 1}, &four, nullptr, 0};
+         auto status = session.SetFeedback("policy/hidden", hidden);
+
+   .. tab-item:: Rust
+      :sync: rust
+
+      .. code-block:: rust
+
+         // Replace the exported initial value before the first run.
+         session.set_feedback("policy/hidden", BorrowedTensor::cpu(&[1.0f32; 4], &[4])?)?;
 
 Errors
 ------
