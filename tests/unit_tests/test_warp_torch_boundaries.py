@@ -127,34 +127,20 @@ def _double_in_place(values: wp.array(dtype=wp.float32)):
 
 
 def test_traced_carrier_keeps_native_gradient_semantics():
-    """Warp treats an in-place-promoted carrier as its parent ``wp.array``.
-
-    The carrier itself is the kernel argument, so its gradient descriptor and
-    storage are Warp's own; a raw boundary alias would diverge from them.
-    """
+    """Native launches preserve a promoted array's values and gradient storage."""
     wp.init()
-    node = TracedTensorNode("gradients")
-
-    def doubled_twice_gradient(promote):
-        values = wp.array(
-            [1.0, 2.0, 3.0], dtype=wp.float32, device="cpu", requires_grad=True
-        )
-        grad_ptr = values.grad.ptr
-        if promote:
-            TracedWpArray.make_traced_in_place(values, "values", node)
-        tape = wp.Tape()
-        with tape:
-            for _ in range(2):
-                wp.launch(_double_in_place, dim=3, inputs=[values], device="cpu")
-        tape.backward(grads={values: wp.ones(3, dtype=wp.float32, device="cpu")})
-        assert values.grad.ptr == grad_ptr
-        return values.numpy(), values.grad.numpy()
-
-    raw_values, raw_grad = doubled_twice_gradient(promote=False)
-    traced_values, traced_grad = doubled_twice_gradient(promote=True)
-    np.testing.assert_array_equal(traced_values, raw_values)
-    np.testing.assert_array_equal(traced_grad, raw_grad)
-    np.testing.assert_array_equal(traced_grad, [4.0, 4.0, 4.0])
+    values = wp.array(
+        [1.0, 2.0, 3.0], dtype=wp.float32, device="cpu", requires_grad=True
+    )
+    grad_ptr = values.grad.ptr
+    TracedWpArray.make_traced_in_place(values, "values", TracedTensorNode("gradients"))
+    with wp.Tape() as tape:
+        for _ in range(2):
+            wp.launch(_double_in_place, dim=3, inputs=[values], device="cpu")
+    tape.backward(grads={values: wp.ones(3, dtype=wp.float32, device="cpu")})
+    assert values.grad.ptr == grad_ptr
+    np.testing.assert_array_equal(values.numpy(), [4.0, 8.0, 12.0])
+    np.testing.assert_array_equal(values.grad.numpy(), [4.0, 4.0, 4.0])
 
 
 def test_torch_boundary_respects_explicit_owner(pending_output):

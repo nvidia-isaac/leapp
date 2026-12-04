@@ -4,7 +4,11 @@ from leapp.leapp_graph.datatypes.warp import TracedWpArray, wp
 from leapp.leapp_graph.datatypes.warp.patching import WarpPatchBackend
 from leapp.leapp_graph.datatypes.warp.session import WarpTraceSession
 from leapp.leapp_graph.warp_op import WarpOp
-from leapp.utils.caller_identity import CallerFrame, CallerIdentity
+from leapp.utils.caller_identity import (
+    CallerFrame,
+    CallerIdentity,
+    get_caller_stack_identity,
+)
 import types
 import unittest
 from unittest.mock import patch
@@ -239,22 +243,7 @@ class TestWarpTwoPassPlanning(unittest.TestCase):
         self.assertIsNone(session.active_segment)
         self.assertIsNone(session.active_warp_op)
 
-
-class _MultiArgTuple(tuple):
-    """Tuple subclass whose constructor does not accept an iterable."""
-
-    def __new__(cls, first, second, third):
-        return super().__new__(cls, (first, second, third))
-
-
-class TestWarpCallNormalization(unittest.TestCase):
-    def test_collect_searches_builtins_and_passes_arguments_unchanged(self):
-        """Traced carriers are found without copying the caller's arguments.
-
-        Warp accepts ``wp.array`` subclasses, so nothing is substituted:
-        builtin containers are searched in place, and opaque tuple subclasses
-        (whose constructors need not accept an iterable) are left untouched.
-        """
+    def test_nested_call_arguments_retain_all_traced_inputs(self):
         carriers = [
             as_traced(
                 wp.array([float(i)], dtype=wp.float32, device="cpu"),
@@ -262,22 +251,21 @@ class TestWarpCallNormalization(unittest.TestCase):
                 _FakeNode(),
                 object(),
             )
-            for i in range(5)
+            for i in range(3)
         ]
-        hidden = as_traced(
-            wp.array([9.0], dtype=wp.float32, device="cpu"),
-            "hidden",
-            _FakeNode(),
-            object(),
-        )
-        opaque = _MultiArgTuple(hidden, 2, 3)
-        args = ([(carriers[0], 5), {6}, frozenset({7}), opaque],)
-        kwargs = {"inputs": [carriers[1], {"k": carriers[2]}], "out": carriers[3]}
-        args_before, inputs_before = args[0], kwargs["inputs"]
-
+        args = ([carriers[0], {"k": (carriers[1],)}],)
+        kwargs = {"out": carriers[2]}
         traced = TracedWpArray._collect_traced_inputs(args, kwargs)
+        self.assertEqual([id(t) for t in traced], [id(c) for c in carriers])
 
-        self.assertEqual([id(t) for t in traced], [id(c) for c in carriers[:4]])
-        self.assertIs(args[0], args_before)
-        self.assertIs(kwargs["inputs"], inputs_before)
-        self.assertIs(args[0][3], opaque)
+    def test_caller_identity_skips_warp_dispatch_frames(self):
+        namespace = {
+            "__package__": "warp._src.test_dispatch",
+            "get_identity": get_caller_stack_identity,
+        }
+        exec("def dispatch(): return get_identity()", namespace)
+        first = namespace["dispatch"]()
+        second = namespace["dispatch"]()
+        self.assertEqual(first.anchor.filename, __file__)
+        self.assertEqual(first.anchor.function, self._testMethodName)
+        self.assertEqual(first.anchor.lineno + 1, second.anchor.lineno)

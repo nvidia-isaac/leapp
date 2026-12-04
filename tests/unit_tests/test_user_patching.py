@@ -265,6 +265,48 @@ class TestWarpPatchingGate(unittest.TestCase):
                 )
         self.assertFalse(ExportManager().patcher.installed)
 
+    def test_source_recovery_modes_do_not_retry_fatal_errors(self):
+        from leapp.leapp_graph import warp_op
+
+        if warp_op.WarpOp is None:
+            self.skipTest("warp-lang is not installed")
+        segment = types.SimpleNamespace(
+            apic_graph=object(),
+            input_refs={},
+            output_refs={},
+            runner_name="region",
+            proxy_name="region",
+        )
+        rejection = "Cannot save with source_fallback=True: ineligible module"
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch.object(warp_op.tempfile, "mkdtemp", return_value=temp_dir),
+            mock.patch.object(warp_op.wp, "capture_save") as save,
+            mock.patch.object(warp_op, "pack_bundle", return_value=b"bundle") as pack,
+        ):
+            self.assertEqual(
+                warp_op._save_warp_bundle("node", segment, "off"), b"bundle"
+            )
+            self.assertFalse(save.call_args.kwargs["source_fallback"])
+            for mode, error in (
+                ("required", rejection),
+                ("auto", "unrelated failure"),
+                ("off", rejection),
+            ):
+                with self.subTest(mode=mode):
+                    save.reset_mock(side_effect=True)
+                    pack.reset_mock()
+                    save.side_effect = RuntimeError(error)
+                    expected = (
+                        "warp_source_recovery='required'"
+                        if mode == "required"
+                        else error
+                    )
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        warp_op._save_warp_bundle("node", segment, mode)
+                    save.assert_called_once()
+                    pack.assert_not_called()
+
     def test_missing_cupti_leaves_warp_functions_untouched(self):
         try:
             import warp as wp
