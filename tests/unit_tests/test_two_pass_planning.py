@@ -128,7 +128,7 @@ class TestWarpTwoPassPlanning(unittest.TestCase):
             patch.object(backend, "_register_boundary_functions"),
             patch.object(
                 backend,
-                "_patch_warp_modules",
+                "_install_hooks",
                 side_effect=install_patch,
             ),
             patch.object(

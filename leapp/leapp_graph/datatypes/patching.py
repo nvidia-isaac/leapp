@@ -30,8 +30,6 @@ if TYPE_CHECKING:
 
 # ``leapp.start(warp_source_recovery=...)`` choices; see ``warp_op``.
 WARP_SOURCE_RECOVERY_MODES = ("auto", "required", "off")
-# Warp release providing array-subclass inputs and ``__warp_function__``.
-MIN_WARP_VERSION = (1, 20)
 
 
 @dataclass(frozen=True)
@@ -110,10 +108,9 @@ def _try_create_warp_backend(source_recovery: str) -> WarpPatchBackend | None:
         import warp
     except ImportError:
         return None
-    if _version_tuple(warp.__version__) < MIN_WARP_VERSION:
+    if not hasattr(warp.config, "enable_array_function_overrides"):
         _get_logger().warning(
-            "LEAPP Warp tracing requires warp-lang>="
-            f"{'.'.join(map(str, MIN_WARP_VERSION))}; found {warp.__version__}. "
+            f"LEAPP Warp tracing requires warp-lang>=1.20; found {warp.__version__}. "
             "Warp calls will not be traced."
         )
         return None
@@ -138,14 +135,6 @@ def _try_create_warp_backend(source_recovery: str) -> WarpPatchBackend | None:
         return None
 
     return WarpPatchBackend(source_recovery=source_recovery)
-
-
-def _version_tuple(version: str) -> tuple[int, ...]:
-    parts = []
-    for part in version.split(".")[:2]:
-        digits = "".join(ch for ch in part if ch.isdigit())
-        parts.append(int(digits) if digits else 0)
-    return tuple(parts)
 
 
 class TracingPatcher:

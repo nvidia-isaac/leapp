@@ -145,9 +145,14 @@ LEAPP traces Warp's covered host APIs (``wp.launch``, ``wp.copy``,
 ``wp.clone``, the ``*_like`` allocation functions, conversions to and from Torch
 and NumPy, ``wp.from_dlpack``/``wp.to_dlpack``, and the
 ``wp.utils`` scan, reduction, sort, and run-length helpers) through Warp's
-``__warp_function__`` array overrides, and patches the remaining public
-``warp.*`` callables. Private ``warp._*`` entry points and the kernel-language
-symbols used inside a ``@wp.kernel`` body are not intercepted.
+``__warp_function__`` array overrides. Additional hooks cover array construction,
+readback, mutation, views, ``wp.Launch.launch``, and synchronization. Helpers such
+as ``wp.map`` reach native dispatch through the APIs they call. Private
+``warp._*`` entry points and kernel-language symbols are not intercepted.
+
+Record reusable launch commands with traced arrays inside the node before
+replaying them. LEAPP installs no hooks for geometry-resource construction,
+``wp.Tape``, or user-created CUDA graphs. Keep those outside traced regions.
 
 A Warp call that receives no traced Warp value opens no segment and leaves
 nothing in the graph, so Warp work on arrays that never passed through

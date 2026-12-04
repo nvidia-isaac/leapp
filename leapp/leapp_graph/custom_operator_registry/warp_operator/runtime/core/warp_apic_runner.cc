@@ -87,7 +87,7 @@ void WarpApicRunner::LoadOnce(const std::uint8_t* bundle_data, std::size_t bundl
         // Warp caches code it recompiles from retained source beside the
         // .wrp file, so a persistent extraction lets later sessions reuse it.
         std::filesystem::path bundle_dir;
-        if (auto cached = ExtractToPersistentCache(bundle_data, bundle_size)) {
+        if (auto cached = ExtractToPersistentCache(metadata_.bundle_sha256, bundle_data, bundle_size)) {
             bundle_dir = *cached;
         } else {
             temp_dir_ = std::make_unique<TempBundleDir>();

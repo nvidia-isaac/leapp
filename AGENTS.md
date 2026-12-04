@@ -288,8 +288,9 @@ User-facing integration recipes belong here, not in this file.
   only intercepts. Covered Warp APIs reach `TracedWpArray.__warp_function__`
   through Warp's native dispatch (`enable_array_function_overrides`), and
   Warp accepts `wp.array` subclasses, so pass traced carriers to Warp
-  directly; do not reintroduce raw boundary aliases. Uncovered public APIs
-  keep LEAPP wrappers, which must pass through inside native Warp calls. Segment
+  directly; do not reintroduce raw boundary aliases. Retain explicit hooks only
+  for array construction/methods, command replay, and synchronization. Helpers
+  such as `wp.map` reach covered APIs without wrappers. Segment
   lifecycle stays in `warp/session.py`, `warp_op.py`, and
   `warp/warp_segment.py`.
 - Do not invent graph edges for data a node did not publish. Clearing

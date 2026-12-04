@@ -717,7 +717,8 @@ class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
         Rejecting the packaged CUBIN forces each backend's native runner to
         compile the retained source, as it would on a different GPU
         architecture. A later session (fresh runner) must reuse that guest
-        code from the persistent bundle cache instead of compiling again.
+        code from the persistent bundle cache instead of compiling again, and
+        must recover cached bundle files that were deleted or corrupted.
         """
         from leapp.leapp_graph import warp_op
 
@@ -758,6 +759,11 @@ class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
                     ([10.0, 20.0, 30.0], [12.0, 22.0, 32.0]),
                     ([-1.0, 0.5, 7.0], [1.0, 2.5, 9.0]),
                 ):
+                    if guest_code:
+                        (segment,) = Path(cache_dir).glob("*/segment.wrp")
+                        segment.unlink()
+                        for retained in segment.parent.glob("segment_modules/*.cu"):
+                            retained.write_bytes(b"corrupt")
                     self.verify_inference_manager(
                         source_inputs={
                             "node_a/in_a": torch.tensor(inputs, device=self.DEVICE)
@@ -1195,45 +1201,6 @@ class TestWarpAutomaticSegmentDetection(WarpTestCase, LEAPPFunctionalTestBase):
         self._assert_compiled_segments(node, 3)
 
 
-class TestGlobalPatchingAliasScan(WarpTestCase, LEAPPFunctionalTestBase):
-    """Global patching reads attributes off every loaded module's namespace.
-
-    Repointing an alias such as ``from warp import launch`` means asking each
-    already-imported name whether Warp defined it, so the scan touches objects
-    belonging to unrelated third-party libraries.
-    """
-
-    def test_scan_tolerates_a_lazy_import_placeholder(self):
-        """A stub for a missing optional dependency must not abort ``leapp.start``.
-
-        Libraries such as trimesh, which urdfpy imports, park an object in their
-        namespace that answers every attribute with the ImportError it stands
-        for. Asking it for a defining module raises ``ModuleNotFoundError``,
-        which ``getattr``'s default does not absorb because the default only
-        covers ``AttributeError``.
-        """
-
-        class ExceptionWrapper:
-            def __init__(self, exception):
-                object.__setattr__(self, "_exception", exception)
-
-            def __getattribute__(self, name):
-                raise object.__getattribute__(self, "_exception")
-
-            def __call__(self, *args, **kwargs):
-                raise object.__getattribute__(self, "_exception")
-
-        module = types.ModuleType("leapp_test_absent_dependency")
-        module.mesh_loader = ExceptionWrapper(
-            ModuleNotFoundError("No module named 'networkx'")
-        )
-        sys.modules[module.__name__] = module
-        self.addCleanup(sys.modules.pop, module.__name__, None)
-
-        leapp.start(name=self.TEST_GRAPH_NAME, global_patching=True)
-        leapp.stop()
-
-
 class TestWarpHiddenStateValidation(WarpTestCase, LEAPPFunctionalTestBase):
     """Validation replays an example and catches state the export keeps between calls."""
 
@@ -1302,10 +1269,9 @@ class TestWarpNativeDispatch(WarpTestCase, LEAPPFunctionalTestBase):
 
         Beyond unit coverage, this captures on CUDA, exports, and replays
         changed inputs through: a ``from warp import launch`` alias saved
-        before ``leapp.start()``, ``wp.map`` (whose compiling first call must
-        not leak Warp-internal helper calls into the region), and
-        ``wp.to_torch``. No raw boundary alias
-        (``TracedWpArray.data``) may be built inside a native Warp call, and
+        before ``leapp.start()``, reusable command replay, ``wp.map``, and
+        ``wp.to_torch``. Unrelated helpers and optional-dependency placeholders
+        stay untouched. No raw boundary alias may be built inside Warp, and
         the session must leave Warp's process-wide dispatch state as found.
         """
         from warp._src.function_dispatch import WARP_FUNCTIONS
@@ -1313,8 +1279,16 @@ class TestWarpNativeDispatch(WarpTestCase, LEAPPFunctionalTestBase):
         from leapp.leapp_graph.datatypes.patching import get_warp_backend
         from leapp.leapp_graph.datatypes.warp import TracedWpArray
 
-        natives = [wp.launch]  # Not a module attribute, so never repaired.
+        class MissingDependency:
+            def __getattribute__(self, name):
+                raise ModuleNotFoundError("No module named 'networkx'")
+
+            def __call__(self, *args, **kwargs):
+                raise ModuleNotFoundError("No module named 'networkx'")
+
+        natives = [wp.launch, wp.map, wp.get_module]
         early = types.ModuleType("leapp_test_early_warp_aliases")
+        early.mesh_loader = MissingDependency()
         early.launch = natives[0]
         sys.modules[early.__name__] = early
         self.addCleanup(sys.modules.pop, early.__name__, None)
@@ -1331,14 +1305,18 @@ class TestWarpNativeDispatch(WarpTestCase, LEAPPFunctionalTestBase):
         def operation(values):
             self.assertIn(wp.launch, WARP_FUNCTIONS)  # Warp's dispatch wrapper.
             self.assertIs(early.launch, wp.launch)
+            self.assertIs(wp.map, natives[1])
+            self.assertIs(wp.get_module, natives[2])
             shifted = wp.empty_like(values)
-            early.launch(
+            command = early.launch(
                 self.kernels.add_scalar,
                 dim=values.size,
                 inputs=[values, wp.float32(1.0)],
                 outputs=[shifted],
                 device=values.device,
+                record_cmd=True,
             )
+            command.launch()
             squared = wp.map(_square, shifted)
             self.assertIsInstance(squared, TracedWpArray)
             self.assertEqual(wp.to_torch(squared).data_ptr(), squared.ptr)

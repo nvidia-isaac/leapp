@@ -233,7 +233,7 @@ class TestWarpPatchingGate(unittest.TestCase):
                 patcher.uninstall()
 
     def test_warp_without_native_overrides_leaves_warp_untouched(self):
-        """Warp releases before 1.20 lack subclass inputs and ``__warp_function__``."""
+        """Warp without native function overrides cannot enable the tracer."""
         try:
             import warp as wp
         except ImportError:
@@ -241,15 +241,15 @@ class TestWarpPatchingGate(unittest.TestCase):
 
         original_rand_init = wp.rand_init
         with (
-            mock.patch.object(wp, "__version__", "1.19.0"),
+            mock.patch.dict(wp.config.__dict__),
             mock.patch.object(patching_module, "_get_logger") as get_logger,
         ):
+            del wp.config.__dict__["enable_array_function_overrides"]
             patcher = TracingPatcher()
             patcher.install()
             try:
                 self.assertIsNone(patcher.warp)
                 self.assertIs(wp.rand_init, original_rand_init)
-                self.assertFalse(wp.config.enable_array_function_overrides)
             finally:
                 patcher.uninstall()
         (message,), _ = get_logger.return_value.warning.call_args

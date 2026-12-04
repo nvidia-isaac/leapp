@@ -63,17 +63,13 @@ register_dtype_codec(
 
 
 def unwrap_non_warp_traced_data(obj: Any) -> Any:
-    """Unwrap traced Torch/NumPy values while keeping Warp carriers intact.
-
-    Warp converts raw Torch tensors and NumPy arrays, but accepts traced Warp
-    arrays directly as ``wp.array`` subclasses.
-    """
+    """Unwrap Torch/NumPy values while passing native Warp subclasses through."""
     return TracedData._map_structure(
         obj,
         lambda item: (
-            item
-            if isinstance(item, TracedWpArray) or not isinstance(item, TracedData)
-            else item.data
+            item.data
+            if isinstance(item, TracedData) and not isinstance(item, TracedWpArray)
+            else item
         ),
     )
 
@@ -185,7 +181,7 @@ class TracedWpArray(wp.array, TracedData):
         if backend.paused:
             # LEAPP's own bookkeeping calls run natively and are not traced.
             return func(*args, **kwargs)
-        qualname = backend.function_qualname(func)
+        qualname = f"warp.{func.__qualname__}"
 
         if backend.is_boundary_function(func):
             handled, result = cls._handle_boundary_call(backend, func, args, kwargs)

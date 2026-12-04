@@ -2,11 +2,7 @@
 
 #include "wrpb_archive.h"
 
-#include <algorithm>
-#include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <fstream>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -20,49 +16,9 @@
 namespace leapp::warp_runtime {
 namespace {
 
-constexpr const char* kBundleCopyName = "bundle.wrpb";
-constexpr int kMaxCollisionSlots = 8;
-
-std::uint64_t Fnv1a64(const std::uint8_t* data, std::size_t size) {
-    std::uint64_t hash = 14695981039346656037ULL;
-    for (std::size_t i = 0; i < size; ++i) {
-        hash ^= data[i];
-        hash *= 1099511628211ULL;
-    }
-    return hash;
-}
-
 const char* NonEmptyEnv(const char* name) {
     const char* value = std::getenv(name);
     return value != nullptr && value[0] != '\0' ? value : nullptr;
-}
-
-bool FileMatches(const std::filesystem::path& path, const std::uint8_t* data, std::size_t size) {
-    std::error_code ec;
-    const auto file_size = std::filesystem::file_size(path, ec);
-    if (ec || file_size != size) {
-        return false;
-    }
-    std::ifstream in(path, std::ios::binary);
-    std::vector<char> buffer(1 << 20);
-    for (std::size_t offset = 0; offset < size;) {
-        const std::size_t count = std::min(buffer.size(), size - offset);
-        if (!in.read(buffer.data(), static_cast<std::streamsize>(count)) ||
-            std::memcmp(buffer.data(), data + offset, count) != 0) {
-            return false;
-        }
-        offset += count;
-    }
-    return true;
-}
-
-std::string UniqueSuffix() {
-    std::random_device rd;
-    std::string suffix = std::to_string(rd()) + std::to_string(rd());
-#ifndef _WIN32
-    suffix += "-" + std::to_string(static_cast<long long>(getpid()));
-#endif
-    return suffix;
 }
 
 }  // namespace
@@ -81,57 +37,39 @@ std::filesystem::path PersistentCacheRoot() {
     return {};
 }
 
-std::optional<std::filesystem::path> ExtractToPersistentCache(const std::uint8_t* data, std::size_t size) {
+std::optional<std::filesystem::path> ExtractToPersistentCache(const std::string& bundle_sha256,
+                                                              const std::uint8_t* data,
+                                                              std::size_t size) {
     namespace fs = std::filesystem;
     const fs::path root = PersistentCacheRoot();
-    if (root.empty()) {
+    const bool valid_key = bundle_sha256.size() == 64 &&
+                           bundle_sha256.find_first_not_of("0123456789abcdef") == std::string::npos;
+    if (root.empty() || !valid_key) {
         return std::nullopt;
     }
-    std::error_code ec;
-    fs::create_directories(root, ec);
-    if (ec) {
-        return std::nullopt;
-    }
-
-    char hash_text[17];
-    std::snprintf(hash_text, sizeof(hash_text), "%016llx", static_cast<unsigned long long>(Fnv1a64(data, size)));
-    const std::string key = std::string(hash_text) + "-" + std::to_string(size);
-
-    for (int slot = 0; slot < kMaxCollisionSlots; ++slot) {
-        const fs::path dir = root / (slot == 0 ? key : key + "-" + std::to_string(slot));
-        if (fs::exists(dir, ec)) {
-            if (FileMatches(dir / kBundleCopyName, data, size)) {
-                return dir;
+    const fs::path dir = root / bundle_sha256;
+    try {
+        fs::create_directories(dir);
+        // Stage under the cache root so each publishing rename stays on one filesystem.
+        TempBundleDir staging(root);
+        ExtractWRPBToDirectory(data, size, staging.path());
+        // Republish every entry on each load so deleted or corrupt files heal.
+        // Per-file renames are atomic, and Warp's guest code is left in place.
+        std::vector<fs::path> files;
+        for (const auto& entry : fs::recursive_directory_iterator(staging.path())) {
+            if (entry.is_regular_file()) {
+                files.push_back(entry.path());
             }
-            continue;  // A different bundle with the same key, or a foreign entry.
         }
-
-        // Stage, then publish atomically so concurrent loaders never observe a
-        // partially extracted bundle.
-        const fs::path staging = root / (key + ".staging-" + UniqueSuffix());
-        try {
-            ExtractWRPBToDirectory(data, size, staging);
-            std::ofstream copy(staging / kBundleCopyName, std::ios::binary);
-            copy.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
-            copy.close();
-            if (!copy) {
-                throw std::runtime_error("failed to write bundle copy");
-            }
-        } catch (const std::exception&) {
-            fs::remove_all(staging, ec);
-            return std::nullopt;
+        for (const fs::path& file : files) {
+            const fs::path target = dir / file.lexically_relative(staging.path());
+            fs::create_directories(target.parent_path());
+            fs::rename(file, target);
         }
-        fs::rename(staging, dir, ec);
-        if (!ec) {
-            return dir;
-        }
-        fs::remove_all(staging, ec);
-        if (FileMatches(dir / kBundleCopyName, data, size)) {
-            return dir;  // Another process published the same bundle first.
-        }
+    } catch (const std::exception&) {
         return std::nullopt;
     }
-    return std::nullopt;
+    return dir;
 }
 
 std::filesystem::path EphemeralExtractRoot() {
@@ -151,9 +89,8 @@ std::filesystem::path EphemeralExtractRoot() {
     return fs::temp_directory_path();
 }
 
-TempBundleDir::TempBundleDir() {
+TempBundleDir::TempBundleDir(const std::filesystem::path& root) {
     namespace fs = std::filesystem;
-    const fs::path root = EphemeralExtractRoot();
 #ifdef _WIN32
     std::random_device rd;
     std::uniform_int_distribution<unsigned long long> dist;

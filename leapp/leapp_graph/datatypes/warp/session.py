@@ -9,15 +9,8 @@ from leapp.utils.logging import _get_logger
 
 
 def inside_native_warp_call() -> bool:
-    """True while Warp runs a covered API's native body or a dispatch hook.
-
-    Warp suppresses ``__warp_function__`` overrides for that whole extent,
-    including calls without a participating operand. Such work belongs to
-    the open region exactly like work LEAPP runs while paused: wrappers pass
-    through it and the CUDA oracle does not treat its launches as foreign.
-    """
-    suppressed, _origin = warp_function_dispatch._dispatch_state.get()
-    return suppressed
+    """Include raw-only covered calls in Warp's CUDA window during suppression."""
+    return warp_function_dispatch._dispatch_state.get()[0]
 
 
 class WarpTraceSession:

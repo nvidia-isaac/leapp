@@ -15,7 +15,6 @@
 # limitations under the License.
 #
 
-import importlib.util
 import os
 import site
 import sys
@@ -52,26 +51,6 @@ _SITE_PACKAGE_DIRS = tuple(
         }
     )
 )
-
-
-def _warp_internal_dirs() -> tuple[str, ...]:
-    """Locate ``warp._src`` without importing Warp.
-
-    Warp (1.20+) dispatches covered APIs through its own frames before LEAPP's
-    hooks run. Like Warp's own callsite capture, skip them so the anchor is
-    the application call site rather than a shared dispatch frame.
-    """
-    try:
-        spec = importlib.util.find_spec("warp")
-    except (ImportError, ValueError):
-        return ()
-    locations = getattr(spec, "submodule_search_locations", None) or ()
-    return tuple(
-        os.path.realpath(os.path.join(location, "_src")) for location in locations
-    )
-
-
-_WARP_INTERNAL_DIRS = _warp_internal_dirs()
 
 
 @dataclass(frozen=True)
@@ -125,13 +104,14 @@ def get_caller_stack_identity():
     rejecting the re-entry outright.
     """
     frames = []
-    for frame in traceback.extract_stack():
-        filename = _normalize_frame_path(frame.filename)
+    for frame, lineno in reversed(list(traceback.walk_stack(sys._getframe(1)))):
+        filename = _normalize_frame_path(frame.f_code.co_filename)
         if filename and filename.startswith(_LEAPP_PKG_DIR):
             continue
-        if _path_is_within(filename, _WARP_INTERNAL_DIRS):
+        package = frame.f_globals.get("__package__") or ""
+        if package == "warp._src" or package.startswith("warp._src."):
             continue
-        frames.append(CallerFrame(filename, frame.lineno, frame.name))
+        frames.append(CallerFrame(filename, lineno, frame.f_code.co_name))
 
     if not frames:
         return CallerIdentity(CallerFrame("<unknown>", -1, "<unknown>"))

@@ -15,6 +15,7 @@
 # limitations under the License.
 #
 
+import hashlib
 import os
 import sys
 import tempfile
@@ -40,66 +41,6 @@ except ImportError:
     wp = None
     WarpOp = None
 else:
-    # Prefix of the RuntimeError Warp's ``capture_save`` raises, before writing
-    # anything, when a captured CUDA module cannot be rebuilt from source.
-    _SOURCE_INELIGIBLE_ERROR = "Cannot save with source_fallback=True"
-
-    def _capture_save_with_source_policy(
-        node_name: str,
-        segment: WarpSegment,
-        save_basename: str,
-        inputs: dict,
-        outputs: dict,
-        source_recovery: str,
-    ) -> None:
-        """Save one region, retaining generated CUDA source as the policy allows.
-
-        ``"auto"`` downgrades to a binary-only save only for Warp's specific
-        source-ineligibility error (external CUDA includes, LTO/fatbin links,
-        ``strip_hash=True``, ...); every other save failure propagates.
-        """
-        region = segment.runner_name or segment.node_name
-
-        def save(source_fallback: bool) -> None:
-            wp.capture_save(
-                segment.apic_graph,
-                save_basename,
-                inputs=inputs,
-                outputs=outputs,
-                source_fallback=source_fallback,
-            )
-
-        if source_recovery == "off":
-            save(False)
-            _get_logger().info(
-                f"[{node_name}] Warp region '{region}' exported binaries only "
-                "(warp_source_recovery='off'); it cannot be recompiled for a GPU "
-                "that rejects the packaged code."
-            )
-            return
-        try:
-            save(True)
-        except RuntimeError as error:
-            if _SOURCE_INELIGIBLE_ERROR not in str(error):
-                raise
-            if source_recovery == "required":
-                _get_logger().fatal(
-                    f"[{node_name}] Warp region '{region}' cannot retain CUDA "
-                    "source for recompilation, which warp_source_recovery="
-                    f"'required' demands.\n{error}",
-                    error_type=RuntimeError,
-                )
-            save(False)
-            _get_logger().warning(
-                f"[{node_name}] Warp region '{region}' exported binaries only: "
-                "its CUDA source cannot be retained, so it replays only where "
-                f"the packaged code loads.\n{error}"
-            )
-            return
-        _get_logger().debug(
-            f"[{node_name}] Warp region '{region}' retains CUDA source for "
-            "recompilation on another GPU."
-        )
 
     def _save_warp_bundle(
         node_name: str, segment: WarpSegment, source_recovery: str = "auto"
@@ -130,14 +71,46 @@ else:
             if ref.array is not None
         }
 
-        _capture_save_with_source_policy(
-            node_name,
-            segment,
-            save_basename,
-            capture_inputs,
-            capture_outputs,
-            source_recovery,
-        )
+        save_kwargs = {"inputs": capture_inputs, "outputs": capture_outputs}
+        try:
+            wp.capture_save(
+                segment.apic_graph,
+                save_basename,
+                source_fallback=source_recovery != "off",
+                **save_kwargs,
+            )
+        except RuntimeError as error:
+            # Warp rejects ineligible source before writing; other failures stay fatal.
+            if (
+                source_recovery == "off"
+                or "Cannot save with source_fallback=True" not in str(error)
+            ):
+                raise
+            if source_recovery == "required":
+                _get_logger().fatal(
+                    f"[{node_name}] warp_source_recovery='required' cannot retain CUDA source:\n{error}",
+                    error_type=RuntimeError,
+                )
+            wp.capture_save(
+                segment.apic_graph,
+                save_basename,
+                source_fallback=False,
+                **save_kwargs,
+            )
+            _get_logger().warning(
+                f"[{node_name}] Warp region '{segment.runner_name}' exported binaries only: {error}"
+            )
+        else:
+            if source_recovery == "off":
+                _get_logger().info(
+                    f"[{node_name}] Warp region '{segment.runner_name}' exported "
+                    "binaries only (warp_source_recovery='off')."
+                )
+            else:
+                _get_logger().debug(
+                    f"[{node_name}] Warp region '{segment.runner_name}' retains "
+                    "CUDA source for recompilation."
+                )
         wrp_path = f"{save_basename}.wrp"
         archive = pack_bundle(Path(wrp_path))
 
@@ -223,6 +196,7 @@ else:
             output_dtypes=output_dtypes,
             output_mask=output_mask,
         )
+        runtime_metadata["sha256"] = hashlib.sha256(wrp_archive).hexdigest()
         encoded_metadata = warp_operator.encode_runtime_metadata(runtime_metadata)
         if segment.runner_name is None:
             _get_logger().fatal(
