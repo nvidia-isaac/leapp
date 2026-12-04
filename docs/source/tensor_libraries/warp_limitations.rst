@@ -17,6 +17,15 @@ retained source for the destination GPU. Saved bundles require the exact Warp
 version that exported them, so install the same Warp release (1.20 or newer) on
 the export and inference machines.
 
+Packaged binaries follow Warp's `cuda_output
+<https://nvidia.github.io/warp/stable/api_reference/_generated/warp.config.cuda_output.html>`_
+(PTX or CUBIN) and `ptx_target_arch
+<https://nvidia.github.io/warp/stable/api_reference/_generated/warp.config.ptx_target_arch.html>`_
+settings; set them before kernels compile. When the destination GPU rejects a
+packaged binary, Warp falls back to the retained source as described in
+`Loading and replaying
+<https://nvidia.github.io/warp/stable/user_guide/runtime.html#loading-and-replaying>`_.
+
 Rebuild the LEAPP native runtime in the inference environment when changing its
 Warp installation. Source compilation uses that installation's native headers
 (override with ``LEAPP_WARP_INCLUDE_DIR``) and bundled CUDA compiler, and adds a
