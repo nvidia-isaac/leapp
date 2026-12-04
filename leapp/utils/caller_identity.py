@@ -15,6 +15,7 @@
 # limitations under the License.
 #
 
+import importlib.util
 import os
 import site
 import sys
@@ -51,6 +52,26 @@ _SITE_PACKAGE_DIRS = tuple(
         }
     )
 )
+
+
+def _warp_internal_dirs() -> tuple[str, ...]:
+    """Locate ``warp._src`` without importing Warp.
+
+    Warp (1.20+) dispatches covered APIs through its own frames before LEAPP's
+    hooks run. Like Warp's own callsite capture, skip them so the anchor is
+    the application call site rather than a shared dispatch frame.
+    """
+    try:
+        spec = importlib.util.find_spec("warp")
+    except (ImportError, ValueError):
+        return ()
+    locations = getattr(spec, "submodule_search_locations", None) or ()
+    return tuple(
+        os.path.realpath(os.path.join(location, "_src")) for location in locations
+    )
+
+
+_WARP_INTERNAL_DIRS = _warp_internal_dirs()
 
 
 @dataclass(frozen=True)
@@ -98,14 +119,17 @@ def caller_identity_has_same_anchor(lhs, rhs) -> bool:
 def get_caller_stack_identity():
     """Return a normalized identity for the current annotation call site.
 
-    The closest non-LEAPP frame is treated as the stable annotation origin.
-    A short, filtered caller context is also recorded so LEAPP can warn when
-    outer orchestration changes without rejecting the re-entry outright.
+    The closest frame outside LEAPP and Warp's internals is treated as the
+    stable annotation origin. A short, filtered caller context is also
+    recorded so LEAPP can warn when outer orchestration changes without
+    rejecting the re-entry outright.
     """
     frames = []
     for frame in traceback.extract_stack():
         filename = _normalize_frame_path(frame.filename)
         if filename and filename.startswith(_LEAPP_PKG_DIR):
+            continue
+        if _path_is_within(filename, _WARP_INTERNAL_DIRS):
             continue
         frames.append(CallerFrame(filename, frame.lineno, frame.name))
 

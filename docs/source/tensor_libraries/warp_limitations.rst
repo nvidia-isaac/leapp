@@ -11,19 +11,34 @@ Exports retain kernel source
 ============================
 
 LEAPP preserves the application's Warp compiler settings. Each exported bundle
-contains the compiled modules and their generated CUDA source. Warp loads a
-compatible binary directly; otherwise it compiles the retained source for the
-destination GPU and caches the result. This requires Warp 1.19 or newer on both
+contains the compiled modules and, where Warp supports it, their generated CUDA
+source. Warp loads a compatible binary directly; otherwise it compiles the
+retained source for the destination GPU. Saved bundles require the exact Warp
+version that exported them, so install the same Warp release (1.20 or newer) on
 the export and inference machines.
 
 Rebuild the LEAPP native runtime in the inference environment when changing its
 Warp installation. Source compilation uses that installation's native headers
-and bundled CUDA compiler, and adds a one-time cost on the first load.
+(override with ``LEAPP_WARP_INCLUDE_DIR``) and bundled CUDA compiler, and adds a
+one-time cost on the first load. The runtime extracts each bundle into a
+persistent cache, ``$XDG_CACHE_HOME/leapp/warp-apic`` (``~/.cache/leapp/warp-apic``
+by default, or ``LEAPP_WARP_APIC_CACHE_DIR``), so later sessions reuse code
+compiled for the local GPU. Entries are keyed by the bundle's bytes; delete the
+directory to reclaim space. When it is not writable, the runtime compiles again
+in a temporary directory each session.
 
-Source-enabled exports cannot package caller-provided CUDA include directories,
-``LLVM-CUDA`` compilation, or ``LTO-IR``/``fatbin`` link inputs. Warp rejects these exports
-at save time. GPU features used by a kernel must be supported by the destination
-GPU; retaining source does not emulate newer hardware.
+Caller-provided CUDA include directories, ``LLVM-CUDA`` compilation,
+``LTO-IR``/``fatbin`` link inputs such as MathDx operations, and
+``strip_hash=True`` modules prevent retaining source. ``leapp.start`` selects
+what happens then with ``warp_source_recovery``:
+
+* ``"auto"`` (default): export that region's binaries only and log a warning
+  naming the blocking modules. It replays only where the packaged code loads.
+* ``"required"``: reject the region with the same reason.
+* ``"off"``: always export binaries only.
+
+GPU features used by a kernel must be supported by the destination GPU;
+retaining source does not emulate newer hardware.
 
 The two passes must match
 =========================
@@ -126,11 +141,23 @@ growing. Keep the block limited to Warp work that is meant to be replayed.
 What is not intercepted
 =======================
 
-LEAPP patches public ``warp.*`` callables. Private ``warp._*`` entry points and
-the kernel-language symbols used inside a ``@wp.kernel`` body are not patched.
+LEAPP traces Warp's covered host APIs (``wp.launch``, ``wp.copy``,
+``wp.clone``, the ``*_like`` allocation functions, conversions to and from Torch
+and NumPy, ``wp.from_dlpack``/``wp.to_dlpack``, and the
+``wp.utils`` scan, reduction, sort, and run-length helpers) through Warp's
+``__warp_function__`` array overrides, and patches the remaining public
+``warp.*`` callables. Private ``warp._*`` entry points and the kernel-language
+symbols used inside a ``@wp.kernel`` body are not intercepted.
+
 A Warp call that receives no traced Warp value opens no segment and leaves
 nothing in the graph, so Warp work on arrays that never passed through
-:func:`~leapp.annotate.input_tensors` is simply absent from the export.
+:func:`~leapp.annotate.input_tensors` is simply absent from the export. Inside an
+open segment, such work is captured with the segment.
+
+Warp functions imported into a module before ``leapp.start()``, as in
+``from warp import launch``, are redirected for the session. References held in
+local variables, closures, containers, or default arguments are not; obtain
+them after ``leapp.start()`` or call through the ``warp`` module.
 
 Tracing changes process-wide state
 ==================================
@@ -139,6 +166,11 @@ Warp patching is installed by ``leapp.start(..., global_patching=True)``, the
 default. It disables Torch's CUDA caching allocator for the rest of the
 process, which can slow down torch allocations afterwards. Warp compiler
 settings are left unchanged, including when LEAPP is imported.
+
+For the duration of the session LEAPP also sets
+``wp.config.enable_array_function_overrides``, which is process-wide, and
+restores the previous value at ``leapp.stop()``. Avoid concurrent Warp calls
+from other threads while a session starts or stops.
 
 Running the export needs the native library
 ===========================================

@@ -40,8 +40,70 @@ except ImportError:
     wp = None
     WarpOp = None
 else:
+    # Prefix of the RuntimeError Warp's ``capture_save`` raises, before writing
+    # anything, when a captured CUDA module cannot be rebuilt from source.
+    _SOURCE_INELIGIBLE_ERROR = "Cannot save with source_fallback=True"
 
-    def _save_warp_bundle(node_name: str, segment: WarpSegment) -> bytes:
+    def _capture_save_with_source_policy(
+        node_name: str,
+        segment: WarpSegment,
+        save_basename: str,
+        inputs: dict,
+        outputs: dict,
+        source_recovery: str,
+    ) -> None:
+        """Save one region, retaining generated CUDA source as the policy allows.
+
+        ``"auto"`` downgrades to a binary-only save only for Warp's specific
+        source-ineligibility error (external CUDA includes, LTO/fatbin links,
+        ``strip_hash=True``, ...); every other save failure propagates.
+        """
+        region = segment.runner_name or segment.node_name
+
+        def save(source_fallback: bool) -> None:
+            wp.capture_save(
+                segment.apic_graph,
+                save_basename,
+                inputs=inputs,
+                outputs=outputs,
+                source_fallback=source_fallback,
+            )
+
+        if source_recovery == "off":
+            save(False)
+            _get_logger().info(
+                f"[{node_name}] Warp region '{region}' exported binaries only "
+                "(warp_source_recovery='off'); it cannot be recompiled for a GPU "
+                "that rejects the packaged code."
+            )
+            return
+        try:
+            save(True)
+        except RuntimeError as error:
+            if _SOURCE_INELIGIBLE_ERROR not in str(error):
+                raise
+            if source_recovery == "required":
+                _get_logger().fatal(
+                    f"[{node_name}] Warp region '{region}' cannot retain CUDA "
+                    "source for recompilation, which warp_source_recovery="
+                    f"'required' demands.\n{error}",
+                    error_type=RuntimeError,
+                )
+            save(False)
+            _get_logger().warning(
+                f"[{node_name}] Warp region '{region}' exported binaries only: "
+                "its CUDA source cannot be retained, so it replays only where "
+                f"the packaged code loads.\n{error}"
+            )
+            return
+        _get_logger().debug(
+            f"[{node_name}] Warp region '{region}' retains CUDA source for "
+            "recompilation on another GPU."
+        )
+
+    def _save_warp_bundle(
+        node_name: str, segment: WarpSegment, source_recovery: str = "auto"
+    ) -> bytes:
         """Persist a captured Warp APIC graph and pack it as a WRPB archive.
 
         Returns archive bytes for immediate FX embedding.
@@ -56,26 +118,25 @@ else:
         bundle_dir = tempfile.mkdtemp(prefix=f"leapp_warp_{node_name}_")
         save_basename = os.path.join(bundle_dir, Path(WRP_FILENAME).stem)
 
-        def _as_raw_warp_array(array):
-            return getattr(array, "data", array)
-
+        # Warp binds subclass arrays by their base allocation; pass carriers.
         capture_inputs = {
-            ref.name: _as_raw_warp_array(ref.array)
+            ref.name: ref.array
             for ref in segment.input_refs.values()
             if getattr(ref.array, "proxy", None) is not None and ref.array is not None
         }
         capture_outputs = {
-            ref.name: _as_raw_warp_array(ref.array)
+            ref.name: ref.array
             for ref in segment.output_refs.values()
             if ref.array is not None
         }
 
-        wp.capture_save(
-            segment.apic_graph,
+        _capture_save_with_source_policy(
+            node_name,
+            segment,
             save_basename,
-            inputs=capture_inputs,
-            outputs=capture_outputs,
-            source_fallback=True,
+            capture_inputs,
+            capture_outputs,
+            source_recovery,
         )
         wrp_path = f"{save_basename}.wrp"
         archive = pack_bundle(Path(wrp_path))
@@ -214,11 +275,13 @@ else:
             session: Any,
             capture: bool,
             device: str = "cuda:0",
+            source_recovery: str = "auto",
         ):
             self._verify_warp()
             self.node_ref = node_ref
             self.node_name = node_ref.name
             self._session = session
+            self._source_recovery = source_recovery
 
             # scoped capture variables
             self._scope = None
@@ -487,7 +550,9 @@ else:
                     # Save before replay so formal inputs and closure buffers are
                     # snapshotted at the capture boundary, not after execution.
                     with self._session.pause():
-                        wrp_archive = _save_warp_bundle(self.node_name, self._segment)
+                        wrp_archive = _save_warp_bundle(
+                            self.node_name, self._segment, self._source_recovery
+                        )
                         _insert_warp_marker(
                             self.node_ref,
                             self._segment,

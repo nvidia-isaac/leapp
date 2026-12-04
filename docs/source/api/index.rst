@@ -41,6 +41,7 @@ Signature
        max_cached_io: int = 5,
        global_patching: bool = True,
        patching=None,
+       warp_source_recovery: str = "auto",
    )
 
 Parameters
@@ -67,6 +68,12 @@ Parameters
 * ``patching`` (sequence[FunctionPatch] | None, optional): User-defined
   replacements for module-level functions that LEAPP cannot otherwise trace.
   Defaults to ``None``.
+* ``warp_source_recovery`` (str, optional): Whether exported Warp regions
+  retain generated CUDA source so they can be recompiled for a GPU that
+  rejects the packaged code. ``"auto"`` retains it where Warp supports it and
+  otherwise exports that region's binaries only with a warning;
+  ``"required"`` rejects such a region; ``"off"`` always exports binaries
+  only. Defaults to ``"auto"``. See :doc:`/tensor_libraries/warp_limitations`.
 
   .. warning::
 

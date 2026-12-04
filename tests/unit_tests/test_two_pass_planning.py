@@ -248,27 +248,36 @@ class _MultiArgTuple(tuple):
 
 
 class TestWarpCallNormalization(unittest.TestCase):
-    def test_normalize_preserves_tuple_subclasses_and_rebuilds_builtins(self):
-        opaque = _MultiArgTuple(1, 2, 3)
-        nested = [
-            (4, 5),
-            {6},
-            frozenset({7}),
-            {"k": 8},
-            opaque,
+    def test_collect_searches_builtins_and_passes_arguments_unchanged(self):
+        """Traced carriers are found without copying the caller's arguments.
+
+        Warp accepts ``wp.array`` subclasses, so nothing is substituted:
+        builtin containers are searched in place, and opaque tuple subclasses
+        (whose constructors need not accept an iterable) are left untouched.
+        """
+        carriers = [
+            as_traced(
+                wp.array([float(i)], dtype=wp.float32, device="cpu"),
+                f"carrier_{i}",
+                _FakeNode(),
+                object(),
+            )
+            for i in range(5)
         ]
-        traced = []
+        hidden = as_traced(
+            wp.array([9.0], dtype=wp.float32, device="cpu"),
+            "hidden",
+            _FakeNode(),
+            object(),
+        )
+        opaque = _MultiArgTuple(hidden, 2, 3)
+        args = ([(carriers[0], 5), {6}, frozenset({7}), opaque],)
+        kwargs = {"inputs": [carriers[1], {"k": carriers[2]}], "out": carriers[3]}
+        args_before, inputs_before = args[0], kwargs["inputs"]
 
-        result = TracedWpArray._normalize_node(nested, traced, depth=0)
+        traced = TracedWpArray._collect_traced_inputs(args, kwargs)
 
-        self.assertEqual(traced, [])
-        self.assertIs(type(result), list)
-        self.assertIsNot(result, nested)
-        self.assertEqual(result[0], (4, 5))
-        self.assertIs(type(result[0]), tuple)
-        self.assertEqual(result[1], {6})
-        self.assertIs(type(result[1]), set)
-        self.assertEqual(result[2], frozenset({7}))
-        self.assertIs(type(result[2]), frozenset)
-        self.assertEqual(result[3], {"k": 8})
-        self.assertIs(result[4], opaque)
+        self.assertEqual([id(t) for t in traced], [id(c) for c in carriers[:4]])
+        self.assertIs(args[0], args_before)
+        self.assertIs(kwargs["inputs"], inputs_before)
+        self.assertIs(args[0][3], opaque)

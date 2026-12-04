@@ -232,6 +232,39 @@ class TestWarpPatchingGate(unittest.TestCase):
             finally:
                 patcher.uninstall()
 
+    def test_warp_without_native_overrides_leaves_warp_untouched(self):
+        """Warp releases before 1.20 lack subclass inputs and ``__warp_function__``."""
+        try:
+            import warp as wp
+        except ImportError:
+            self.skipTest("warp-lang is not installed")
+
+        original_rand_init = wp.rand_init
+        with (
+            mock.patch.object(wp, "__version__", "1.19.0"),
+            mock.patch.object(patching_module, "_get_logger") as get_logger,
+        ):
+            patcher = TracingPatcher()
+            patcher.install()
+            try:
+                self.assertIsNone(patcher.warp)
+                self.assertIs(wp.rand_init, original_rand_init)
+                self.assertFalse(wp.config.enable_array_function_overrides)
+            finally:
+                patcher.uninstall()
+        (message,), _ = get_logger.return_value.warning.call_args
+        self.assertIn("warp-lang>=1.20", message)
+
+    def test_invalid_warp_source_recovery_fails_before_patching(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaisesRegex(ValueError, "'auto', 'required', 'off'"):
+                leapp.start(
+                    "invalid_source_recovery",
+                    save_path=temp_dir,
+                    warp_source_recovery="always",
+                )
+        self.assertFalse(ExportManager().patcher.installed)
+
     def test_missing_cupti_leaves_warp_functions_untouched(self):
         try:
             import warp as wp

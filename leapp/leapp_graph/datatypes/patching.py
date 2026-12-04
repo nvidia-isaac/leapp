@@ -28,6 +28,11 @@ from .traced_data import TracedData
 if TYPE_CHECKING:
     from .warp.patching import WarpPatchBackend
 
+# ``leapp.start(warp_source_recovery=...)`` choices; see ``warp_op``.
+WARP_SOURCE_RECOVERY_MODES = ("auto", "required", "off")
+# Warp release providing array-subclass inputs and ``__warp_function__``.
+MIN_WARP_VERSION = (1, 20)
+
 
 @dataclass(frozen=True)
 class FunctionPatch:
@@ -99,8 +104,19 @@ def _validate_user_patches(
     return definitions
 
 
-def _try_create_warp_backend() -> WarpPatchBackend | None:
+def _try_create_warp_backend(source_recovery: str) -> WarpPatchBackend | None:
     # warp-lang alone, as installed by Isaac Sim, must not enable patching.
+    try:
+        import warp
+    except ImportError:
+        return None
+    if _version_tuple(warp.__version__) < MIN_WARP_VERSION:
+        _get_logger().warning(
+            "LEAPP Warp tracing requires warp-lang>="
+            f"{'.'.join(map(str, MIN_WARP_VERSION))}; found {warp.__version__}. "
+            "Warp calls will not be traced."
+        )
+        return None
     try:
         from warp._src import context as warp_context
 
@@ -121,7 +137,15 @@ def _try_create_warp_backend() -> WarpPatchBackend | None:
     ):
         return None
 
-    return WarpPatchBackend()
+    return WarpPatchBackend(source_recovery=source_recovery)
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    parts = []
+    for part in version.split(".")[:2]:
+        digits = "".join(ch for ch in part if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
 
 
 class TracingPatcher:
@@ -143,13 +167,14 @@ class TracingPatcher:
         self,
         *,
         patching: Sequence[FunctionPatch] | None = None,
+        warp_source_recovery: str = "auto",
     ) -> None:
         """Apply all available backends."""
         if self._installed:
             return
 
         definitions = _validate_user_patches(patching)
-        self.warp = _try_create_warp_backend()
+        self.warp = _try_create_warp_backend(warp_source_recovery)
         try:
             if self.torch is not None:
                 self.torch.install()

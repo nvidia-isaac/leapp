@@ -47,6 +47,23 @@ class TracedData(ABC):
         self._value = value
         bind_proxy(self, name, context, proxy)
 
+    @classmethod
+    def __warp_function__(cls, func, types, args=(), kwargs=None):
+        """Route Warp's native array-override dispatch to the Warp tracer.
+
+        Warp discovers this hook on traced Torch tensors and NumPy arrays
+        passed to covered conversions such as ``wp.from_torch``, before any
+        Warp array exists. ``TracedWpArray`` overrides it with the same
+        handler, which declines when no Warp tracing session is installed.
+        """
+        try:
+            from .warp import TracedWpArray
+        except ImportError:
+            return NotImplemented
+        if TracedWpArray is None:
+            return NotImplemented
+        return TracedWpArray.__warp_function__(func, types, args, kwargs)
+
     # =========================================================================
     # Common Properties
     # =========================================================================

@@ -6,7 +6,7 @@ LEAPP records Warp regions as `leapp::warp_runner` custom operations, embedding 
 
 ## Set up the export environment
 
-Current export/capture requirements are Linux, a CUDA GPU, Warp >=1.19, and a matching CUDA toolkit with `nvcc`. Native builds also need a C++17 compiler (C++20 for PyTorch >=2.13), CMake >=3.18, and network access to download ONNX Runtime headers. Exports retain generated CUDA source so Warp can recompile an incompatible binary for the destination GPU. Kernels must use features supported by that GPU. Verify version-specific requirements before installing.
+Current export/capture requirements are Linux, Python >=3.11, a CUDA GPU, Warp >=1.20, and a matching CUDA toolkit with `nvcc`. Native builds also need a C++17 compiler (C++20 for PyTorch >=2.13), CMake >=3.18, and network access to download ONNX Runtime headers. Exports retain generated CUDA source so Warp can recompile an incompatible binary for the destination GPU. Kernels must use features supported by that GPU. Verify version-specific requirements before installing.
 
 Use the application's environment and package manager. A default `leapp` installation does not install Warp support. Select **one** extra matching the CUDA toolkit (not merely the driver's maximum supported CUDA version):
 
@@ -96,10 +96,12 @@ A Warp operation must not consume active arrays owned by different nodes. Finish
 
 - Boundary arrays need scalar or densely packed homogeneous dtypes. Logical `(B, N)` `wp.vec3` arrays are represented as `(B, N, 3)` float32. Heterogeneous `@wp.struct` arrays are unsupported at these boundaries.
 - CPU Warp arrays can execute eagerly but cannot replay in the exported CUDA runner. Successful discovery does not prove export compatibility.
-- Private `warp._*` entrypoints are not intercepted. Kernel-language symbols inside `@wp.kernel` belong to the captured kernel, not independent Python patches.
+- Covered Warp APIs (`launch`, `copy`, `clone`, `*_like`, conversions, `wp.utils` scan/reduce/sort/run-length) are traced through Warp's `__warp_function__` overrides; other public Warp callables keep LEAPP wrappers. Private `warp._*` entrypoints are not intercepted. Kernel-language symbols inside `@wp.kernel` belong to the captured kernel, not independent Python patches.
+- `from warp import launch`-style module aliases imported before `leapp.start()` are redirected for the session; locals, closures, containers, and default arguments holding Warp functions are not.
 - Data-dependent changes to the sequence of host Warp calls can diverge between passes. This concerns captured call structure, not every conditional inside a kernel body.
-- Capture disables Torch's CUDA caching allocator for the rest of the process. Warp compiler settings remain unchanged, including on import.
-- Recompilation of retained CUDA source can add first-load latency; separate it from steady-state replay when measuring performance.
+- Capture disables Torch's CUDA caching allocator for the rest of the process. Warp compiler settings remain unchanged, including on import. `wp.config.enable_array_function_overrides` is set for the session and restored at `stop()`.
+- Recompilation of retained CUDA source can add first-load latency; separate it from steady-state replay when measuring performance. The runtime caches recompiled code under `$XDG_CACHE_HOME/leapp/warp-apic` (override: `LEAPP_WARP_APIC_CACHE_DIR`), so only the first session on a GPU pays it.
+- `leapp.start(warp_source_recovery=...)`: `"auto"` (default) exports a region binary-only with a warning when its source cannot be retained (external CUDA includes, MathDx/LTO links, `strip_hash=True`); `"required"` rejects it; `"off"` never retains source. Export and replay need the exact same Warp version.
 
 ## Troubleshooting and delivery
 

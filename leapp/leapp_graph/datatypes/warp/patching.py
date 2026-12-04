@@ -9,6 +9,26 @@ arrays read or written by the segment.  ``WarpOp.__exit__`` then saves the APIC
 capture and inserts one ``leapp::warp_runner`` FX node whose ``getitem`` nodes
 represent the segment outputs.
 
+Interception
+------------
+Warp (1.20+) dispatches its covered host APIs (``wp.launch``, ``wp.copy``,
+``wp.clone``, ``*_like``, conversions, and the ``wp.utils`` scan/reduce/sort
+helpers) to ``__warp_function__`` on participating operand types once
+``wp.config.enable_array_function_overrides`` is set.  :meth:`install` enables
+that flag and leaves those APIs to Warp's own dispatch.  Two compatibility
+measures remain:
+
+* Aliases saved before activation (``from warp import launch``) keep Warp's
+  native entrypoint.  :meth:`_patch_loaded_aliases` repoints them to Warp's
+  dispatching wrapper for the session; it does not wrap them itself.
+* Public APIs outside Warp's coverage (``wp.map``, array methods such as
+  ``.numpy()`` and ``.zero_()``, ``wp.array.__init__``, synchronization) keep
+  LEAPP wrappers. A wrapper passes straight through while Warp is executing
+  a covered API's native implementation, so helpers Warp calls internally
+  never record region events. ``wp.map`` stays wrapped because its body is
+  not such an implementation: its first, compiling call would otherwise
+  record helper calls that a later call skips.
+
 Torch-facing custom autograd wrappers are not inherently opaque to this
 mechanism.  ``torch.autograd.Function.forward`` still executes eagerly with a
 ``TracedTensor``, so calls such as ``wp.from_torch``, ``wp.launch``, and
@@ -40,6 +60,7 @@ import torch
 from torch.fx.proxy import Proxy
 from torch.multiprocessing.reductions import StorageWeakRef
 import warp as wp
+from warp._src import function_dispatch as warp_function_dispatch
 from warp._src.context import Function as WarpKernelLanguageFunction
 
 from leapp.utils.caller_identity import (
@@ -51,13 +72,27 @@ from leapp.utils.logging import _get_logger
 from .._attribute_patching import AttributePatchRegistry
 from ..proxy import STORAGE_LAYOUT_META_KEY, conversion_proxy
 from .cupti_oracle import WarpCudaOracle
-from .session import WarpTraceSession
+from .session import WarpTraceSession, inside_native_warp_call
 from .traced_wp_array import TracedWpArray
 from .warp_segment import WarpSegment
 
 _WRAPPER_MARKER = "__leapp_warp_detector_wrapper__"
 _ALLOWED_DUNDER_METHODS = {"__init__"}
 _MAX_CLASS_SCAN_DEPTH = 1
+
+
+def _native_dispatch_wrappers() -> dict[int, Callable]:
+    """Map each dispatch-covered native Warp function to Warp's wrapper.
+
+    ``WARP_FUNCTIONS`` also registers suppression-only wrappers (such as
+    ``wp.array.__init__``) that never call ``__warp_function__``; those remain
+    LEAPP-patched and are excluded here.
+    """
+    return {
+        id(native): wrapper
+        for wrapper, native in warp_function_dispatch.WARP_FUNCTIONS.items()
+        if getattr(getattr(wrapper, "__code__", None), "co_name", None) == "dispatch"
+    }
 
 
 class WarpPatchBackend:
@@ -68,8 +103,14 @@ class WarpPatchBackend:
     while a :class:`~leapp.leapp_graph.warp_op.WarpOp` block is open.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, source_recovery: str = "auto") -> None:
+        self._source_recovery = source_recovery
         self._patches = AttributePatchRegistry()
+        # Native-dispatch state: previous flag value (None while inactive),
+        # covered natives mapped to Warp's wrappers, and ids LEAPP must not wrap.
+        self._previous_overrides_enabled: bool | None = None
+        self._dispatch_wrappers_by_native_id: dict[int, Callable] = {}
+        self._natively_dispatched_ids: set[int] = set()
         self._wrappers_by_original_id: dict[int, Any] = {}
         self._qualnames_by_original_id: dict[int, str] = {}
         self._session: Any | None = None
@@ -110,6 +151,9 @@ class WarpPatchBackend:
             self._session = WarpTraceSession()
             self._cuda_oracle.set_session(self._session)
             self._cuda_oracle.start()
+            # Activate before recording boundary identities: covered public
+            # names now resolve to the wrappers Warp passes to the hook.
+            self._enable_native_dispatch()
             self._register_boundary_functions()
             self._patch_warp_modules()
             self._patch_loaded_aliases()
@@ -143,6 +187,7 @@ class WarpPatchBackend:
             node_ref,
             session=self._session,
             capture=node_ref.is_warp_capture_active,
+            source_recovery=self._source_recovery,
         )
 
     def close_warp_segment(self, *_args: Any, **_kwargs: Any) -> None:
@@ -165,6 +210,10 @@ class WarpPatchBackend:
             return contextlib.nullcontext()
         return self._session.pause()
 
+    @property
+    def paused(self) -> bool:
+        return self._session is not None and self._session.paused
+
     def is_boundary_function(self, func: Callable) -> bool:
         return id(func) in self._boundary_function_ids
 
@@ -184,7 +233,10 @@ class WarpPatchBackend:
             self._cuda_oracle.stop()
             self._cuda_oracle = None
 
+        # Restore LEAPP patches (including repointed aliases) before Warp
+        # switches its registered bindings back to the native functions.
         self._patches.restore(suppress_errors=True)
+        self._disable_native_dispatch()
         self._wrappers_by_original_id.clear()
         self._qualnames_by_original_id.clear()
         self._boundary_function_ids.clear()
@@ -197,17 +249,49 @@ class WarpPatchBackend:
         self._installed = False
 
     #########################################################
+    # Native dispatch activation
+    #########################################################
+    def _enable_native_dispatch(self) -> None:
+        """Turn on Warp's ``__warp_function__`` dispatch for this session.
+
+        The flag is process-wide and switches Warp's registered bindings, so
+        it is changed only at session start/stop, as Warp requires.
+        """
+        self._previous_overrides_enabled = bool(
+            wp.config.enable_array_function_overrides
+        )
+        wp.config.enable_array_function_overrides = True
+        self._dispatch_wrappers_by_native_id = _native_dispatch_wrappers()
+        self._natively_dispatched_ids = {
+            *self._dispatch_wrappers_by_native_id,
+            *(id(wrapper) for wrapper in self._dispatch_wrappers_by_native_id.values()),
+        }
+
+    def _disable_native_dispatch(self) -> None:
+        if self._previous_overrides_enabled is not None:
+            wp.config.enable_array_function_overrides = self._previous_overrides_enabled
+        self._previous_overrides_enabled = None
+        self._dispatch_wrappers_by_native_id.clear()
+        self._natively_dispatched_ids.clear()
+
+    #########################################################
     # Module patching
     #########################################################
     def _patch_loaded_aliases(self) -> None:
         """Patch already-imported aliases such as ``from warp import launch``.
 
-        Only updates bindings outside public ``warp`` modules. Phase 1 already
-        patched those namespaces; this pass catches imports that still reference
-        the original callables by identity.
+        Only updates bindings outside public ``warp`` modules. Warp's
+        activation switches its own namespaces but not aliases saved earlier
+        in application modules. For a natively dispatched API this pass
+        repoints such an alias to Warp's dispatching wrapper; other aliases
+        receive the LEAPP wrapper installed on the ``warp`` namespace.
+        Locals, closures, containers, and default arguments are not repaired.
         """
 
-        if not self._wrappers_by_original_id:
+        if (
+            not self._wrappers_by_original_id
+            and not self._dispatch_wrappers_by_native_id
+        ):
             return
 
         for module_name, module in list(sys.modules.items()):
@@ -223,6 +307,13 @@ class WarpPatchBackend:
 
             for attr_name, value in attrs:
                 if not self._is_warp_owned_callable(value):
+                    continue
+                dispatch_wrapper = self._dispatch_wrappers_by_native_id.get(id(value))
+                if dispatch_wrapper is not None:
+                    if not self._patches.contains(module, attr_name):
+                        self._patches.install(
+                            module, attr_name, value, dispatch_wrapper
+                        )
                     continue
                 wrapper = self._wrappers_by_original_id.get(id(value))
                 if wrapper is None:
@@ -343,6 +434,9 @@ class WarpPatchBackend:
             return
         if not self._is_warp_owned_callable(callable_original):
             return
+        if id(callable_original) in self._natively_dispatched_ids:
+            # Warp's own dispatch calls ``TracedWpArray.__warp_function__``.
+            return
 
         self._patch_attr(
             owner,
@@ -401,7 +495,9 @@ class WarpPatchBackend:
     def _make_wrapper(self, qualname: str, original: Callable) -> Callable:
         @functools.wraps(original)
         def wrapped(*args, **kwargs):
-            if self._session is not None and self._session.paused:
+            if (
+                self._session is not None and self._session.paused
+            ) or inside_native_warp_call():
                 return original(*args, **kwargs)
 
             if id(original) in self._sync_boundary_function_ids:
