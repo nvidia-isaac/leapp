@@ -12,6 +12,7 @@ use crate::BundleError;
 use indexmap::IndexMap;
 use schema::{BundleDescription, InitialValueSpec};
 pub use schema::{DataType, Metadata, MetadataValue, PortRef, PortSpec};
+use shapes::ExecutionShape;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -124,13 +125,20 @@ impl Bundle {
     /// The first input descriptor with this name, including internal ports.
     /// Returns `None` if absent; duplicate declarations are permitted.
     pub fn input_info(&self, node: &str, port: &str) -> Option<&PortSpec> {
+        self.input_port(node, port).map(|(spec, _)| spec)
+    }
+
+    pub(crate) fn input_port(
+        &self,
+        node: &str,
+        port: &str,
+    ) -> Option<(&PortSpec, &ExecutionShape)> {
         self.0
             .description
             .models
             .get(node)?
-            .inputs
-            .iter()
-            .find(|p| p.name == port)
+            .input_ports()
+            .find(|(spec, _)| spec.name == port)
     }
 
     /// The first output descriptor with this name, including internal ports.

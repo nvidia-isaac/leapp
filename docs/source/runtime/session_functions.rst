@@ -264,18 +264,21 @@ These snippets use the open session and input tensors from
 Warmup, reset, and new sessions
 -------------------------------
 
-Each session owns its feedback state and captures its initial values when opened.
+Each session owns its feedback state and loads its initial values when opened.
+Saved initial tensors must match the port's dtype and shape, including any size
+bounds and step. A private input with no producer or saved value gets a zero
+tensor at its largest admitted shape. An unbounded private input requires a
+saved value.
 
 * **Warmup:** Run the pipeline once with synthetic public inputs and discard
   the results, then keep the feedback and default inputs held before the call,
   even if the run fails. Use it after opening a session to trigger first-run work,
   such as Warp module compilation, without advancing feedback. Inputs use each
-  port's dtype and exported capture shape on the execution device.
+  port's dtype and largest admitted shape on the execution device.
   Floating-point values are uniform in [-1, 1) from a fixed seed; integer and
-  boolean inputs are zero, since they often index or mask other data. Bundles
-  with dynamic (``-1``) public input dimensions, including bounded dimensions,
-  and sessions using :ref:`runtime-cuda-graph-replay` reject warmup; for those,
-  run real inputs and then reset.
+  boolean inputs are zero, since they often index or mask other data. Warmup
+  requires concrete or bounded public input shapes. Sessions using
+  :ref:`runtime-cuda-graph-replay` require real inputs for the first run.
 
 * **Reset:** Restore captured feedback and default inputs without rereading files,
   reloading models, or changing retained outputs. Fixed-shape feedback keeps

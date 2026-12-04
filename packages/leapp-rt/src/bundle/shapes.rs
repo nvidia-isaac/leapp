@@ -78,6 +78,15 @@ impl ExecutionShape {
         !self.bounds.is_empty()
     }
 
+    /// Largest admitted shape, if each variable axis has a finite bound.
+    pub fn max_shape(&self) -> Option<Vec<i64>> {
+        let mut shape = self.dims.clone();
+        for &(axis, domain) in &self.bounds {
+            shape[axis] = domain.max;
+        }
+        shape.iter().all(|&dim| dim >= 0).then_some(shape)
+    }
+
     pub fn matches(&self, actual: &[i64]) -> bool {
         actual.iter().all(|&size| size >= 0)
             && self.compatible(actual)
