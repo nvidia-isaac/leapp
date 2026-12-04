@@ -91,14 +91,15 @@ connections and feedback; supply only public input ports.
   work on nondefault CUDA streams. The caller guarantees sufficient storage;
   the descriptor cannot establish allocation bounds.
 
-For schema 1.5 bundles, each ``-1`` dimension has an independent range in
-``axes[i].size``. Bounds are inclusive; an optional step starts at the minimum.
-For example, ``[3, 12, 2]`` permits 3, 5, 7, 9, and 11. Equal declarations on
-different ports do not require equal runtime lengths. The runtime checks rank,
-dtype, fixed dimensions, bounds, and step, and rejects a connection whose
-consumer cannot accept every producer size when loading the bundle. Supplied
-output buffers must also match the actual result shape for that invocation.
-See :ref:`config-variable-dimensions` for the saved format.
+LEAPP describes a bounded variable dimension with ``-1`` in ``shape`` and a
+size range in the matching ``axes[i].size``. Each range applies to that
+dimension of that port. Bounds are inclusive, and the optional step is measured
+from the minimum. For example, ``[3, 12, 2]`` permits 3, 5, 7, 9, and 11.
+The runtime checks each port's rank, dtype, fixed dimensions, bounds, and step.
+It rejects a connection at bundle load if the consumer cannot accept every size
+the producer allows. Supplied output buffers must match the actual result shape
+for that invocation. See :ref:`config-variable-dimensions` for the YAML format
+and version requirement.
 
 Allocated outputs
 -----------------

@@ -399,7 +399,8 @@ Inferred output bounds may start at 0 for empty results, although Python
 ``InferenceManager`` checks each port against its own bounds and step.
 The YAML does not require dimensions on different ports to have equal lengths.
 
-Variable dimensions need config version ``1.5`` or newer.
+Size ranges require the ``leapp config version`` field under
+``system information`` to be the YAML string ``'1.5'`` or a later version.
 ``InferenceManager`` refuses to load a ``-1`` dimension without an axis size
 range.
 
