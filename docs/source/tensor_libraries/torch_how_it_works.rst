@@ -96,9 +96,11 @@ helper in your project, a method on your model, or a routine from another
 package all get traced as long as a traced tensor flows through them and they
 do their work in torch.
 
-The same rule sets the boundary. Tracing continues exactly as far as the
-traced type does, and stops wherever a value stops being a ``TracedTensor``.
-:doc:`torch_limitations` covers the ways that happens.
+Supported size calculations also remain variable in the export. See
+:doc:`/semantics/variable_sizes` for usage and restrictions.
+
+Tracing follows these traced values and stops when a conversion discards their
+graph connection. :doc:`torch_limitations` covers the ways that happens.
 
 Dead code never reaches the export
 ==================================

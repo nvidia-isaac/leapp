@@ -6,6 +6,9 @@
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +24,53 @@ _BUILD_SCRIPT_SPEC = spec_from_loader(_BUILD_SCRIPT_LOADER.name, _BUILD_SCRIPT_L
 assert _BUILD_SCRIPT_SPEC is not None
 _BUILD_SCRIPT = module_from_spec(_BUILD_SCRIPT_SPEC)
 _BUILD_SCRIPT_LOADER.exec_module(_BUILD_SCRIPT)
+
+
+@pytest.mark.parametrize("cuda_output,ptx_target_arch", [(None, None), ("cubin", 90)])
+def test_import_preserves_warp_compiler_settings(cuda_output, ptx_target_arch):
+    pytest.importorskip("warp")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import warp as wp; "
+            f"wp.config.cuda_output = {cuda_output!r}; "
+            f"wp.config.ptx_target_arch = {ptx_target_arch!r}; "
+            "import leapp; "
+            f"assert wp.config.cuda_output == {cuda_output!r}; "
+            f"assert wp.config.ptx_target_arch == {ptx_target_arch!r}",
+        ],
+        check=True,
+    )
+
+
+def _create_build_resources(tmp_path, windows=False):
+    warp_dir = tmp_path / "warp"
+    (warp_dir / "bin").mkdir(parents=True)
+    (warp_dir / "native").mkdir()
+    (warp_dir / "bin" / ("warp.dll" if windows else "warp.so")).touch()
+    (warp_dir / "native" / "apic.h").touch()
+
+    ort_dir = tmp_path / "onnxruntime"
+    (ort_dir / "capi").mkdir(parents=True)
+    ort_library = "onnxruntime.dll" if windows else "libonnxruntime.so.1.2.3"
+    (ort_dir / "capi" / ort_library).touch()
+
+    torch_dir = tmp_path / "torch"
+    (torch_dir / "share" / "cmake" / "Torch").mkdir(parents=True)
+    (torch_dir / "share" / "cmake" / "Torch" / "TorchConfig.cmake").touch()
+
+    modules = {
+        "warp": SimpleNamespace(__file__=str(warp_dir / "__init__.py")),
+        "onnxruntime": SimpleNamespace(
+            __file__=str(ort_dir / "__init__.py"),
+            __version__="1.2.3",
+        ),
+        "torch": SimpleNamespace(
+            utils=SimpleNamespace(cmake_prefix_path=str(torch_dir / "share" / "cmake"))
+        ),
+    }
+    return modules
 
 
 def test_cache_directory_respects_xdg_cache_home(tmp_path, monkeypatch):

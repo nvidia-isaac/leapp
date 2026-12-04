@@ -3,9 +3,10 @@
 
 //! Independent session state over a shared, backend-independent engine.
 //!
-//! Feedback/default inputs start from exported safetensors values or static-shape
-//! zeros; dynamic state needs a concrete initial tensor. Public inputs and forward
-//! routing supersede captured defaults. Publish next-state tensors together only
+//! Feedback/default inputs start from exported safetensors values or zeros at the
+//! largest admitted shape. An unbounded feedback or default input needs a saved
+//! value. Public inputs and forward routing supersede captured defaults.
+//! Publish next-state tensors together only
 //! after successful execution, preserving feedback on validation/inference errors.
 //! Retain public results independently of reusable workspace, and detach feedback
 //! outputs at their public placement before exposing them to writable consumers.
@@ -296,8 +297,9 @@ impl Session {
 
     /// Run once on synthetic public inputs and discard the results, keeping the
     /// feedback held before the call. Use it to trigger first-run work, such as
-    /// Warp compilation, before real data. Rejects dynamic (`-1`) public inputs
-    /// and `cuda_graph_replay` sessions; model-internal state is not restored.
+    /// Warp compilation, before real data. Each bounded axis uses its largest
+    /// admitted size. Rejects unbounded public inputs and `cuda_graph_replay`
+    /// sessions. Model-internal state is not restored.
     pub fn warmup(&mut self) -> Result<(), RuntimeError> {
         let engine = self.engine()?;
         if self.cuda_graph_replay {

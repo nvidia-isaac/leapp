@@ -4,7 +4,7 @@
 //! Indexed routing and stable workspace storage. Feedback stays in Session.
 
 use crate::{
-    bundle::shapes::{ExecutionShape, Symbols},
+    bundle::shapes::ExecutionShape,
     dlpack::{BorrowedTensor, DLDevice, DLTensor, SharedTensor},
     engines::memory::{dlpack, Buffer},
     session::graph::{port_ref, Graph, InputSource},
@@ -52,7 +52,6 @@ pub(super) struct Plan {
     pub outputs: IndexMap<String, usize>,
     pub slots: Vec<Arc<TensorSpec>>,
     pub terminal_outputs: BTreeSet<usize>,
-    pub symbols: Symbols,
 }
 
 impl Plan {
@@ -109,7 +108,6 @@ impl Plan {
             outputs: IndexMap::new(),
             slots: Vec::new(),
             terminal_outputs: BTreeSet::new(),
-            symbols: bundle.0.description.symbols.clone(),
         };
         let mut outputs = HashMap::new();
         for (name, model) in models {
@@ -129,10 +127,13 @@ impl Plan {
                 let (id, checked) = match source {
                     Some(InputSource::Forward(source)) => {
                         let producer = &plan.slots[outputs[source]].shape;
-                        // Bundle validation proved fixed producers against unbounded
-                        // consumers; an identical contract was checked when produced.
-                        let checked = producer != shape
-                            && (producer.dims.contains(&-1) || shape.is_bounded());
+                        // Known domains were proven at load. Only an unbounded legacy
+                        // producer can still exceed the receiving port's domain.
+                        let checked = producer.dims.iter().enumerate().any(|(axis, &dim)| {
+                            dim == -1
+                                && !producer.is_bounded()
+                                && (shape.dims[axis] >= 0 || shape.is_bounded())
+                        });
                         (outputs[source], checked)
                     }
                     // Both private defaults and feedback are supplied by Session.
@@ -211,14 +212,11 @@ impl Plan {
     }
 }
 
-/// Checks layout, dtype and shape contract, binding the port's shared symbols
-/// in this invocation's `values`. Returns the byte length.
+/// Checks layout, dtype and the independent port shape. Returns the byte length.
 pub(super) fn check(
     spec: &TensorSpec,
     value: BorrowedTensor<'_>,
     device: DLDevice,
-    symbols: &Symbols,
-    values: &mut [Option<i64>],
 ) -> Result<usize> {
     let (shape, len) = dlpack::layout_on(value, device)?;
     ensure!(
@@ -226,9 +224,6 @@ pub(super) fn check(
         "port {} does not match declared dtype/shape",
         spec.name
     );
-    spec.shape
-        .bind(shape, symbols, values)
-        .with_context(|| format!("port {} shape contract", spec.name))?;
     Ok(len)
 }
 

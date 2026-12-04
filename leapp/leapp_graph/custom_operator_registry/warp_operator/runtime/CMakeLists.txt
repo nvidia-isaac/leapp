@@ -99,6 +99,7 @@ target_include_directories(leapp_warp_runtime_core PUBLIC
 target_link_libraries(leapp_warp_runtime_core PUBLIC warp_native CUDA::cudart Threads::Threads)
 # Use CUDA vector types when Warp headers are included with the CUDA SDK.
 target_compile_definitions(leapp_warp_runtime_core PRIVATE WP_ENABLE_CUDA=1)
+target_compile_definitions(leapp_warp_runtime_core PRIVATE LEAPP_WARP_INCLUDE_DIR="${WARP_NATIVE_DIR}")
 set_target_properties(leapp_warp_runtime_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(LEAPP_WARP_BUILD_ONNX)

@@ -5,7 +5,7 @@ use crate::dlpack::{BorrowedTensor, DLDataType, DLDevice, DLTensor, SharedTensor
 use crate::{
     engines::Engine,
     session::graph::{Graph, InputSource},
-    Bundle, DataType, MemoryLocation, PortRef, PortSpec, RuntimeError,
+    Bundle, DataType, MemoryLocation, PortRef, RuntimeError,
 };
 use anyhow::{ensure, Context};
 use indexmap::IndexMap;
@@ -58,6 +58,9 @@ pub(crate) fn initial_inputs(
             .into_iter()
             .map(|port| {
                 let name = port.name();
+                let (spec, contract) = bundle
+                    .input_port(&port.node, &port.port)
+                    .context("missing state input")?;
                 let tensor = if bundle.0.initial_values.contains_key(&port) {
                     let value = tensors
                         .as_ref()
@@ -70,21 +73,16 @@ pub(crate) fn initial_inputs(
                         .map(i64::try_from)
                         .collect::<Result<Vec<_>, _>>()?;
                     let dtype = initial_dtype(value.dtype())?;
-                    let expected = bundle
-                        .input_info(&port.node, &port.port)
-                        .context("missing state input")?;
                     ensure!(
-                        dtype == expected.dtype
-                            && shape.len() == expected.shape.len()
-                            && shape
-                                .iter()
-                                .zip(&expected.shape)
-                                .all(|(&actual, &expected)| expected == -1 || actual == expected),
+                        dtype == spec.dtype && contract.matches(&shape),
                         "initial value {port} does not match declared dtype/shape"
                     );
                     copy_initial(value.data(), dtype, &shape, location, engine)?
                 } else {
-                    zero_input(bundle, &port, location, engine)?
+                    let shape = contract.max_shape().with_context(|| {
+                        format!("dynamic state input {port} requires an exported initial value")
+                    })?;
+                    host_tensor(spec.dtype, &shape, location, engine, |_| {})?
                 };
                 Ok((name.clone(), tensor))
             })
@@ -93,32 +91,17 @@ pub(crate) fn initial_inputs(
     .map_err(|source| RuntimeError::new("state", source))
 }
 
-fn zero_input(
-    bundle: &Bundle,
-    port: &PortRef,
-    location: MemoryLocation,
-    engine: &dyn Engine,
-) -> anyhow::Result<SharedTensor> {
-    let spec = bundle
-        .input_info(&port.node, &port.port)
-        .context("missing state input")?;
-    ensure!(
-        spec.shape.iter().all(|&dim| dim >= 0),
-        "dynamic state input {port} requires an exported initial value"
-    );
-    host_tensor(spec, location, engine, |_| {})
-}
-
-/// A tensor with the port's declared dtype and fully static shape. `fill`
-/// writes its zeroed host bytes before they are copied to `location`.
+/// Allocate a tensor at a concrete shape. `fill` writes its zeroed host bytes
+/// before they are copied to `location`.
 pub(super) fn host_tensor(
-    spec: &PortSpec,
+    dtype: DataType,
+    shape: &[i64],
     location: MemoryLocation,
     engine: &dyn Engine,
     fill: impl FnOnce(&mut [u8]),
 ) -> anyhow::Result<SharedTensor> {
-    let mut size = usize::from(dl_dtype(spec.dtype).bits / 8);
-    for &dim in &spec.shape {
+    let mut size = usize::from(dl_dtype(dtype).bits / 8);
+    for &dim in shape {
         size = size
             .checked_mul(usize::try_from(dim)?)
             .context("tensor size overflow")?;
@@ -129,7 +112,7 @@ pub(super) fn host_tensor(
         .context("allocate host tensor")?;
     bytes.resize(size, 0);
     fill(&mut bytes);
-    copy_initial(&bytes, spec.dtype, &spec.shape, location, engine)
+    copy_initial(&bytes, dtype, shape, location, engine)
 }
 
 fn initial_dtype(dtype: safetensors::Dtype) -> anyhow::Result<DataType> {

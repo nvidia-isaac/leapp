@@ -36,12 +36,7 @@ pub(crate) fn validate_structure(description: &BundleDescription) -> Result<()> 
                 let (target_spec, target_shape) = inputs
                     .get(target)
                     .with_context(|| format!("unknown input port {target}"))?;
-                // A fixed producer must also satisfy the consumer's bounds.
-                let compatible = if source_shape.dims.contains(&-1) {
-                    target_shape.compatible(&source_shape.dims)
-                } else {
-                    target_shape.matches(&source_shape.dims)
-                };
+                let compatible = target_shape.accepts_source(source_shape);
                 ensure!(
                     compatible && source_spec.dtype == target_spec.dtype,
                     "incompatible tensors: {source} -> {target}"

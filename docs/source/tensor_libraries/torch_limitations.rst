@@ -20,6 +20,12 @@ state; callers must consume those values rather than expect their input
 storage to change. Backend restrictions still apply, including restrictions on
 tensor-derived slice bounds.
 
+.. note::
+
+   ``torch.autocast`` with runtime tensor slice bounds requires PyTorch 2.10+, including
+   TorchScript export. On PyTorch 2.7–2.9, this can raise
+   ``GuardOnDataDependentSymNode`` during capture.
+
 Data-dependent control flow
 ===========================
 
@@ -45,6 +51,11 @@ Extracting Python values
 values captured at trace time. They leave the graph, and anything computed
 from them afterwards is frozen at its traced value.
 
-Torch gives no warning when this happens, unlike the NumPy path. A scalar
-pulled out mid-node and multiplied back in looks completely normal and exports
-a wrong model, so treat scalar extraction as a deliberate trace break.
+Torch tensor scalar extraction does not reliably warn. A scalar pulled out
+mid-node and multiplied back in can become a captured constant, so treat
+scalar extraction as a deliberate trace break.
+
+For variable inputs, use ``shape``, ``size()`` and ``numel()`` in supported size
+calculations. Python conversions or control flow can still fix the result to
+the captured size. See :doc:`/semantics/variable_sizes` for supported operations
+and alternatives.

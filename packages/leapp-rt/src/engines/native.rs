@@ -157,7 +157,6 @@ impl NativeEngine {
         let device = crate::engines::memory::dlpack::device(location)
             .map_err(|e| RuntimeError::new("prepare", e.into()))?;
         let mut workspace = Workspace {
-            shape_values: vec![None; plan.symbols.len()],
             models,
             slots,
             plan,
@@ -365,10 +364,8 @@ impl NativeEngine {
         outputs: &HashMap<&str, OutputBuffer<'_>>,
         workspace: &mut Workspace,
     ) -> anyhow::Result<()> {
-        let symbols = &workspace.plan.symbols;
-        let (lengths, values) = (&mut workspace.input_bytes, &mut workspace.shape_values);
-        // Bind public dimensions before any model or feedback staging runs.
-        values.fill(None);
+        let lengths = &mut workspace.input_bytes;
+        // Validate public inputs before any model or feedback staging runs.
         // Names/order are established by Session. Private state cannot alias caller
         // storage and was validated when loaded. Only public metadata can change.
         for (((spec, alignment), (_, value)), bytes) in
@@ -383,7 +380,7 @@ impl NativeEngine {
                     spec.name
                 );
             }
-            *bytes = plan::check(spec, *value, self.device, symbols, values)?;
+            *bytes = plan::check(spec, *value, self.device)?;
             let address = tensor.data as usize + tensor.byte_offset as usize;
             if *alignment > 1 {
                 ensure!(
@@ -459,7 +456,6 @@ struct Workspace {
     models: Vec<Box<dyn BackendPlugin>>,
     slots: Vec<plan::Slot>,
     plan: Arc<Plan>,
-    shape_values: Vec<Option<i64>>,
     location: MemoryLocation,
     // Direct Session input positions; fixed feedback and node outputs use slots.
     input_positions: Vec<Option<usize>>,
@@ -763,13 +759,7 @@ impl Workspace {
         // after all downstream calls and public snapshots.
         let view = unsafe { BorrowedTensor::new(&tensor) };
         let spec = &self.slots[id].spec;
-        plan::check(
-            spec,
-            view,
-            tensor.device,
-            &self.plan.symbols,
-            &mut self.shape_values,
-        )?;
+        plan::check(spec, view, tensor.device)?;
         self.forwarded_bindings.insert(id, tensor);
         Ok(())
     }
@@ -808,25 +798,9 @@ impl Workspace {
                 },
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        let symbols = &self.plan.symbols;
         for (position, spec) in &call.checked_inputs {
             let input = inputs[*position];
-            plan::check(
-                spec,
-                input,
-                input.descriptor().device,
-                symbols,
-                &mut self.shape_values,
-            )?;
-        }
-        // Session checked supplied destinations; bind their bounded dimensions.
-        for &(position, tensor) in &self.output_bindings {
-            let spec = &self.slots[call.outputs[position]].spec;
-            if spec.shape.is_bounded() {
-                // SAFETY: caller destinations have passed layout and ownership checks.
-                let value = unsafe { BorrowedTensor::new(&tensor) };
-                plan::check(spec, value, tensor.device, symbols, &mut self.shape_values)?;
-            }
+            plan::check(spec, input, input.descriptor().device)?;
         }
         // SAFETY: Session inputs, forwarded values and writable outputs remain
         // alive through backend completion, including errors.
@@ -838,15 +812,14 @@ impl Workspace {
             let id = self.plan.calls[index].outputs[position];
             match value {
                 Some(value) => {
-                    // Backends guarantee rank and fixed sizes; check bounds and
-                    // bind symbols before any consumer runs.
+                    // Backends guarantee rank and fixed sizes; check independent
+                    // bounds before any consumer runs.
                     let spec = &self.slots[id].spec;
                     if spec.shape.is_bounded() {
                         // SAFETY: the view ends before value moves into its slot.
                         let view = unsafe { value.borrow() };
                         let device = view.descriptor().device;
-                        let symbols = &self.plan.symbols;
-                        plan::check(spec, view, device, symbols, &mut self.shape_values)?;
+                        plan::check(spec, view, device)?;
                     }
                     self.slots[id].assign_owned(value, &mut self.transfers)?;
                 }
@@ -880,8 +853,6 @@ impl Workspace {
                     &self.slots[slot].spec,
                     inputs[order].1,
                     self.slots[slot].view()?.descriptor().device,
-                    &self.plan.symbols,
-                    &mut self.shape_values,
                 )?;
             }
             // SAFETY: NativeEngine::validate checked public inputs; private

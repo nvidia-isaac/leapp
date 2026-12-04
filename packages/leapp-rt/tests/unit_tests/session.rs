@@ -27,7 +27,8 @@ fn open_fixture(yaml: &str) -> (tempfile::TempDir, Bundle) {
 }
 
 fn tensor(values: Vec<f32>) -> SharedTensor {
-    let owner = Box::new((values, [3_i64]));
+    let shape = [i64::try_from(values.len()).unwrap()];
+    let owner = Box::new((values, shape));
     let dl_tensor = *BorrowedTensor::cpu(&owner.0, &owner.1)
         .unwrap()
         .descriptor();
@@ -313,26 +314,42 @@ fn warmup_runs_synthetic_inputs_and_keeps_feedback() {
         cuda_graph_replay: HashSet::from(["a_policy".into()]),
         ..Default::default()
     };
-    let (_dynamic_directory, dynamic) =
-        open_fixture(&include_str!("../fixtures/pipeline.yaml").replace(
-            "      shape: [3]\n      type: tensor\n      kind: state/joint/position",
-            "      shape: [-1]\n      type: tensor\n      kind: state/joint/position",
-        ));
+    let dynamic_yaml = include_str!("../fixtures/pipeline.yaml").replace(
+        "      shape: [3]\n      type: tensor\n      kind: state/joint/position",
+        "      shape: [-1]\n      type: tensor\n      kind: state/joint/position",
+    );
+    let (_dynamic_directory, dynamic) = open_fixture(&dynamic_yaml);
+    let (_bounded_directory, bounded) = open_fixture(
+        &dynamic_yaml
+            .replace(
+                "shape: [-1]",
+                "shape: [-1]\n      axes: [{size: [3, 12, 2]}]",
+            )
+            .replace("leapp config version: '1.3'", "leapp config version: '1.5'"),
+    );
     for (bundle, options, message) in [
-        (&bundle, replay, "CUDA graph replay"),
+        (&bundle, replay, Some("CUDA graph replay")),
         (
             &dynamic,
             SessionOptions::default(),
-            "dynamic public input z_observation/joint_pos",
+            Some("dynamic public input z_observation/joint_pos"),
         ),
+        (&bounded, SessionOptions::default(), None),
     ] {
         let graph = graph::Graph::new(bundle).unwrap();
         let engine = Arc::new(CpuEngine::default());
         let mut session = Session::initialize(bundle, options, &graph, engine.clone()).unwrap();
-        let error = session.warmup().unwrap_err();
-        assert_eq!(error.code(), crate::ErrorCode::Unsupported);
-        assert!(error.to_string().contains(message), "{error}");
-        assert!(engine.observations.lock().unwrap().is_empty());
+        let result = session.warmup();
+        let observations = engine.observations.lock().unwrap();
+        if let Some(message) = message {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), crate::ErrorCode::Unsupported);
+            assert!(error.to_string().contains(message), "{error}");
+            assert!(observations.is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(observations.last().unwrap().len(), 11);
+        }
     }
 }
 

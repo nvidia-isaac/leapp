@@ -13,7 +13,7 @@ use crate::{
 
 const SEED: u64 = 0x1EA9_5EED;
 
-/// One tensor per public input at its exported capture shape on `location`.
+/// One tensor per public input at its largest admitted shape on `location`.
 pub(super) fn inputs(
     bundle: &Bundle,
     location: MemoryLocation,
@@ -24,14 +24,14 @@ pub(super) fn inputs(
         .pipeline_inputs()
         .iter()
         .map(|port| {
-            let spec = bundle
-                .input_info(&port.node, &port.port)
+            let (spec, contract) = bundle
+                .input_port(&port.node, &port.port)
                 .expect("graph validated public inputs");
-            if spec.shape.iter().any(|&dim| dim < 0) {
+            let Some(shape) = contract.max_shape() else {
                 let message = format!("warmup cannot synthesize dynamic public input {port}");
                 return Err(RuntimeError::new("execute", Unsupported(message).into()));
-            }
-            let tensor = host_tensor(spec, location, engine, |bytes| {
+            };
+            let tensor = host_tensor(spec.dtype, &shape, location, engine, |bytes| {
                 fill(spec.dtype, bytes, &mut state)
             })
             .map_err(|e| RuntimeError::new("execute", e))?;

@@ -91,6 +91,16 @@ connections and feedback; supply only public input ports.
   work on nondefault CUDA streams. The caller guarantees sufficient storage;
   the descriptor cannot establish allocation bounds.
 
+LEAPP describes a bounded variable dimension with ``-1`` in ``shape`` and a
+size range in the matching ``axes[i].size``. Each range applies to that
+dimension of that port. Bounds are inclusive, and the optional step is measured
+from the minimum. For example, ``[3, 12, 2]`` permits 3, 5, 7, 9, and 11.
+The runtime checks each port's rank, dtype, fixed dimensions, bounds, and step.
+It rejects a connection at bundle load if the consumer cannot accept every size
+the producer allows. Supplied output buffers must match the actual result shape
+for that invocation. See :ref:`config-variable-dimensions` for the YAML format
+and version requirement.
+
 Allocated outputs
 -----------------
 
@@ -254,18 +264,21 @@ These snippets use the open session and input tensors from
 Warmup, reset, and new sessions
 -------------------------------
 
-Each session owns its feedback state and captures its initial values when opened.
+Each session owns its feedback state and loads its initial values when opened.
+Saved initial tensors must match the port's dtype and shape, including any size
+bounds and step. A private input with no producer or saved value gets a zero
+tensor at its largest admitted shape. An unbounded private input requires a
+saved value.
 
 * **Warmup:** Run the pipeline once with synthetic public inputs and discard
   the results, then keep the feedback and default inputs held before the call,
   even if the run fails. Use it after opening a session to trigger first-run work,
   such as Warp module compilation, without advancing feedback. Inputs use each
-  port's dtype and exported capture shape on the execution device.
+  port's dtype and largest admitted shape on the execution device.
   Floating-point values are uniform in [-1, 1) from a fixed seed; integer and
-  boolean inputs are zero, since they often index or mask other data. Bundles
-  with unbounded dynamic (``-1``) public input dimensions and sessions using
-  :ref:`runtime-cuda-graph-replay` reject warmup; for those, run real inputs and
-  then reset.
+  boolean inputs are zero, since they often index or mask other data. Warmup
+  requires concrete or bounded public input shapes. Sessions using
+  :ref:`runtime-cuda-graph-replay` require real inputs for the first run.
 
 * **Reset:** Restore captured feedback and default inputs without rereading files,
   reloading models, or changing retained outputs. Fixed-shape feedback keeps

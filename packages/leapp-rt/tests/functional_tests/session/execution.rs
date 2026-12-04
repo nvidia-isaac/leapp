@@ -472,6 +472,8 @@ fn hidden_feedback_fanout_and_default_inputs() {
     }
 }
 
+/// Check session-open validation and replay the materialized default through
+/// a real backend to exercise allocation, placement, and input routing.
 #[test]
 fn initial_state_requires_compatible_dtype_and_shape() {
     for (dtype, shape) in [
@@ -525,6 +527,42 @@ fn initial_state_requires_compatible_dtype_and_shape() {
         ),
         [11.; 4]
     );
+
+    // Bounded ports are supported by the native engine.
+    if support::engine() != lrt::EngineKind::Native {
+        return;
+    }
+    let mut data = fixture("dynamic");
+    data["system information"]["leapp config version"] = json!("1.5");
+    data["pipeline"]["inputs"] = json!({});
+    for ports in ["inputs", "outputs"] {
+        data["models"]["dynamic"][ports][0]["axes"] = json!([{"size":[3, 12, 2]}]);
+    }
+    for (saved, expected) in [
+        (None, Some(vec![0.; 11])),
+        (Some(5), Some(vec![2.; 5])),
+        (Some(6), None),
+    ] {
+        if let Some(size) = saved {
+            initial(&mut data, &directory, "dynamic/input", &vec![2.; size]);
+        }
+        let bundle = bundle(&data, &directory);
+        if let Some(expected) = expected {
+            for device in devices() {
+                let mut session = support::open(&bundle, options(device)).unwrap();
+                let result = session.run(&Default::default()).unwrap();
+                assert_eq!(values(&result, "dynamic/output"), expected);
+            }
+        } else {
+            let error = support::open(&bundle, options(ExecutionDevice::Cpu))
+                .err()
+                .unwrap();
+            assert_eq!(error.phase(), "state");
+            assert!(error
+                .to_string()
+                .contains("initial value dynamic/input does not match declared dtype/shape"));
+        }
+    }
 }
 
 #[test]
