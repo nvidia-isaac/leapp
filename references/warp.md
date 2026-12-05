@@ -19,7 +19,7 @@ leapp-build-warp-runtime --status
 
 For an actual LEAPP source checkout managed by uv, `uv sync --extra test --extra warp-cu12` (or `warp-cu13`) is the alternative. Do not assume a downstream project defines these extras.
 
-The CUDA extras select compatible `cupti-python` and `onnxruntime-gpu` packages with CUDA/cuDNN runtime dependencies. Do not independently install a mismatched CUPTI major or add a competing CPU ONNX Runtime package. CUDA 13's GPU runtime package requires Python >=3.11. Check `nvcc --version`, `python -m pip check`, and `onnxruntime.get_available_providers()` in the export environment; Warp ONNX replay needs `CUDAExecutionProvider`.
+The CUDA extras select compatible `cupti-python` and `onnxruntime-gpu` packages with CUDA/cuDNN runtime dependencies. Do not independently install a mismatched CUPTI major or add a competing CPU ONNX Runtime package. Check `nvcc --version`, `python -m pip check`, and `onnxruntime.get_available_providers()` in the export environment; Warp ONNX replay needs `CUDAExecutionProvider`.
 
 The build command builds **both ONNX and PT2 native adapters**, checking rather than installing dependencies. Default discovery uses the user cache:
 
@@ -96,7 +96,7 @@ A Warp operation must not consume active arrays owned by different nodes. Finish
 
 - Boundary arrays need scalar or densely packed homogeneous dtypes. Logical `(B, N)` `wp.vec3` arrays are represented as `(B, N, 3)` float32. Heterogeneous `@wp.struct` arrays are unsupported at these boundaries.
 - CPU Warp arrays can execute eagerly but cannot replay in the exported CUDA runner. Successful discovery does not prove export compatibility.
-- Covered Warp APIs (`launch`, `copy`, `clone`, `*_like`, conversions, `wp.utils` scan/reduce/sort/run-length) use Warp's `__warp_function__` overrides. LEAPP hooks array construction, readback, mutation, views, reusable command launches, and synchronization. Helpers such as `wp.map` reach native dispatch through those APIs; private entrypoints and resource classes are not patched.
+- Public Warp array APIs are traced. Keep geometry resources (`Mesh`, `Bvh`, `HashGrid`, `Volume`), `wp.Tape`, user-created CUDA graphs, and private `warp._*` calls outside traced regions.
 - `from warp import launch`-style module aliases imported before `leapp.start()` are redirected for the session; locals, closures, containers, and default arguments holding Warp functions are not.
 - Data-dependent changes to the sequence of host Warp calls can diverge between passes. This concerns captured call structure, not every conditional inside a kernel body.
 - Capture disables Torch's CUDA caching allocator for the rest of the process. Warp compiler settings remain unchanged, including on import. `wp.config.enable_array_function_overrides` is set for the session and restored at `stop()`.

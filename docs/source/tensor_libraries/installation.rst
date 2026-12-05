@@ -70,6 +70,19 @@ Python processes that already loaded either library. The cache is not
 versioned per environment, so the most recent build is the one every
 environment without an override discovers.
 
+.. _warp-recompilation-cache:
+
+Recompilation cache
+===================
+
+When a destination GPU rejects a packaged Warp binary, the runtime compiles the
+retained source with the installed Warp's headers (override with
+``LEAPP_WARP_INCLUDE_DIR``), which adds a one-time cost on the first load.
+Compiled code is kept in ``${XDG_CACHE_HOME:-~/.cache}/leapp/warp-apic`` (or
+``LEAPP_WARP_APIC_CACHE_DIR``) and reused by later sessions; delete the
+directory to reclaim space. If it is not writable, the runtime compiles again
+in a temporary directory each session.
+
 Overrides
 =========
 

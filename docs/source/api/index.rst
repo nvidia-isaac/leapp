@@ -68,19 +68,18 @@ Parameters
 * ``patching`` (sequence[FunctionPatch] | None, optional): User-defined
   replacements for module-level functions that LEAPP cannot otherwise trace.
   Defaults to ``None``.
-* ``warp_source_recovery`` (str, optional): Whether exported Warp regions
-  retain generated CUDA source so they can be recompiled for a GPU that
-  rejects the packaged code. ``"auto"`` retains it where Warp supports it and
-  otherwise exports that region's binaries only with a warning;
-  ``"required"`` rejects such a region; ``"off"`` always exports binaries
-  only. Defaults to ``"auto"``. See :doc:`/tensor_libraries/warp_limitations`.
-
   .. warning::
 
      Disabling ``global_patching`` disables patches that allow traced
      tensors to pass through ``torch.from_numpy()`` and related numpy
      interop functions, and skips definitions supplied through ``patching``.
      Unsupported operations can then become invisible to LEAPP.
+* ``warp_source_recovery`` (str, optional): Whether exported Warp regions
+  retain generated CUDA source so they can be recompiled for a GPU that
+  rejects the packaged code. ``"auto"`` retains it where Warp supports it and
+  otherwise exports that region's binaries only with a warning;
+  ``"required"`` rejects such a region; ``"off"`` always exports binaries
+  only. Defaults to ``"auto"``. See :doc:`/tensor_libraries/warp_limitations`.
 
 User-defined function patches
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
