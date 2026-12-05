@@ -156,7 +156,12 @@ class WarpCudaOracle:
             self._boundary_handler(segment, domain, callback, reason)
 
     def _inside_warp_cuda_window(self) -> bool:
-        return bool(self._session is not None and self._session.paused)
+        from .session import inside_native_warp_call
+
+        return (
+            bool(self._session is not None and self._session.paused)
+            or inside_native_warp_call()
+        )
 
     def _log_cupti_event(
         self, segment: Any, domain: str, callback: str, reason: str

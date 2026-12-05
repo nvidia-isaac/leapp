@@ -2,6 +2,7 @@
 
 #include "wrpb_archive.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
@@ -18,6 +19,13 @@ namespace {
 constexpr int kCudaSuccess = 0;
 constexpr int kCudaMemcpyDeviceToDevice = 3;
 constexpr const char* kWrpFilename = "segment.wrp";
+
+// Native Warp headers for recompiling retained CUDA source. The build-time
+// default matches the Warp the runtime links; LEAPP_WARP_INCLUDE_DIR overrides it.
+const char* WarpIncludeDir() {
+    const char* override_dir = std::getenv("LEAPP_WARP_INCLUDE_DIR");
+    return override_dir != nullptr && override_dir[0] != '\0' ? override_dir : LEAPP_WARP_INCLUDE_DIR;
+}
 
 std::string WarpErrorString() {
     const char* error = wp_get_error_string();
@@ -76,12 +84,20 @@ void WarpApicRunner::LoadOnce(const std::uint8_t* bundle_data, std::size_t bundl
             throw std::runtime_error("Warp APIC bundle input is empty");
         }
         EnsureCudaInitialized();
-        temp_dir_ = std::make_unique<TempBundleDir>();
-        ExtractWRPBToDirectory(bundle_data, bundle_size, temp_dir_->path());
-        const std::filesystem::path wrp_path = temp_dir_->path() / kWrpFilename;
+        // Warp caches code it recompiles from retained source beside the
+        // .wrp file, so a persistent extraction lets later sessions reuse it.
+        std::filesystem::path bundle_dir;
+        if (auto cached = ExtractToPersistentCache(metadata_.bundle_sha256, bundle_data, bundle_size)) {
+            bundle_dir = *cached;
+        } else {
+            temp_dir_ = std::make_unique<TempBundleDir>();
+            ExtractWRPBToDirectory(bundle_data, bundle_size, temp_dir_->path());
+            bundle_dir = temp_dir_->path();
+        }
+        const std::filesystem::path wrp_path = bundle_dir / kWrpFilename;
         wp_cuda_context_set_current(cuda_context_);
         graph_ = wp_apic_load_graph_ex(cuda_context_, wrp_path.string().c_str(), APIC_DEVICE_CUDA,
-                                     LEAPP_WARP_INCLUDE_DIR);
+                                     WarpIncludeDir());
         if (graph_ == nullptr) {
             throw std::runtime_error("Failed to load embedded APIC graph '" + std::string(kWrpFilename) +
                                      "': " + WarpErrorString());

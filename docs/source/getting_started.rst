@@ -11,7 +11,7 @@ Installation
 
 LEAPP requires Python 3.10+ and PyTorch 2.7.0+. Graph visualization requires
 Python 3.11+; on Python 3.10, LEAPP warns and skips PNG generation while
-completing the rest of the export. The full dependency list is in
+completing the rest of the export. Warp tracing also requires Python 3.11+. The full dependency list is in
 `pyproject.toml <https://github.com/nvidia-isaac/leapp/blob/develop/pyproject.toml>`_.
 
 .. note::

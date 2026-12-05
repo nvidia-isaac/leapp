@@ -72,19 +72,19 @@ dev = [
 executorch = [
     "executorch>=1.6.0; python_version >= '3.11'",
 ]
+# Warp 1.20 (native array overrides) ships wheels for Python 3.11 and newer only.
 test = [
-    "warp-lang>=1.19",
+    "warp-lang>=1.20; python_version >= '3.11'",
     "opencv-python-headless>=4.8",
 ]
 warp-cu12 = [
-    "warp-lang>=1.19",
-    "cupti-python>=12.8,<13; sys_platform == 'linux'",
-    "onnxruntime-gpu[cuda,cudnn]>=1.20.0,<1.24; python_version < '3.11'",
+    "warp-lang>=1.20; python_version >= '3.11'",
+    "cupti-python>=12.8,<13; sys_platform == 'linux' and python_version >= '3.11'",
     "onnxruntime-gpu[cuda,cudnn]>=1.20.0,<1.27; python_version >= '3.11'",
 ]
 warp-cu13 = [
-    "warp-lang>=1.19",
-    "cupti-python>=13,<14; sys_platform == 'linux'",
+    "warp-lang>=1.20; python_version >= '3.11'",
+    "cupti-python>=13,<14; sys_platform == 'linux' and python_version >= '3.11'",
     "onnxruntime-gpu[cuda,cudnn]>=1.27.0; python_version >= '3.11'",
 ]
 

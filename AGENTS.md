@@ -11,8 +11,8 @@ guide for annotating a downstream policy; read [SKILL.md](SKILL.md) for
 that workflow, with API documentation in `docs/source/` and at
 https://nvidia-isaac.github.io/leapp/
 
-Python 3.10+ and PyTorch 2.7.0+. Visualization extras install only on
-3.11+. Environment is a local venv (typically `uv`), never conda.
+Python 3.10+ and PyTorch 2.7.0+. Visualization and Warp extras install
+only on 3.11+ (`warp-lang` 1.20 dropped 3.10), so CI's minimum job runs 3.11. Environment is a local venv (typically `uv`), never conda.
 
 ## Load this first
 
@@ -285,8 +285,12 @@ User-facing integration recipes belong here, not in this file.
 - Prefer extending `TracedData` once (`_map_structure`, index lowering,
   port preserve/clear) over copying logic into tensor, NumPy, and Warp
   classes. Warp value semantics live on `TracedWpArray`; `WarpPatchBackend`
-  only intercepts (Warp has no `__torch_function__`). Warp launch still
-  needs a raw `wp.array` alias because Warp rejects subclasses. Segment
+  only intercepts. Covered Warp APIs reach `TracedWpArray.__warp_function__`
+  through Warp's native dispatch (`enable_array_function_overrides`), and
+  Warp accepts `wp.array` subclasses, so pass traced carriers to Warp
+  directly; do not reintroduce raw boundary aliases. Retain explicit hooks only
+  for array construction/methods, command replay, and synchronization. Helpers
+  such as `wp.map` reach covered APIs without wrappers. Segment
   lifecycle stays in `warp/session.py`, `warp_op.py`, and
   `warp/warp_segment.py`.
 - Do not invent graph edges for data a node did not publish. Clearing
