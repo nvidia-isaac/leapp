@@ -28,6 +28,9 @@ from .traced_data import TracedData
 if TYPE_CHECKING:
     from .warp.patching import WarpPatchBackend
 
+# ``leapp.start(warp_source_recovery=...)`` choices; see ``warp_op``.
+WARP_SOURCE_RECOVERY_MODES = ("auto", "required", "off")
+
 
 @dataclass(frozen=True)
 class FunctionPatch:
@@ -99,8 +102,18 @@ def _validate_user_patches(
     return definitions
 
 
-def _try_create_warp_backend() -> WarpPatchBackend | None:
+def _try_create_warp_backend(source_recovery: str) -> WarpPatchBackend | None:
     # warp-lang alone, as installed by Isaac Sim, must not enable patching.
+    try:
+        import warp
+    except ImportError:
+        return None
+    if not hasattr(warp.config, "enable_array_function_overrides"):
+        _get_logger().warning(
+            f"LEAPP Warp tracing requires warp-lang>=1.20; found {warp.__version__}. "
+            "Warp calls will not be traced."
+        )
+        return None
     try:
         from warp._src import context as warp_context
 
@@ -121,7 +134,7 @@ def _try_create_warp_backend() -> WarpPatchBackend | None:
     ):
         return None
 
-    return WarpPatchBackend()
+    return WarpPatchBackend(source_recovery=source_recovery)
 
 
 class TracingPatcher:
@@ -143,13 +156,14 @@ class TracingPatcher:
         self,
         *,
         patching: Sequence[FunctionPatch] | None = None,
+        warp_source_recovery: str = "auto",
     ) -> None:
         """Apply all available backends."""
         if self._installed:
             return
 
         definitions = _validate_user_patches(patching)
-        self.warp = _try_create_warp_backend()
+        self.warp = _try_create_warp_backend(warp_source_recovery)
         try:
             if self.torch is not None:
                 self.torch.install()

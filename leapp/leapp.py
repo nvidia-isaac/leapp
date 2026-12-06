@@ -26,6 +26,7 @@ from .utils.logging import _get_logger
 from .export_manager import ExportManager
 from .utils.utils import get_system_info
 from .utils.tensor_description import GraphConfigs
+from .leapp_graph.datatypes.patching import WARP_SOURCE_RECOVERY_MODES
 
 from .leapp_graph.leapp_graph import LeappGraph
 
@@ -42,6 +43,7 @@ def start(
     max_cached_io=5,
     global_patching=True,
     patching=None,
+    warp_source_recovery="auto",
 ):
     """Initialize and start LEAPP graph interpretation.
 
@@ -52,7 +54,20 @@ def start(
     ``<graph_name>_initial_values.safetensors``)
     and resolves the final output directory as ``save_path / dirname(name) / basename(name)``.
     An absolute ``name`` overrides ``save_path`` (mirroring ``os.path.join`` semantics).
+
+    ``warp_source_recovery`` controls whether exported Warp regions retain
+    generated CUDA source for recompilation on another GPU: ``"auto"``
+    retains it where Warp supports it and otherwise exports binaries only,
+    ``"required"`` rejects a region whose source cannot be retained, and
+    ``"off"`` always exports binaries only.
     """
+    if warp_source_recovery not in WARP_SOURCE_RECOVERY_MODES:
+        _get_logger().fatal(
+            "leapp.start(warp_source_recovery=...) must be one of "
+            f"{', '.join(map(repr, WARP_SOURCE_RECOVERY_MODES))}; "
+            f"got {warp_source_recovery!r}",
+            error_type=ValueError,
+        )
     if not isinstance(name, str):
         _get_logger().fatal(
             f"leapp.start(name=...) must be a string, got {type(name).__name__}",
@@ -99,7 +114,9 @@ def start(
     # Apply patches for functions that bypass normal traced-type dispatch.
     if global_patching:
         try:
-            manager.patcher.install(patching=patching)
+            manager.patcher.install(
+                patching=patching, warp_source_recovery=warp_source_recovery
+            )
         except Exception:
             ExportManager.set_interpret_graph(False)
             raise
@@ -137,9 +154,8 @@ def compile_graph(
     Dry run is declared once via ``leapp.start(dry_run=True)``; when it is
     active this call skips compile, save, and validation.
 
-    When ``visualize`` is ``True`` on Python 3.11 or later, LEAPP writes
-    a static ``.png`` graph artifact to the graph output
-    directory. Earlier Python versions emit a warning and skip visualization.
+    When ``visualize`` is ``True``, LEAPP writes a static ``.png`` graph
+    artifact to the graph output directory.
     """
     manager = _MANAGER
 

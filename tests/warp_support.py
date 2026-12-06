@@ -116,11 +116,11 @@ class WarpTestCase(unittest.TestCase):
         array = array + value
         return wp.from_numpy(array, device=values.device)
 
-    def _run_single_node_operation(self, operation, export_with="onnx"):
+    def _run_single_node_operation(self, operation, export_with="onnx", **start_kwargs):
         import leapp
         from leapp.leapp import _MANAGER as annotate
 
-        leapp.start(name=self.TEST_GRAPH_NAME)
+        leapp.start(name=self.TEST_GRAPH_NAME, **start_kwargs)
         source = wp.array(
             [1.0, 2.0, 3.0],
             dtype=wp.float32,

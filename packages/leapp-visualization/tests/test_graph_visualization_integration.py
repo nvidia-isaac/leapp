@@ -82,12 +82,7 @@ def test_compile_graph_raises_when_visualization_fails(tmp_path: Path, monkeypat
     def fail_render(*args, **kwargs):
         raise RuntimeError("visualization exploded")
 
-    monkeypatch.setattr(
-        leapp_graph_module,
-        "_render_visual_graph",
-        fail_render,
-        raising=False,
-    )
+    monkeypatch.setattr(leapp_graph_module, "render_graph", fail_render)
 
     leapp.start(name="demo", save_path=str(tmp_path), dry_run=True)
     traced_obs = annotate.input_tensors("policy", {"obs": torch.randn(1, 2)})

@@ -1,16 +1,18 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""CPU discovery regressions for Torch consumers of pending Warp outputs."""
+"""CPU regressions for Warp boundaries: Torch consumers and traced carriers."""
 
 from unittest import mock
 
+import numpy as np
 import pytest
 import torch
 import warp as wp
 
 from leapp.export_manager import ExportManager
 from leapp.leapp_graph.datatypes import as_traced
+from leapp.leapp_graph.datatypes.warp import TracedWpArray
 from leapp.leapp_graph.datatypes.warp.patching import WarpPatchBackend
 from leapp.leapp_graph.datatypes.warp.session import WarpTraceSession
 from leapp.leapp_graph.traced_node import TracedTensorNode
@@ -116,6 +118,29 @@ def test_internal_torch_work_does_not_close_paused_segment(pending_output):
     with session.pause():
         tensor.reshape(3, 2)
     assert session.active_segment is segment
+
+
+@wp.kernel
+def _double_in_place(values: wp.array(dtype=wp.float32)):
+    i = wp.tid()
+    values[i] = 2.0 * values[i]
+
+
+def test_traced_carrier_keeps_native_gradient_semantics():
+    """Native launches preserve a promoted array's values and gradient storage."""
+    wp.init()
+    values = wp.array(
+        [1.0, 2.0, 3.0], dtype=wp.float32, device="cpu", requires_grad=True
+    )
+    grad_ptr = values.grad.ptr
+    TracedWpArray.make_traced_in_place(values, "values", TracedTensorNode("gradients"))
+    with wp.Tape() as tape:
+        for _ in range(2):
+            wp.launch(_double_in_place, dim=3, inputs=[values], device="cpu")
+    tape.backward(grads={values: wp.ones(3, dtype=wp.float32, device="cpu")})
+    assert values.grad.ptr == grad_ptr
+    np.testing.assert_array_equal(values.numpy(), [4.0, 8.0, 12.0])
+    np.testing.assert_array_equal(values.grad.numpy(), [4.0, 4.0, 4.0])
 
 
 def test_torch_boundary_respects_explicit_owner(pending_output):

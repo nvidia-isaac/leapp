@@ -15,6 +15,7 @@
 # limitations under the License.
 #
 
+import hashlib
 import os
 import sys
 import tempfile
@@ -41,7 +42,9 @@ except ImportError:
     WarpOp = None
 else:
 
-    def _save_warp_bundle(node_name: str, segment: WarpSegment) -> bytes:
+    def _save_warp_bundle(
+        node_name: str, segment: WarpSegment, source_recovery: str = "auto"
+    ) -> bytes:
         """Persist a captured Warp APIC graph and pack it as a WRPB archive.
 
         Returns archive bytes for immediate FX embedding.
@@ -56,27 +59,58 @@ else:
         bundle_dir = tempfile.mkdtemp(prefix=f"leapp_warp_{node_name}_")
         save_basename = os.path.join(bundle_dir, Path(WRP_FILENAME).stem)
 
-        def _as_raw_warp_array(array):
-            return getattr(array, "data", array)
-
+        # Warp binds subclass arrays by their base allocation; pass carriers.
         capture_inputs = {
-            ref.name: _as_raw_warp_array(ref.array)
+            ref.name: ref.array
             for ref in segment.input_refs.values()
             if getattr(ref.array, "proxy", None) is not None and ref.array is not None
         }
         capture_outputs = {
-            ref.name: _as_raw_warp_array(ref.array)
+            ref.name: ref.array
             for ref in segment.output_refs.values()
             if ref.array is not None
         }
 
-        wp.capture_save(
-            segment.apic_graph,
-            save_basename,
-            inputs=capture_inputs,
-            outputs=capture_outputs,
-            source_fallback=True,
-        )
+        save_kwargs = {"inputs": capture_inputs, "outputs": capture_outputs}
+        try:
+            wp.capture_save(
+                segment.apic_graph,
+                save_basename,
+                source_fallback=source_recovery != "off",
+                **save_kwargs,
+            )
+        except RuntimeError as error:
+            # Warp rejects ineligible source before writing; other failures stay fatal.
+            if (
+                source_recovery == "off"
+                or "Cannot save with source_fallback=True" not in str(error)
+            ):
+                raise
+            if source_recovery == "required":
+                _get_logger().fatal(
+                    f"[{node_name}] warp_source_recovery='required' cannot retain CUDA source:\n{error}",
+                    error_type=RuntimeError,
+                )
+            wp.capture_save(
+                segment.apic_graph,
+                save_basename,
+                source_fallback=False,
+                **save_kwargs,
+            )
+            _get_logger().warning(
+                f"[{node_name}] Warp region '{segment.runner_name}' exported binaries only: {error}"
+            )
+        else:
+            if source_recovery == "off":
+                _get_logger().info(
+                    f"[{node_name}] Warp region '{segment.runner_name}' exported "
+                    "binaries only (warp_source_recovery='off')."
+                )
+            else:
+                _get_logger().debug(
+                    f"[{node_name}] Warp region '{segment.runner_name}' retains "
+                    "CUDA source for recompilation."
+                )
         wrp_path = f"{save_basename}.wrp"
         archive = pack_bundle(Path(wrp_path))
 
@@ -162,6 +196,7 @@ else:
             output_dtypes=output_dtypes,
             output_mask=output_mask,
         )
+        runtime_metadata["sha256"] = hashlib.sha256(wrp_archive).hexdigest()
         encoded_metadata = warp_operator.encode_runtime_metadata(runtime_metadata)
         if segment.runner_name is None:
             _get_logger().fatal(
@@ -214,11 +249,13 @@ else:
             session: Any,
             capture: bool,
             device: str = "cuda:0",
+            source_recovery: str = "auto",
         ):
             self._verify_warp()
             self.node_ref = node_ref
             self.node_name = node_ref.name
             self._session = session
+            self._source_recovery = source_recovery
 
             # scoped capture variables
             self._scope = None
@@ -487,7 +524,9 @@ else:
                     # Save before replay so formal inputs and closure buffers are
                     # snapshotted at the capture boundary, not after execution.
                     with self._session.pause():
-                        wrp_archive = _save_warp_bundle(self.node_name, self._segment)
+                        wrp_archive = _save_warp_bundle(
+                            self.node_name, self._segment, self._source_recovery
+                        )
                         _insert_warp_marker(
                             self.node_ref,
                             self._segment,

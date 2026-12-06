@@ -16,9 +16,8 @@
 #
 from collections import Counter
 import os
-import sys
-import warnings
 
+from leapp_visualization import render_graph
 from safetensors.torch import save_file
 
 from leapp.utils.tensor_description import (
@@ -28,32 +27,7 @@ from leapp.utils.tensor_description import (
 from leapp.utils.shape_contracts import get_shape_contract
 from leapp.utils.logging import _get_logger
 
-
-def _visualization_supported():
-    return sys.version_info >= (3, 11)
-
-
-def _render_visual_graph(
-    nodes,
-    connections,
-    feedback_connections,
-    graph_inputs,
-    graph_outputs,
-    save_path,
-    graph_name,
-):
-    from leapp_visualization import render_graph
-
-    from .visualization_adapter import build_visual_graph
-
-    graph = build_visual_graph(
-        nodes,
-        connections,
-        feedback_connections,
-        graph_inputs,
-        graph_outputs,
-    )
-    return render_graph(graph, save_path, graph_name)
+from .visualization_adapter import build_visual_graph
 
 
 class LeappGraph:
@@ -128,24 +102,14 @@ class LeappGraph:
         return pipeline
 
     def visualize(self, save_path, graph_name):
-        if not _visualization_supported():
-            warnings.warn(
-                "Graph visualization requires Python 3.11 or later; "
-                "skipping PNG generation.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-            return
-
-        png_path = _render_visual_graph(
+        graph = build_visual_graph(
             self.nodes,
             self.connections,
             self.feedback_connections,
             self.graph_inputs,
             self.graph_outputs,
-            save_path,
-            graph_name,
         )
+        png_path = render_graph(graph, save_path, graph_name)
         _get_logger().info(f"Graph visualization saved as: {png_path}")
 
     def get_graph_statistics(self):

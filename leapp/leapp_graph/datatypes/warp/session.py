@@ -3,7 +3,14 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
+from warp._src import function_dispatch as warp_function_dispatch
+
 from leapp.utils.logging import _get_logger
+
+
+def inside_native_warp_call() -> bool:
+    """Include raw-only covered calls in Warp's CUDA window during suppression."""
+    return warp_function_dispatch._dispatch_state.get()[0]
 
 
 class WarpTraceSession:

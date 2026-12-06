@@ -11,8 +11,8 @@ guide for annotating a downstream policy; read [SKILL.md](SKILL.md) for
 that workflow, with API documentation in `docs/source/` and at
 https://nvidia-isaac.github.io/leapp/
 
-Python 3.10+ and PyTorch 2.7.0+. Visualization extras install only on
-3.11+. Environment is a local venv (typically `uv`), never conda.
+Python 3.11+ (required by `warp-lang` 1.20) and PyTorch 2.7.0+. Environment
+is a local venv (typically `uv`), never conda.
 
 ## Load this first
 
@@ -122,7 +122,7 @@ use the broader commands when the change spans that area.
 | NumPy tracing | `pytest tests/unit_tests/test_traced_np_array.py tests/unit_tests/test_numpy_compatibility.py tests/unit_tests/test_conversion.py -v` |
 | Annotate / I/O / state | `pytest tests/functional_tests/ -v` |
 | Examples | `pytest tests/test_examples/ -v` |
-| Visualization | `pytest packages/leapp-visualization/tests/ -v` (Python 3.11+) |
+| Visualization | `pytest packages/leapp-visualization/tests/ -v` |
 | Warp runtime build / discovery | `pytest tests/unit_tests/test_warp_runtime.py -v` |
 | Warp tracing | see [Warp guide](references/warp.md) |
 
@@ -185,7 +185,7 @@ python -m pip install -e ".[dev,test,warp-cu13,executorch]"  # with ExecuTorch (
 
 Use Ruff for Python formatting. The pinned development dependency and
 `[tool.ruff]` configuration in `pyproject.toml` set an 88-character line width
-and Python 3.10 compatibility. Run these commands from the repository root
+and Python 3.11 compatibility. Run these commands from the repository root
 after editing Python code and before handing off changes:
 
 ```bash
@@ -285,8 +285,12 @@ User-facing integration recipes belong here, not in this file.
 - Prefer extending `TracedData` once (`_map_structure`, index lowering,
   port preserve/clear) over copying logic into tensor, NumPy, and Warp
   classes. Warp value semantics live on `TracedWpArray`; `WarpPatchBackend`
-  only intercepts (Warp has no `__torch_function__`). Warp launch still
-  needs a raw `wp.array` alias because Warp rejects subclasses. Segment
+  only intercepts. Covered Warp APIs reach `TracedWpArray.__warp_function__`
+  through Warp's native dispatch (`enable_array_function_overrides`), and
+  Warp accepts `wp.array` subclasses, so pass traced carriers to Warp
+  directly; do not reintroduce raw boundary aliases. Retain explicit hooks only
+  for array construction/methods, command replay, and synchronization. Helpers
+  such as `wp.map` reach covered APIs without wrappers. Segment
   lifecycle stays in `warp/session.py`, `warp_op.py`, and
   `warp/warp_segment.py`.
 - Do not invent graph edges for data a node did not publish. Clearing

@@ -41,6 +41,7 @@ Signature
        max_cached_io: int = 5,
        global_patching: bool = True,
        patching=None,
+       warp_source_recovery: str = "auto",
    )
 
 Parameters
@@ -67,13 +68,18 @@ Parameters
 * ``patching`` (sequence[FunctionPatch] | None, optional): User-defined
   replacements for module-level functions that LEAPP cannot otherwise trace.
   Defaults to ``None``.
-
   .. warning::
 
      Disabling ``global_patching`` disables patches that allow traced
      tensors to pass through ``torch.from_numpy()`` and related numpy
      interop functions, and skips definitions supplied through ``patching``.
      Unsupported operations can then become invisible to LEAPP.
+* ``warp_source_recovery`` (str, optional): Whether exported Warp regions
+  retain generated CUDA source so they can be recompiled for a GPU that
+  rejects the packaged code. ``"auto"`` retains it where Warp supports it and
+  otherwise exports that region's binaries only with a warning;
+  ``"required"`` rejects such a region; ``"off"`` always exports binaries
+  only. Defaults to ``"auto"``. See :doc:`/tensor_libraries/warp_limitations`.
 
 User-defined function patches
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -193,9 +199,7 @@ Parameters
 ~~~~~~~~~~
 
 * ``visualize`` (bool, optional): Generate a graph visualization.
-  Defaults to ``True``. Requires Python 3.11 or later; earlier versions
-  emit a warning and skip visualization. On supported Python versions,
-  visualization errors stop compilation.
+  Defaults to ``True``. Visualization errors stop compilation.
 * ``verbose`` (bool | None, optional): Override verbose logging for the
   compile step. ``None`` leaves the current setting unchanged.
 * ``validate`` (bool, optional): Validate exported models against all cached
@@ -224,8 +228,7 @@ The method performs the complete pipeline:
 #. Build connections by analyzing data flow.
 #. Save compiled models to ``{save_path}/{name}/``.
 #. Generate ``{name}.yaml`` with the complete graph description.
-#. Generate ``{name}.png`` if ``visualize=True`` and Python 3.11 or later is
-   running.
+#. Generate ``{name}.png`` if ``visualize=True``.
 #. Log graph statistics.
 
 ``GraphConfigs``

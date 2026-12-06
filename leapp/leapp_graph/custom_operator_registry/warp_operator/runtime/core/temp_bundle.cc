@@ -1,5 +1,7 @@
 #include "temp_bundle.h"
 
+#include "wrpb_archive.h"
+
 #include <cstdlib>
 #include <random>
 #include <stdexcept>
@@ -12,6 +14,63 @@
 #endif
 
 namespace leapp::warp_runtime {
+namespace {
+
+const char* NonEmptyEnv(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr && value[0] != '\0' ? value : nullptr;
+}
+
+}  // namespace
+
+std::filesystem::path PersistentCacheRoot() {
+    namespace fs = std::filesystem;
+    if (const char* dir = NonEmptyEnv("LEAPP_WARP_APIC_CACHE_DIR")) {
+        return fs::path(dir);
+    }
+    if (const char* xdg = NonEmptyEnv("XDG_CACHE_HOME")) {
+        return fs::path(xdg) / "leapp" / "warp-apic";
+    }
+    if (const char* home = NonEmptyEnv("HOME")) {
+        return fs::path(home) / ".cache" / "leapp" / "warp-apic";
+    }
+    return {};
+}
+
+std::optional<std::filesystem::path> ExtractToPersistentCache(const std::string& bundle_sha256,
+                                                              const std::uint8_t* data,
+                                                              std::size_t size) {
+    namespace fs = std::filesystem;
+    const fs::path root = PersistentCacheRoot();
+    const bool valid_key = bundle_sha256.size() == 64 &&
+                           bundle_sha256.find_first_not_of("0123456789abcdef") == std::string::npos;
+    if (root.empty() || !valid_key) {
+        return std::nullopt;
+    }
+    const fs::path dir = root / bundle_sha256;
+    try {
+        fs::create_directories(dir);
+        // Stage under the cache root so each publishing rename stays on one filesystem.
+        TempBundleDir staging(root);
+        ExtractWRPBToDirectory(data, size, staging.path());
+        // Republish every entry on each load so deleted or corrupt files heal.
+        // Per-file renames are atomic, and Warp's guest code is left in place.
+        std::vector<fs::path> files;
+        for (const auto& entry : fs::recursive_directory_iterator(staging.path())) {
+            if (entry.is_regular_file()) {
+                files.push_back(entry.path());
+            }
+        }
+        for (const fs::path& file : files) {
+            const fs::path target = dir / file.lexically_relative(staging.path());
+            fs::create_directories(target.parent_path());
+            fs::rename(file, target);
+        }
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    return dir;
+}
 
 std::filesystem::path EphemeralExtractRoot() {
     namespace fs = std::filesystem;
@@ -30,9 +89,8 @@ std::filesystem::path EphemeralExtractRoot() {
     return fs::temp_directory_path();
 }
 
-TempBundleDir::TempBundleDir() {
+TempBundleDir::TempBundleDir(const std::filesystem::path& root) {
     namespace fs = std::filesystem;
-    const fs::path root = EphemeralExtractRoot();
 #ifdef _WIN32
     std::random_device rd;
     std::uniform_int_distribution<unsigned long long> dist;

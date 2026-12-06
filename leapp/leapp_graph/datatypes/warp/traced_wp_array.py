@@ -62,6 +62,18 @@ register_dtype_codec(
 )
 
 
+def unwrap_non_warp_traced_data(obj: Any) -> Any:
+    """Unwrap Torch/NumPy values while passing native Warp subclasses through."""
+    return TracedData._map_structure(
+        obj,
+        lambda item: (
+            item.data
+            if isinstance(item, TracedData) and not isinstance(item, TracedWpArray)
+            else item
+        ),
+    )
+
+
 class TracedWpArray(wp.array, TracedData):
     """A traced ``wp.array`` subclass that can be class-swapped in place.
 
@@ -151,21 +163,32 @@ class TracedWpArray(wp.array, TracedData):
         args: tuple[Any, ...] = (),
         kwargs: dict[str, Any] | None = None,
     ) -> Any:
-        """Execute an intercepted Warp call with traced-value semantics."""
+        """Execute an intercepted Warp call with traced-value semantics.
+
+        Warp calls this hook natively for covered APIs (``wp.launch``,
+        ``wp.copy``, conversions, ...) when a traced operand participates, and
+        suppresses further overrides while it runs. ``WarpPatchBackend`` calls
+        it directly for public APIs outside Warp's coverage. Operands reach
+        Warp unchanged: Warp accepts ``wp.array`` subclasses, so traced arrays
+        keep their identity, ownership, and gradient descriptors.
+        """
         from ..patching import get_warp_backend
 
         backend = get_warp_backend()
         if backend is None or not backend.installed:
             return NotImplemented
         kwargs = {} if kwargs is None else kwargs
-        qualname = backend.function_qualname(func)
+        if backend.paused:
+            # LEAPP's own bookkeeping calls run natively and are not traced.
+            return func(*args, **kwargs)
+        qualname = f"warp.{func.__qualname__}"
 
         if backend.is_boundary_function(func):
             handled, result = cls._handle_boundary_call(backend, func, args, kwargs)
             if handled:
                 return result
 
-        traced_inputs, call_args, call_kwargs = cls._normalize_and_collect(args, kwargs)
+        traced_inputs = cls._collect_traced_inputs(args, kwargs)
         trace_source = cls._select_trace_source(qualname, traced_inputs)
         segment = backend.resolve_or_begin_warp_segment(trace_source)
 
@@ -173,7 +196,7 @@ class TracedWpArray(wp.array, TracedData):
             backend.record_segment_inputs(segment, qualname, traced_inputs)
 
         with backend.pause_context():
-            result = func(*call_args, **call_kwargs)
+            result = func(*args, **kwargs)
 
         cls._process_post_call_arrays(func, segment, args, kwargs, result, trace_source)
         if segment is not None and getattr(func, "__name__", None) == "launch":
@@ -200,8 +223,8 @@ class TracedWpArray(wp.array, TracedData):
         if backend.is_readback_boundary(func):
             backend.close_warp_segment()
 
-        call_args = TracedData.unwrap_traced_data(args)
-        call_kwargs = TracedData.unwrap_traced_data(kwargs)
+        call_args = unwrap_non_warp_traced_data(args)
+        call_kwargs = unwrap_non_warp_traced_data(kwargs)
         with backend.pause_context():
             if (
                 func.__name__ == "to_torch"
@@ -212,7 +235,7 @@ class TracedWpArray(wp.array, TracedData):
             else:
                 raw = func(*call_args, **call_kwargs)
 
-        if raw is src.data:
+        if raw is src:
             return True, src
         if is_tracable_tensor_type(raw):
             # Keep the caller's Torch object as the owner of the Warp view so
@@ -258,36 +281,39 @@ class TracedWpArray(wp.array, TracedData):
         return values[0]
 
     @classmethod
-    def _normalize_and_collect(
+    def _collect_traced_inputs(
         cls, args: tuple[Any, ...], kwargs: dict[str, Any]
-    ) -> tuple[list["TracedWpArray"], tuple[Any, ...], dict[str, Any]]:
+    ) -> list["TracedWpArray"]:
+        """Collect live traced arrays and shed stale graph provenance.
+
+        Operands are not replaced: Warp accepts ``wp.array`` subclasses, so
+        the call receives the caller's original objects and containers.
+        """
         traced: list[TracedWpArray] = []
-        call_args = cls._normalize_node(args, traced, depth=0)
-        call_kwargs = cls._normalize_node(kwargs, traced, depth=0)
-        return traced, call_args, call_kwargs
+        cls._collect_node(args, traced, depth=0)
+        cls._collect_node(kwargs, traced, depth=0)
+        return traced
 
     @classmethod
-    def _normalize_node(
+    def _collect_node(
         cls, obj: Any, traced: list["TracedWpArray"], *, depth: int
-    ) -> Any:
+    ) -> None:
         cls._validate_scan_depth(depth)
 
         if isinstance(obj, cls):
             if obj.describes_replaced_graph():
                 cls.clear_tracing_state(obj)
-                return obj
-            traced.append(obj)
-            return obj.data
+            else:
+                traced.append(obj)
+            return
         if isinstance(obj, dict):
-            return {
-                key: cls._normalize_node(value, traced, depth=depth + 1)
-                for key, value in obj.items()
-            }
-        if type(obj) in (list, tuple, set, frozenset):
-            return type(obj)(
-                cls._normalize_node(item, traced, depth=depth + 1) for item in obj
-            )
-        return obj
+            values = obj.values()
+        elif type(obj) in (list, tuple, set, frozenset):
+            values = obj
+        else:
+            return
+        for value in values:
+            cls._collect_node(value, traced, depth=depth + 1)
 
     @staticmethod
     def _validate_scan_depth(depth: int) -> None:
@@ -476,14 +502,11 @@ class TracedWpArray(wp.array, TracedData):
     def data(self) -> wp.array:
         """Return an exact ``wp.array`` aliasing this array's memory.
 
-        Warp's launch-time checks compare ``type(value)`` against the concrete
-        array class (e.g. ``type(value) is concrete_array_type(arg_type)`` in
-        ``pack_arg``, ``type(arg) in array_types`` in ``infer_argument_types``),
-        so ``wp.array`` subclasses are rejected. This returns a non-owning raw
-        ``wp.array`` over the same pointer for Warp to consume, leaving this
-        traced object untouched. Mirrors Warp's own ``flatten``/``reshape``/
-        ``view`` aliasing, including the ``_ref`` back-pointer that keeps the
-        owning allocation alive.
+        Part of the shared ``TracedData`` raw-value contract, used by generic
+        unwrapping outside Warp. Warp itself accepts ``wp.array`` subclasses
+        (1.20+), so Warp calls receive the traced carrier, not this alias.
+        Mirrors Warp's own ``flatten``/``reshape``/``view`` aliasing, including
+        the ``_ref`` back-pointer that keeps the owning allocation alive.
         """
         raw = wp.array(
             ptr=self.ptr,
