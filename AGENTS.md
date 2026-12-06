@@ -122,7 +122,7 @@ use the broader commands when the change spans that area.
 | NumPy tracing | `pytest tests/unit_tests/test_traced_np_array.py tests/unit_tests/test_numpy_compatibility.py tests/unit_tests/test_conversion.py -v` |
 | Annotate / I/O / state | `pytest tests/functional_tests/ -v` |
 | Examples | `pytest tests/test_examples/ -v` |
-| Visualization | `pytest packages/leapp-visualization/tests/ -v` (Python 3.11+) |
+| Visualization | `pytest packages/leapp-visualization/tests/ -v` |
 | Warp runtime build / discovery | `pytest tests/unit_tests/test_warp_runtime.py -v` |
 | Warp tracing | see [Warp guide](references/warp.md) |
 

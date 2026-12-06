@@ -199,9 +199,7 @@ Parameters
 ~~~~~~~~~~
 
 * ``visualize`` (bool, optional): Generate a graph visualization.
-  Defaults to ``True``. Requires Python 3.11 or later; earlier versions
-  emit a warning and skip visualization. On supported Python versions,
-  visualization errors stop compilation.
+  Defaults to ``True``. Visualization errors stop compilation.
 * ``verbose`` (bool | None, optional): Override verbose logging for the
   compile step. ``None`` leaves the current setting unchanged.
 * ``validate`` (bool, optional): Validate exported models against all cached
@@ -230,8 +228,7 @@ The method performs the complete pipeline:
 #. Build connections by analyzing data flow.
 #. Save compiled models to ``{save_path}/{name}/``.
 #. Generate ``{name}.yaml`` with the complete graph description.
-#. Generate ``{name}.png`` if ``visualize=True`` and Python 3.11 or later is
-   running.
+#. Generate ``{name}.png`` if ``visualize=True``.
 #. Log graph statistics.
 
 ``GraphConfigs``

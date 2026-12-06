@@ -154,9 +154,8 @@ def compile_graph(
     Dry run is declared once via ``leapp.start(dry_run=True)``; when it is
     active this call skips compile, save, and validation.
 
-    When ``visualize`` is ``True`` on Python 3.11 or later, LEAPP writes
-    a static ``.png`` graph artifact to the graph output
-    directory. Earlier Python versions emit a warning and skip visualization.
+    When ``visualize`` is ``True``, LEAPP writes a static ``.png`` graph
+    artifact to the graph output directory.
     """
     manager = _MANAGER
 

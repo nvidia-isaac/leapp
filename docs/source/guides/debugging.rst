@@ -125,7 +125,7 @@ outputs. Check it for missing inputs or unexpected constants.
 Graph image
 -----------
 
-On Python 3.11+, ``compile_graph(visualize=True)`` also writes a PNG showing
+``compile_graph(visualize=True)`` also writes a PNG showing
 node connections, boundary tensors, and dtypes.
 
 Isolate the failure
