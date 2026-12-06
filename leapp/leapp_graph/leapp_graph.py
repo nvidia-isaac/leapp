@@ -16,8 +16,6 @@
 #
 from collections import Counter
 import os
-import sys
-import warnings
 
 from safetensors.torch import save_file
 
@@ -27,10 +25,6 @@ from leapp.utils.tensor_description import (
 )
 from leapp.utils.shape_contracts import get_shape_contract
 from leapp.utils.logging import _get_logger
-
-
-def _visualization_supported():
-    return sys.version_info >= (3, 11)
 
 
 def _render_visual_graph(
@@ -128,15 +122,6 @@ class LeappGraph:
         return pipeline
 
     def visualize(self, save_path, graph_name):
-        if not _visualization_supported():
-            warnings.warn(
-                "Graph visualization requires Python 3.11 or later; "
-                "skipping PNG generation.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-            return
-
         png_path = _render_visual_graph(
             self.nodes,
             self.connections,

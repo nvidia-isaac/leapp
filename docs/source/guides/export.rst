@@ -187,8 +187,7 @@ program. The YAML ``backend`` field is written as ``pte``. Validation and
 runtime, so they check the program a deployment runs. ExecuTorch programs
 also run from C++ without Python or libtorch.
 
-Install the ``executorch`` extra first (Python 3.11 or newer, since ExecuTorch
-1.6 has no Python 3.10 wheels). It needs PyTorch 2.15, whose PyPI wheels use
+Install the ``executorch`` extra first. It needs PyTorch 2.15, whose PyPI wheels use
 CUDA 13, so with Warp add the ``warp-cu13`` extra in the same command, not
 ``warp-cu12``:
 

@@ -7,7 +7,6 @@ A default ``pip install leapp`` does not install
 
 * Linux
 * a CUDA-capable GPU
-* Python 3.11 or newer
 * ``warp-lang>=1.20.0``
 * ``nvcc`` from the CUDA Toolkit, matching the installed CUDA version
 
@@ -27,8 +26,7 @@ Install the extra that matches the CUDA toolkit on the machine:
 
 These extras also install ``onnxruntime-gpu`` with the matching CUDA and
 cuDNN runtime libraries, including the CUDA execution provider used to
-validate exported ONNX models. Both extras need Python 3.11 or newer, the
-minimum supported by ``warp-lang`` 1.20; on Python 3.10 they install nothing.
+validate exported ONNX models.
 
 Do not install ``cupti-python`` independently. Its major version must match
 the CUDA toolkit's ``libcupti`` major version, or CUPTI initialization

@@ -34,7 +34,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Warp 1.20 requires Python 3.11; core LEAPP still supports 3.10.
           - name: min environment
             python-version: "3.11"
             torch-version: "2.7.0+cu128"

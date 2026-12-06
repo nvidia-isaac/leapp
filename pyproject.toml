@@ -37,7 +37,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -46,19 +45,18 @@ classifiers = [
 # dict in key insertion order is garunteeded in python 3.7+
 # getting the end_lineno for ast nodes is provided in 3.8+
 # __init__subclass__ is provided in 3.6+
-# onnx>=1.19.0 requires python>=3.10
-requires-python = ">=3.10"
+# warp-lang>=1.20 and executorch>=1.6 require python>=3.11
+requires-python = ">=3.11"
 dependencies = [
     "torch>=2.7.0",
     "PyYAML>=6.0",
     "onnx>=1.19.0",
-    "onnxruntime>=1.20.0,<1.24; python_version < '3.11'",
-    "onnxruntime>=1.20.0; python_version >= '3.11'",
+    "onnxruntime>=1.20.0",
     "onnxscript>=0.7.1",
     "safetensors>=0.5.0",
-    # Visualization layout/render deps (Python 3.11+ only; skipped on 3.10).
-    "fast-sugiyama>=0.5.3; python_version >= '3.11'",
-    "Pillow>=10.0.0; python_version >= '3.11'",
+    # Visualization layout/render deps.
+    "fast-sugiyama>=0.5.3",
+    "Pillow>=10.0.0",
 ]
 
 [project.optional-dependencies]
@@ -68,29 +66,27 @@ dev = [
     "flake8",
     "mypy",
 ]
-# ExecuTorch 1.6 ships wheels for Python 3.11 and newer only.
 executorch = [
-    "executorch>=1.6.0; python_version >= '3.11'",
+    "executorch>=1.6.0",
 ]
-# Warp 1.20 (native array overrides) ships wheels for Python 3.11 and newer only.
 test = [
-    "warp-lang>=1.20; python_version >= '3.11'",
+    "warp-lang>=1.20",
     "opencv-python-headless>=4.8",
 ]
 warp-cu12 = [
-    "warp-lang>=1.20; python_version >= '3.11'",
-    "cupti-python>=12.8,<13; sys_platform == 'linux' and python_version >= '3.11'",
-    "onnxruntime-gpu[cuda,cudnn]>=1.20.0,<1.27; python_version >= '3.11'",
+    "warp-lang>=1.20",
+    "cupti-python>=12.8,<13; sys_platform == 'linux'",
+    "onnxruntime-gpu[cuda,cudnn]>=1.20.0,<1.27",
 ]
 warp-cu13 = [
-    "warp-lang>=1.20; python_version >= '3.11'",
-    "cupti-python>=13,<14; sys_platform == 'linux' and python_version >= '3.11'",
-    "onnxruntime-gpu[cuda,cudnn]>=1.27.0; python_version >= '3.11'",
+    "warp-lang>=1.20",
+    "cupti-python>=13,<14; sys_platform == 'linux'",
+    "onnxruntime-gpu[cuda,cudnn]>=1.27.0",
 ]
 
 [tool.ruff]
 required-version = "==0.17.1"
-target-version = "py310"
+target-version = "py311"
 line-length = 88
 include = ["*.py", "*.pyi", "*.ipynb", "scripts/leapp-build-warp-runtime"]
 force-exclude = true

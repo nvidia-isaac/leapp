@@ -11,8 +11,8 @@ guide for annotating a downstream policy; read [SKILL.md](SKILL.md) for
 that workflow, with API documentation in `docs/source/` and at
 https://nvidia-isaac.github.io/leapp/
 
-Python 3.10+ and PyTorch 2.7.0+. Visualization and Warp extras install
-only on 3.11+ (`warp-lang` 1.20 dropped 3.10), so CI's minimum job runs 3.11. Environment is a local venv (typically `uv`), never conda.
+Python 3.11+ (required by `warp-lang` 1.20) and PyTorch 2.7.0+. Environment
+is a local venv (typically `uv`), never conda.
 
 ## Load this first
 
@@ -185,7 +185,7 @@ python -m pip install -e ".[dev,test,warp-cu13,executorch]"  # with ExecuTorch (
 
 Use Ruff for Python formatting. The pinned development dependency and
 `[tool.ruff]` configuration in `pyproject.toml` set an 88-character line width
-and Python 3.10 compatibility. Run these commands from the repository root
+and Python 3.11 compatibility. Run these commands from the repository root
 after editing Python code and before handing off changes:
 
 ```bash
