@@ -228,17 +228,24 @@ class TestBackendImports(unittest.TestCase):
                 )
                 self.assertIn(f"found torch {torch_version}", result.stderr)
 
-        for torch_version in (
+        supported_versions = (
             "2.15.0",
             "2.15.0+cu132",
             "2.15.0.dev20260909+cu132",
             "2.16.0",
-        ):
-            with self.subTest(torch_version=torch_version):
-                result = self._run(
-                    torch_version, "import leapp.backends.executorch_backend"
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
+        )
+        # Reload the module-level guard for each spelling without reloading PyTorch.
+        code = (
+            "import importlib\n"
+            "import leapp.backends.executorch_backend as backend\n"
+            f"for version in {supported_versions!r}:\n"
+            "    torch.__version__ = torch.torch_version.TorchVersion(version)\n"
+            "    importlib.reload(backend)\n"
+            "    print(version)\n"
+        )
+        result = self._run(supported_versions[0], code)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), list(supported_versions))
 
     def test_other_backends_load_on_older_torch(self):
         code = (
