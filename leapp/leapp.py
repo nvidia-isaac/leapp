@@ -213,7 +213,7 @@ def compile_graph(
     _get_logger().info(f"- Internal connections: {internal_connections}")
     _get_logger().info(f"- Total edges: {total_edges}")
 
-    system_info = get_system_info()
+    system_info = get_system_info(manager.get_nodes().values())
     with open(
         os.path.join(manager.get_save_path(), f"{manager.get_graph_name()}.yaml"), "w"
     ) as f:

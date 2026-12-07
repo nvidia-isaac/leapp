@@ -24,7 +24,9 @@ from leapp.utils.logging import _get_logger
 
 
 class NodeManager:
-    def __init__(self, name, model_path, inputs, outputs, parameters):
+    def __init__(
+        self, name, model_path, inputs, outputs, parameters, *, system_info=None
+    ):
         self.name = name
         self.model_path = model_path
         self.input_descriptions = inputs
@@ -36,7 +38,10 @@ class NodeManager:
         )
 
         backend = self._create_backend(parameters["backend"], parameters)
-        backend.load(model_path, parameters["sha256sum"])
+        if parameters["backend"] == "pte":
+            backend.load(model_path, parameters["sha256sum"], system_info=system_info)
+        else:
+            backend.load(model_path, parameters["sha256sum"])
         self.model = backend.compiled_model
 
         self.device = backend.runtime_device
@@ -241,6 +246,7 @@ class InferenceManager:
                 description["inputs"],
                 description["outputs"],
                 description["parameters"],
+                system_info=self.system_info,
             )
             nodes[name] = node
 

@@ -94,7 +94,7 @@ YAML structure
 
    system information:
      leapp version: 0.8.2
-     leapp config version: '1.5'
+     leapp config version: '1.6'
      torch version: 2.9.1+cu128
      python version: 3.12.9
      cuda version: '12.8'
@@ -260,26 +260,9 @@ The ``models`` mapping is deterministically ordered. LEAPP guarantees:
       file, and its hash. A deployment library passes the file to
       ExecuTorch with the program.
 
-   ``delegate``
-      The delegate used to build a ``pte`` node:
-
-      * ``xnnpack``: CPU execution.
-      * ``cuda``: ExecuTorch's CUDA backend.
-      * ``tensorrt``: TensorRT engines with CUDA fallback. Requires
-        Torch-TensorRT's ExecuTorch runtime.
-
-      Both GPU delegates run on the first visible GPU. The ``.pte`` file
-      determines execution; changing this field does not change the program.
-
-   ``torch_version`` and ``executorch_version``
-      Build versions. ``torch_version`` is recorded for ``pt2`` and ``pte``
-      nodes; ``executorch_version`` is recorded for ``pte`` nodes.
-
-   ``torch_tensorrt_version``
-      The Torch-TensorRT build version for a ``tensorrt`` program. Install
-      ``torch_tensorrt[executorch]`` at this version on the deployment machine
-      to obtain the matching TensorRT runtime. For pip, omit any local build
-      suffix such as ``+cu132``.
+   ``torch_version``
+      The PyTorch build version recorded by ``pt2`` nodes. ExecuTorch versions
+      and required delegates are recorded once under ``system information``.
 
 ``pipeline``
 ------------
@@ -331,6 +314,21 @@ be returned or published.
 Export provenance. Use this for debugging compatibility, support reports, and
 reproducibility. The fields describe the export environment and can support
 compatibility checks for LEAPP, PyTorch, Python, CUDA, or OS versions.
+
+ExecuTorch bundles also record these shared fields:
+
+* ``executorch version``: the ExecuTorch build version.
+* ``executorch delegates``: a sorted list of required delegates, such as
+  ``[tensorrt, xnnpack]``. GPU delegates use the first visible GPU.
+* ``torch tensorrt version``: the Torch-TensorRT build version, present only
+  when a model uses the TensorRT delegate. Install
+  ``torch_tensorrt[executorch]`` at this version on the deployment machine.
+  Omit local build suffixes such as ``+cu132`` from pip requirements.
+
+``InferenceManager`` uses these fields to load the required ExecuTorch runtime.
+The compiled ``.pte`` determines each model's actual execution. Older bundles
+with node-level ``delegate`` and version fields remain loadable. Version
+mismatch policies are not enforced here.
 
 Semantic Fields
 ===============

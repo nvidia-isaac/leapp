@@ -324,7 +324,7 @@ GPU node names must satisfy ExecuTorch's data-name rules:
   such as ``aux``.
 
 For TensorRT deployment, install the ``torch_tensorrt[executorch]`` version
-recorded as ``torch_tensorrt_version`` in the YAML. Its runtime pins the
+recorded as ``torch tensorrt version`` under ``system information`` in the YAML. Its runtime pins the
 TensorRT version required by the engines. Omit any local build suffix, such
 as ``+cu132``, from the pip requirement. For example:
 

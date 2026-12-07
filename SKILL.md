@@ -139,6 +139,8 @@ Useful `backend_params` (check the installed implementation):
 
 ExecuTorch needs the `executorch` extra and PyTorch 2.15. With Warp, use `warp-cu13`; `warp-cu12` is incompatible.
 The TensorRT delegate also needs `"torch_tensorrt[executorch]>=2.15.0"`.
+Generated YAML records ExecuTorch versions and required delegates once under `system information`.
+For deployment, match its `torch tensorrt version`; model parameters retain artifact paths and checksums.
 
 An unchanged input that no GPU operator reads stays in host memory.
 CUDA-backend slices such as `x[:, ::2]` or `x[:, 0]` copy through host memory on each call.

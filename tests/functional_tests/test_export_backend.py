@@ -2231,13 +2231,25 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 with open(
                     os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
                 ) as f:
-                    parameters = yaml.safe_load(f)["models"][funcA.__name__][
-                        "parameters"
-                    ]
+                    bundle = yaml.safe_load(f)
+                parameters = bundle["models"][funcA.__name__]["parameters"]
+                system_info = bundle["system information"]
                 self.assertEqual(parameters["backend"], "pte")
-                self.assertEqual(parameters["delegate"], delegate)
+                self.assertTrue(
+                    {
+                        "delegate",
+                        "torch_version",
+                        "executorch_version",
+                        "torch_tensorrt_version",
+                    }.isdisjoint(parameters)
+                )
+                self.assertEqual(system_info["executorch delegates"], [delegate])
                 self.assertEqual(
-                    "torch_tensorrt_version" in parameters, delegate == "tensorrt"
+                    system_info["executorch version"],
+                    importlib.metadata.version("executorch"),
+                )
+                self.assertEqual(
+                    "torch tensorrt version" in system_info, delegate == "tensorrt"
                 )
                 # TensorRT takes this whole graph, so only the CUDA backend
                 # writes a .ptd, and an earlier case's file must not be recorded.
@@ -2279,6 +2291,24 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 self.assertEqual(
                     torch.device(manager.nodes[funcA.__name__].device).type, device
                 )
+                # Older node-level metadata must remain loadable.
+                legacy = copy.deepcopy(bundle)
+                legacy_parameters = legacy["models"][funcA.__name__]["parameters"]
+                legacy_system = legacy["system information"]
+                legacy_system.pop("executorch delegates")
+                legacy_parameters["delegate"] = delegate
+                legacy_parameters["executorch_version"] = legacy_system.pop(
+                    "executorch version"
+                )
+                if "torch tensorrt version" in legacy_system:
+                    legacy_parameters["torch_tensorrt_version"] = legacy_system.pop(
+                        "torch tensorrt version"
+                    )
+                legacy_system["leapp config version"] = "1.5"
+                legacy_path = os.path.join(self.TEST_GRAPH_NAME, "legacy.yaml")
+                with open(legacy_path, "w") as stream:
+                    yaml.safe_dump(legacy, stream)
+                legacy_manager = leapp.InferenceManager(legacy_path)
                 (output_key,) = manager.outputs
                 # Two calls, so a program that returns its first result fails.
                 for _ in range(2):
@@ -2291,6 +2321,10 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     torch.testing.assert_close(
                         actual.cpu(), fresh.cpu() @ weight, rtol=1e-4, atol=1e-5
                     )
+                    legacy_actual = legacy_manager.run_policy(
+                        {f"{funcA.__name__}/inputA": fresh}
+                    )[output_key]
+                    torch.testing.assert_close(legacy_actual, actual)
 
         # Tracing exposes an input write through the output, without copyback or
         # an extra mutation output. Use distinct inputs to expose frozen values.
@@ -2351,7 +2385,9 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         os.makedirs(self.TEST_GRAPH_NAME, exist_ok=True)
         path, _, checksum = backend.save(self.TEST_GRAPH_NAME)
         loader = ExecuTorchExportBackend(None, backend.get_backend_metadata())
-        loader.load(path, checksum)
+        loader.load(
+            path, checksum, system_info={"executorch delegates": [backend.delegate]}
+        )
         return loader.compiled_model, path
 
     @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
@@ -3227,12 +3263,11 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     specs = {spec.key: spec.value for spec in engine.compile_specs}
                     self.assertEqual(specs["use_cuda_graphs"], b"1")
                 with open(yaml_path) as f:
-                    parameters = yaml.safe_load(f)["models"][funcS.__name__][
-                        "parameters"
-                    ]
+                    bundle = yaml.safe_load(f)
+                parameters = bundle["models"][funcS.__name__]["parameters"]
                 self.assertEqual(parameters["data_path"], f"{funcS.__name__}.ptd")
                 self.assertEqual(
-                    parameters["torch_tensorrt_version"],
+                    bundle["system information"]["torch tensorrt version"],
                     importlib.metadata.version("torch_tensorrt"),
                 )
                 # save() copies the whole program folder, which must not hold the
@@ -3285,7 +3320,12 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         def funcF(inputF: torch.Tensor):
             return inputF * 2 + 1
 
+        @annotate.method(export_with="executorch")
+        def cpu_node(obs: torch.Tensor):
+            return obs + 1
+
         leapp.start(name=self.TEST_GRAPH_NAME)
+        cpu_node(torch.ones(3))
         funcP(torch.arange(5, dtype=torch.float32, device="cuda"))
         funcD(torch.ones(3, dtype=torch.float64, device="cuda"))
         funcF(torch.ones(3, device="cuda"))
@@ -3295,7 +3335,12 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         ) as build:
             self.assertEqual(
                 leapp.compile_graph(visualize=False, validate=True),
-                {funcP.__name__: True, funcD.__name__: True, funcF.__name__: True},
+                {
+                    cpu_node.__name__: True,
+                    funcP.__name__: True,
+                    funcD.__name__: True,
+                    funcF.__name__: True,
+                },
             )
         # funcP sets no options, so it gets LEAPP's own settings.
         defaults = ("min_block_size", "fallback_pytorch_plugin_ops", "disable_tf32")
@@ -3307,8 +3352,13 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 "disable_tf32": True,
             },
         )
-        outputs = leapp.InferenceManager(yaml_path).run_policy(
+        manager = leapp.InferenceManager(yaml_path)
+        self.assertEqual(
+            manager.system_info["executorch delegates"], ["tensorrt", "xnnpack"]
+        )
+        outputs = manager.run_policy(
             {
+                "cpu_node/obs": torch.ones(3),
                 f"{funcP.__name__}/inputP": torch.tensor(
                     [1.0, 10, 100, 1000, 10000], device="cuda"
                 ),
@@ -3319,6 +3369,7 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
             }
         )
         by_node = {key.split("/")[0]: value for key, value in outputs.items()}
+        torch.testing.assert_close(by_node["cpu_node"].cpu(), torch.full((3,), 2.0))
         self.assertEqual(by_node[funcP.__name__].tolist(), [10001, 0, 110, 0, 1000, 0])
         self.assertEqual(by_node[funcD.__name__].dtype, torch.float64)
         self.assertEqual(by_node[funcD.__name__].tolist(), [5.0, 5.0, 5.0])
@@ -3331,27 +3382,18 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         ):
             leapp.InferenceManager(yaml_path)
 
-        # Fresh-process loading must register the TensorRT runtime itself.
-        with open(yaml_path) as f:
-            sha256sum = yaml.safe_load(f)["models"][funcF.__name__]["parameters"][
-                "sha256sum"
-            ]
+        # Fresh-process YAML loading must register the bundle's TensorRT runtime.
         loaded = subprocess.run(
             [
                 sys.executable,
                 "-c",
                 (
-                    "import sys, torch\n"
-                    "from leapp.backends.executorch_backend import "
-                    "ExecuTorchExportBackend\n"
-                    "backend = ExecuTorchExportBackend(None, "
-                    "{'delegate': 'tensorrt'})\n"
-                    "backend.load(sys.argv[1], sys.argv[2])\n"
+                    "import sys, torch, leapp\n"
+                    "manager = leapp.InferenceManager(sys.argv[1])\n"
                     "x = torch.full((3,), 2.0, device='cuda')\n"
-                    "print(backend.compiled_model(x)[0].tolist())"
+                    "print(manager.nodes['funcF'](x).tolist())"
                 ),
-                os.path.join(self.TEST_GRAPH_NAME, f"{funcF.__name__}.pte"),
-                sha256sum,
+                yaml_path,
             ],
             capture_output=True,
             text=True,

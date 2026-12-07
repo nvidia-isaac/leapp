@@ -8,7 +8,6 @@ import inspect
 import os
 import shutil
 import tempfile
-from importlib.metadata import version
 from typing import Tuple
 
 import torch
@@ -243,15 +242,7 @@ class ExecuTorchExportBackend(ExportBackend):
         self._program_data = None
 
     def get_backend_metadata(self):
-        metadata = {
-            "torch_version": str(torch.__version__),
-            "executorch_version": version("executorch"),
-            "delegate": self.delegate,
-        }
-        if self.delegate == "tensorrt":
-            # An engine loads only with the TensorRT it was built with, which the
-            # ExecuTorch runtime of this Torch-TensorRT version pins.
-            metadata["torch_tensorrt_version"] = version("torch_tensorrt")
+        metadata = {}
         if self.data_path is not None:
             metadata["data_path"] = os.path.basename(self.data_path)
             _, metadata["data_sha256sum"] = self._verify_model_location_and_get_hash(
@@ -628,9 +619,17 @@ class ExecuTorchExportBackend(ExportBackend):
         md5sum, sha256sum = self._verify_model_location_and_get_hash(path)
         return path, md5sum, sha256sum
 
-    def load(self, model_path: str, sha256sum: str):
-        if self.delegate == "tensorrt":
-            _import_tensorrt_runtime(self.backend_params.get("torch_tensorrt_version"))
+    def load(self, model_path: str, sha256sum: str, *, system_info=None):
+        system_info = system_info or {}
+        # Older bundles stored one delegate and its build version on each node.
+        delegates = system_info.get("executorch delegates", [self.delegate])
+        if "tensorrt" in delegates:
+            _import_tensorrt_runtime(
+                system_info.get(
+                    "torch tensorrt version",
+                    self.backend_params.get("torch_tensorrt_version"),
+                )
+            )
         data_path = None
         checks = [(model_path, sha256sum)]
         # The CUDA backend keeps the weights in the .ptd, so it is checked too.
@@ -651,7 +650,7 @@ class ExecuTorchExportBackend(ExportBackend):
         self.compiled_model = ExecuTorchProgram(
             model_path,
             data_path,
-            cuda=self.delegate in GPU_DELEGATES,
+            cuda=any(delegate in GPU_DELEGATES for delegate in delegates),
         )
         # Like the TorchScript and torch.export backends, so the nodes of a
         # pipeline share one device; the program moves inputs and outputs as it

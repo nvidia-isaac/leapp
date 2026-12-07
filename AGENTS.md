@@ -261,6 +261,10 @@ do not add a blanket Linux build gate. Windows builds require
 
 Commits must be DCO signed (`git commit -s`). See `CONTRIBUTING.md`.
 
+ExecuTorch runtime versions and required delegates belong in YAML
+`system information`; keep model paths and data-file checksums on nodes.
+Preserve loading of older bundles with node-level delegate/version metadata.
+
 ## Version bump
 
 Keep these in lockstep: `leapp/__init__.py` (`__version__`),
