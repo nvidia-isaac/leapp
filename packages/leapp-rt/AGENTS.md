@@ -225,8 +225,9 @@ decides which defaults a node takes. `ort.tensorrt.*` reaches both engines
 without the prefix or translation, so native takes ORT's names
 (`trt_fp16_enable`) and Triton its own (`precision_mode`).
 
-ONNX nodes on CUDA default to TensorRT. `engines::tensorrt_cache_defaults`
-caches engines in `<bundle dir>/leapp-cache/<node>/tensorrt` and clears them
+ONNX nodes on CUDA default to the CUDA provider. With `execution_provider: tensorrt`,
+`engines::tensorrt_cache_defaults` caches engines in
+`<bundle dir>/leapp-cache/<node>/tensorrt` and clears them
 when the `MODEL.txt` key for the model's files changes, because ONNX Runtime
 names engines without hashing weights. Native backends get the node's folder as
 `LoadContext::cache_directory`. Tests that don't exercise TensorRT set

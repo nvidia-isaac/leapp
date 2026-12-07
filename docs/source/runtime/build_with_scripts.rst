@@ -40,8 +40,9 @@ Set the SDK environment variables before building:
   ``build-runtime`` and ``consumer`` and set ``TRITON_ROOT`` to the
   matching Triton SDK.
 * ``--cuda`` adds the ONNX CUDA provider. For the Triton engine, it also
-  packages the TensorRT provider and plugins from the Triton SDK. For the
-  native engine, follow the :ref:`ONNX TensorRT setup <onnx-tensorrt-provider>`.
+  packages the TensorRT provider and plugins from the Triton SDK. To opt into
+  TensorRT on the native engine, follow the
+  :ref:`ONNX TensorRT setup <onnx-tensorrt-provider>`.
 * ``--glibc`` is the oldest glibc on the deployment hosts: ``2.39`` for
   Ubuntu 24.04 and JetPack 7.
 * Output goes to ``target/packaging``, and the channel to its ``channel/``

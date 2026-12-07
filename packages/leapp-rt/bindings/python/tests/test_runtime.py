@@ -22,7 +22,7 @@ ENGINE = os.environ.get("LEAPP_TEST_ENGINE", "triton")
 
 def open_session(name="feedback", device="cpu", **options):
     options.setdefault("engine", ENGINE)
-    # These tests don't exercise TensorRT, the default for ONNX nodes on CUDA.
+    # Keep these CUDA tests independent of TensorRT.
     if device.startswith("cuda"):
         options.setdefault("options", {"execution_provider": "cuda"})
     return lr.Session.open(

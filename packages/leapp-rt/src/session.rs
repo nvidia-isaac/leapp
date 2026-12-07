@@ -64,8 +64,8 @@ pub struct SessionOptions {
     /// backend defines are rejected.
     pub options: HashMap<String, String>,
     /// Options by bundle node name, interpreted by that node's backend. Keys are
-    /// `name` or `namespace.name`. ONNX nodes accept `execution_provider` (`cuda`
-    /// or `tensorrt`), plus ONNX Runtime provider options under `ort.tensorrt.`
+    /// `name` or `namespace.name`. ONNX nodes on a GPU accept `execution_provider`
+    /// (`cuda` by default or `tensorrt`), plus provider options under `ort.tensorrt.`
     /// and `ort.cuda.`. See documentation for supported options.
     pub node_options: HashMap<String, HashMap<String, String>>,
     /// Node names whose backend captures their first run as a CUDA graph and

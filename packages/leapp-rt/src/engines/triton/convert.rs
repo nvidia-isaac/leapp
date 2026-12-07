@@ -30,9 +30,9 @@ use std::{
 
 const MODEL_VERSION: i64 = 1;
 
-/// Selects the TensorRT accelerator for ONNX nodes on CUDA unless
-/// `execution_provider: cuda` keeps ONNX Runtime's CUDA provider. As in native
-/// execution, nodes take `SessionOptions::options` under their own keys,
+/// Selects the TensorRT accelerator for ONNX nodes on CUDA with
+/// `execution_provider: tensorrt`. As in native execution, nodes take
+/// `SessionOptions::options` under their own keys,
 /// `ort.tensorrt.*` keys pass through without the prefix and override the engine
 /// cache defaults, and the default cache folder is created here.
 pub(super) fn configure_tensorrt(
@@ -46,9 +46,7 @@ pub(super) fn configure_tensorrt(
     for ((node, spec), model) in bundle.0.description.models.iter().zip(&mut pipeline.models) {
         let parameters = crate::engines::native::backends::node_options(spec, options, node);
         if spec.parameters.backend != "onnx"
-            || parameters
-                .get("execution_provider")
-                .is_some_and(|provider| provider == "cuda")
+            || parameters.get("execution_provider").map(String::as_str) != Some("tensorrt")
         {
             continue;
         }

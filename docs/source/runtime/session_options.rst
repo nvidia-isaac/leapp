@@ -131,14 +131,14 @@ ONNX node options require CUDA execution:
    * - Key
      - Behavior
    * - ``execution_provider``
-     - ``tensorrt`` (default) or ``cuda``. TensorRT falls back to the CUDA
-       provider for operations it does not run and requires its libraries; see
-       :doc:`installation`. ``cuda`` uses the CUDA provider alone; select it for
-       a node when TensorRT can't build an engine for it.
+     - ``cuda`` (default) or ``tensorrt``. TensorRT requires the
+       :ref:`TensorRT setup <onnx-tensorrt-provider>` and falls back to the CUDA
+       provider for operations it does not run.
    * - ``ort.tensorrt.<option>``
      - ONNX Runtime TensorRT provider option, such as ``trt_fp16_enable``,
-       forwarded unchanged; requires ``tensorrt``. It overrides the engine cache
-       defaults below.
+       forwarded unchanged. Set ``execution_provider`` to ``tensorrt`` for the
+       node, or in ``SessionOptions.options`` for session-wide TensorRT settings.
+       It overrides the engine cache defaults below.
    * - ``ort.cuda.<option>``
      - ONNX Runtime CUDA provider option, forwarded unchanged. It also applies
        when the CUDA provider is TensorRT's fallback.
@@ -356,8 +356,8 @@ CUDA graph replay reduces repeated launch work for selected nodes. Enable it
 with ``cuda_graph_replay`` using node names, not qualified port names. Two
 backends support replay:
 
-* ONNX nodes, through TensorRT or through the CUDA provider when the node's
-  ``execution_provider`` option is ``cuda``.
+* ONNX nodes, through the default CUDA provider or through TensorRT when the
+  node's ``execution_provider`` option is ``tensorrt``.
 * :ref:`TensorRT engine <runtime-native-tensorrt>` (``trt``) nodes.
 
 An unknown node, another backend, CPU execution, or the Triton engine is

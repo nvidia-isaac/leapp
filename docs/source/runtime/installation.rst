@@ -227,7 +227,8 @@ Use **one** of these sources, matching the method chosen above:
       Build ``trt`` engines with the installed TensorRT release, which
       ``pip show tensorrt-cu13-libs`` prints.
 
-      For ONNX on GPU, see :ref:`onnx-tensorrt-provider`.
+      ONNX on GPU uses the CUDA provider by default. For optional TensorRT
+      acceleration, see :ref:`onnx-tensorrt-provider`.
       Embedded Warp operators need Pixi or manual adapter installation.
 
       The extras are discovered when a session opens and need neither Pixi
@@ -317,7 +318,7 @@ Use **one** of these sources, matching the method chosen above:
          * - ONNX
            - ``onnxruntime/libonnxruntime.so``
            - ONNX Runtime supporting C API 24; CUDA provider and cuDNN for GPU;
-             TensorRT provider for the default GPU execution
+             TensorRT provider if selected
          * - TorchScript (``jit``, ``jit-script``, ``jit-trace``)
            - ``torchscript/libleapp_torchscript.so``
            - CUDA-enabled LibTorch, including for CPU execution
@@ -335,7 +336,9 @@ Use **one** of these sources, matching the method chosen above:
 TensorRT
 --------
 
-**ONNX models.** LEAPP uses TensorRT by default for ONNX on GPU.
+**ONNX models.** LEAPP uses ONNX Runtime's CUDA provider by default on GPU. To
+enable TensorRT, complete the setup for your platform below and set
+``execution_provider`` to ``tensorrt`` in :ref:`runtime-node-options`.
 
 * With **pip on x86-64**, install ``leapp-rt[onnx-cuda]``. The ONNX Runtime 1.32
   GPU wheel includes the provider. Install the matching runtime, plugins, and
@@ -348,8 +351,7 @@ TensorRT
 
 Start your application normally after setup. Reopen any existing Pixi shell once.
 On Jetson, the helper was tested on AGX Thor with JetPack 7.1 and uses a TensorRT
-build outside NVIDIA's JetPack support matrix. To use CUDA instead, set
-``execution_provider`` to ``cuda`` in :ref:`runtime-node-options`.
+build outside NVIDIA's JetPack support matrix.
 
 **Serialized TensorRT engines** (``trt``). On servers, install the ``tensorrt``
 pip extra or ``leapp-backend-tensorrt`` with Pixi. On Jetson AGX Orin and Thor,

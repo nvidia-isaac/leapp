@@ -51,7 +51,7 @@ The core needs no model SDK, CUDA, or Triton. Each backend needs its SDK:
 
   * ONNX Runtime loads its CUDA and TensorRT providers from the directory of
     ``libonnxruntime.so``. They must come from the same ONNX Runtime build.
-  * For pip and Pixi deployments, follow the
+  * To opt into TensorRT in pip and Pixi deployments, follow the
     :ref:`TensorRT instructions for your platform <onnx-tensorrt-provider>`.
 
 * **TensorRT engines:** a TensorRT 10 or 11 SDK with ``include/`` and
