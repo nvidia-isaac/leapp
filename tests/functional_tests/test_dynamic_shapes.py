@@ -1123,36 +1123,51 @@ def test_slice_cannot_silently_narrow_the_exported_domain(dynamic_session):
         )
 
 
-def test_set_semantics_replaces_metadata_but_not_axis_sizes(dynamic_session):
-    """Deferred metadata keeps captured size bounds and cannot add or change them."""
+def test_registered_axis_sizes_survive_metadata_updates(dynamic_session):
+    """Later descriptions may omit or repeat registered sizes but not change them."""
     from leapp import Kind
 
-    with pytest.raises(ValueError, match="axis size declarations"):
-        annotate.set_semantics(
-            "node",
-            inputs=[TensorSemantics("x", axes=[Axis(size=(4, 16, 2))])],
-            allow_unregistered_ports=True,
-        )
     x = annotate.input_tensors(
-        "node", TensorSemantics("x", torch.zeros(8), axes=[Axis(size=(4, 16, 2))])
+        "node",
+        TensorSemantics("x", torch.zeros(2, 8), axes=[None, Axis(size=(4, 16, 2))]),
     )
     annotate.output_tensors("node", {"y": x * 2}, export_with="pt2")
     leapp.stop()
-    with pytest.raises(ValueError, match="axis size declarations"):
-        annotate.set_semantics(
-            "node", inputs=[TensorSemantics("x", axes=[Axis(size=(4, 32, 2))])]
-        )
+    for axes in ([None, Axis(size=(4, 32, 2))], [Axis(size=(1, 4)), None]):
+        with pytest.raises(ValueError, match="size cannot change after the port"):
+            annotate.set_semantics("node", inputs=[TensorSemantics("x", axes=axes)])
     annotate.set_semantics(
         "node",
-        inputs=[
-            TensorSemantics("x", kind=Kind.JOINT_POSITION, axes=[Axis(size=(4, 16, 2))])
-        ],
+        inputs=[TensorSemantics("x", axes=[None, Axis(size=(4, 16, 2))])],
+    )
+    annotate.set_semantics(
+        "node", inputs=[TensorSemantics("x", kind=Kind.JOINT_POSITION)]
     )
     leapp.compile_graph(visualize=False, validate=False)
     port = yaml.safe_load(dynamic_session.read_text())["models"]["node"]["inputs"][0]
-    assert port["shape"] == [-1]
+    assert port["shape"] == [2, -1]
     assert port["kind"] == Kind.JOINT_POSITION.value
-    assert port["axes"] == [{"size": [4, 16, 2]}]
+    assert port["axes"] == [None, {"size": [4, 16, 2]}]
+
+
+def test_predefined_axis_size_applies_at_registration(dynamic_session):
+    """A size declared before the tensor is annotated is traced as variable."""
+    annotate.set_semantics(
+        "node",
+        inputs=[TensorSemantics("x", axes=[None, Axis(size=(4, 32, 2))])],
+        allow_unregistered_ports=True,
+    )
+    x = annotate.input_tensors("node", {"x": torch.zeros(2, 8)})
+    pairs = x.reshape(2, x.shape[1] // 2, 2).sum(dim=-1)
+    annotate.output_tensors("node", {"pairs": pairs}, export_with="pt2")
+    leapp.stop()
+    graph = _MANAGER.nodes["node"].graph
+    assert any(n.op == "call_method" and n.target == "size" for n in graph.nodes)
+    leapp.compile_graph(visualize=False, validate=False)
+    node = yaml.safe_load(dynamic_session.read_text())["models"]["node"]
+    assert node["inputs"][0]["shape"] == [2, -1]
+    assert node["inputs"][0]["axes"] == [None, {"size": [4, 32, 2]}]
+    assert node["outputs"][0]["shape"] == [2, -1]
 
 
 def test_set_semantics_rejects_names_on_inherited_variable_axis(dynamic_session):

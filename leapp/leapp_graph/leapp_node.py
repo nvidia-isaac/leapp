@@ -512,9 +512,10 @@ class LeappNode:
         return io_descriptions
 
     def _record_declared_sizes(self, descriptions, direction):
-        """Keep the capture-time declaration on the port for its size contract.
+        """Fix the port's sizes from its declaration at registration.
 
-        Size bounds are port structure; later metadata updates go only to the
+        The entry may be inline or predeclared with ``set_semantics()``. Size
+        bounds are port structure; later metadata updates go only to the
         node's semantic map and cannot change them. Ports without size
         declarations carry no semantics.
         """

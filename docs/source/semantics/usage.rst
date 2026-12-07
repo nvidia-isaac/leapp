@@ -112,9 +112,11 @@ existence checks until registration and compilation. Semantic fields and known
 shapes still validate immediately.
 
 Variable sizes (``Axis(size=...)``) are part of the port's shape, not its
-metadata. Declare them inline with the tensor during capture. ``set_semantics()``
-must repeat a port's captured size declarations unchanged and cannot add them
-to a predefined port; see :ref:`variable-dimensions`.
+metadata: tracing records size reads according to them. A port's sizes are
+fixed when it is registered, so declare them inline with the tensor or
+predefine them with ``set_semantics()`` before the first annotation of that
+tensor. Later descriptions may omit sizes, which keeps the registered ones, or
+repeat them unchanged; a different size fails. See :ref:`variable-dimensions`.
 
 ``states=[TensorSemantics("memory", kind=Kind.JOINT_POSITION)]`` sets both the
 input and output descriptions for a state named ``memory``.
