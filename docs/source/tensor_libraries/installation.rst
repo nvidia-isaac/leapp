@@ -11,8 +11,8 @@ A default ``pip install leapp`` does not install
 * ``nvcc`` from the CUDA Toolkit, matching the installed CUDA version
 
 Building the native runners additionally requires a C++17 compiler and CMake
-3.18 or newer. CMake downloads matching ONNX Runtime public headers from the
-official NuGet package. For an offline build, set
+3.18 or newer. CMake downloads matching ONNX Runtime C API headers from GitHub.
+For an offline build, set
 ``LEAPP_ONNXRUNTIME_INCLUDE_DIR`` to a local directory containing the public
 headers for the installed ONNX Runtime version, including
 ``onnxruntime_c_api.h``.

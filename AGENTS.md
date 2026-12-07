@@ -252,9 +252,10 @@ The build always produces the ONNX and PT2 adapters together, by default in
 (`--build-dir` overrides it; CI uses that). It must
 never install dependencies: fail clearly when CMake, CUDA `nvcc`, Warp
 native/APIC resources, ONNX Runtime, or PyTorch CMake resources are
-missing. CMake extracts version-matched ONNX Runtime public headers from
-the official NuGet package. `LEAPP_ONNXRUNTIME_INCLUDE_DIR` supplies matching
-local headers for offline builds. Runtime replay is not CUPTI-dependent, so
+missing. CMake downloads version-matched ONNX Runtime public headers;
+keep its header list complete, including `onnxruntime_error_code.h` for
+ONNX Runtime 1.29 and newer. `LEAPP_ONNXRUNTIME_INCLUDE_DIR` supplies
+matching local headers for offline builds. Runtime replay is not CUPTI-dependent, so
 do not add a blanket Linux build gate. Windows builds require
 `LEAPP_WARP_IMPORT_LIBRARY` because the `warp-lang` wheel does not ship
 `warp.lib`.
