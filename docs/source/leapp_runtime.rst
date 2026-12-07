@@ -39,6 +39,19 @@ Use ``InferenceManager`` to:
    native code that executes when loaded or run. The ``.pte`` file determines
    what executes; the YAML delegate field does not restrict it.
 
+Runtime Compatibility Checks
+============================
+
+``InferenceManager`` checks every declared ``system information.hard requirements``
+entry before loading models or allocating node buffers. A missing runtime,
+version mismatch, or unavailable delegate raises one error listing the failures.
+Use the reported runtime versions and installation hints to prepare the machine.
+
+OS, Python, CPU, GPU, PyTorch, and CUDA build differences emit a ``RuntimeWarning``
+and allow loading to continue. They describe the export environment and do not
+establish binary compatibility. See :doc:`generated_configs` for the supported
+hard constraints and legacy-bundle behavior.
+
 Running With Your Own Values
 ============================
 

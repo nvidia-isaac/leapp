@@ -2244,6 +2244,18 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     }.isdisjoint(parameters)
                 )
                 self.assertEqual(system_info["executorch delegates"], [delegate])
+                requirements = system_info["hard requirements"]
+                self.assertEqual(
+                    requirements["executorch version"],
+                    importlib.metadata.version("executorch"),
+                )
+                self.assertEqual(
+                    requirements["executorch delegates"],
+                    ["cuda", "tensorrt"] if delegate == "tensorrt" else [delegate],
+                )
+                self.assertEqual(
+                    requirements.get("cuda available", False), delegate != "xnnpack"
+                )
                 self.assertEqual(
                     system_info["executorch version"],
                     importlib.metadata.version("executorch"),
@@ -2295,6 +2307,7 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 legacy = copy.deepcopy(bundle)
                 legacy_parameters = legacy["models"][funcA.__name__]["parameters"]
                 legacy_system = legacy["system information"]
+                legacy_system.pop("hard requirements")
                 legacy_system.pop("executorch delegates")
                 legacy_parameters["delegate"] = delegate
                 legacy_parameters["executorch_version"] = legacy_system.pop(
@@ -3378,7 +3391,7 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         # Reuse the saved bundle to check the public loader's dependency hint.
         with (
             mock.patch.dict("sys.modules", {"torch_tensorrt_executorch_runtime": None}),
-            self.assertRaisesRegex(ImportError, "pip install"),
+            self.assertRaisesRegex(RuntimeError, "pip install"),
         ):
             leapp.InferenceManager(yaml_path)
 

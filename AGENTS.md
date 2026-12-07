@@ -265,6 +265,11 @@ Commits must be DCO signed (`git commit -s`). See `CONTRIBUTING.md`.
 ExecuTorch runtime versions and required delegates belong in YAML
 `system information`; keep model paths and data-file checksums on nodes.
 Preserve loading of older bundles with node-level delegate/version metadata.
+Explicit `system information.hard requirements` are checked before node loading
+by `leapp/utils/runtime_requirements.py`. Generate requirements only for used
+runtimes; keep descriptive system differences nonblocking. Extend
+`tests/unit_tests/test_inference_validation.py` for checks and use the existing
+config/backend/inference tests for bundle round trips.
 
 ## Version bump
 
