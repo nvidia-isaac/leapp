@@ -6,7 +6,7 @@ LEAPP records Warp regions as `leapp::warp_runner` custom operations, embedding 
 
 ## Set up the export environment
 
-Current export/capture requirements are Linux, Python >=3.11, a CUDA GPU, Warp >=1.20, and a matching CUDA toolkit with `nvcc`. Native builds also need a C++17 compiler (C++20 for PyTorch >=2.13), CMake >=3.18, and network access to download ONNX Runtime headers. Exports retain generated CUDA source so Warp can recompile an incompatible binary for the destination GPU. Kernels must use features supported by that GPU. Verify version-specific requirements before installing.
+Current export/capture requirements are Linux, Python >=3.11, a CUDA GPU, Warp >=1.20, and a matching CUDA toolkit with `nvcc`. Native builds also need a C++17 compiler (C++20 for PyTorch >=2.13) and CMake >=3.18. CMake downloads ONNX Runtime public headers from the official version-matched NuGet package. For an offline build, set `LEAPP_ONNXRUNTIME_INCLUDE_DIR` to a local directory containing the public headers for the installed ONNX Runtime version. Exports retain generated CUDA source so Warp can recompile an incompatible binary for the destination GPU. Kernels must use features supported by that GPU. Verify version-specific requirements before installing.
 
 Use the application's environment and package manager. A default `leapp` installation does not install Warp support. The `executorch` extra conflicts with `warp-cu12`; use `warp-cu13` with it. Select **one** extra matching the CUDA toolkit (not merely the driver's maximum supported CUDA version):
 

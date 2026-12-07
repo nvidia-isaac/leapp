@@ -99,36 +99,47 @@ if(LEAPP_WARP_BUILD_ONNX)
         message(FATAL_ERROR "ONNX Runtime shared library not found: ${ORT_SHARED_LIBRARY}")
     endif()
 
-    set(ORT_INCLUDE_DIR "${CMAKE_BINARY_DIR}/onnxruntime_headers")
-    file(MAKE_DIRECTORY "${ORT_INCLUDE_DIR}")
-    foreach(ORT_HEADER IN ITEMS
-        onnxruntime_c_api.h
-        onnxruntime_ep_c_api.h
-        onnxruntime_error_code.h
-    )
-        set(ORT_HEADER_PATH "${ORT_INCLUDE_DIR}/${ORT_HEADER}")
-        if(NOT EXISTS "${ORT_HEADER_PATH}")
+    set(ORT_INCLUDE_DIR "$ENV{LEAPP_ONNXRUNTIME_INCLUDE_DIR}" CACHE PATH
+        "Directory containing public headers matching the installed ONNX Runtime")
+    if(NOT ORT_INCLUDE_DIR)
+        set(ORT_SDK_DIR "${CMAKE_BINARY_DIR}/onnxruntime_sdk")
+        set(ORT_INCLUDE_DIR "${ORT_SDK_DIR}/build/native/include")
+        if(NOT EXISTS "${ORT_INCLUDE_DIR}/onnxruntime_c_api.h")
+            # ORT's Python wheels omit the C API headers needed by this adapter.
+            # Fetching individual headers from raw.githubusercontent.com/microsoft/
+            # onnxruntime/v<VERSION>/include/onnxruntime/core/session/ returned 404
+            # for CI's ORT 1.26.0. Microsoft's version-matched NuGet release supplies
+            # the complete public header set, including headers split out in newer
+            # versions, without installing its runtime binaries or requiring .NET.
+            # This download runs only for ONNX builds without supplied local headers
+            # (ORT_INCLUDE_DIR / LEAPP_ONNXRUNTIME_INCLUDE_DIR) or extracted headers.
+            # Tradeoff: the whole archive downloads (~132 MB for 1.26.0); only headers
+            # are extracted and the archive is deleted. Return to individual GitHub
+            # downloads once complete, matching headers are available at those URLs
+            # for every ORT version used by CI and both CI build/replay suites pass.
+            # Headers from a different release must not be used to bypass a 404.
+            set(ORT_PACKAGE "${CMAKE_BINARY_DIR}/onnxruntime.nupkg")
             file(DOWNLOAD
-                "https://raw.githubusercontent.com/microsoft/onnxruntime/v${ONNXRUNTIME_VERSION}/include/onnxruntime/core/session/${ORT_HEADER}"
-                "${ORT_HEADER_PATH}"
-                STATUS ORT_HEADER_DOWNLOAD_STATUS
+                "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"
+                "${ORT_PACKAGE}"
+                STATUS ORT_DOWNLOAD_STATUS
                 TLS_VERIFY ON
             )
-            list(GET ORT_HEADER_DOWNLOAD_STATUS 0 ORT_HEADER_DOWNLOAD_CODE)
-            list(GET ORT_HEADER_DOWNLOAD_STATUS 1 ORT_HEADER_DOWNLOAD_MESSAGE)
-            if(NOT ORT_HEADER_DOWNLOAD_CODE EQUAL 0)
-                # Split out of onnxruntime_c_api.h in 1.29; older releases 404.
-                if(ORT_HEADER STREQUAL "onnxruntime_error_code.h")
-                    file(REMOVE "${ORT_HEADER_PATH}")
-                    message(STATUS
-                        "Optional ${ORT_HEADER} is not available for "
-                        "ONNX Runtime ${ONNXRUNTIME_VERSION}; skipping.")
-                else()
-                    message(FATAL_ERROR "Failed to download ${ORT_HEADER}: ${ORT_HEADER_DOWNLOAD_MESSAGE}")
-                endif()
+            list(GET ORT_DOWNLOAD_STATUS 0 ORT_DOWNLOAD_CODE)
+            list(GET ORT_DOWNLOAD_STATUS 1 ORT_DOWNLOAD_MESSAGE)
+            if(NOT ORT_DOWNLOAD_CODE EQUAL 0)
+                message(FATAL_ERROR
+                    "Failed to download ONNX Runtime ${ONNXRUNTIME_VERSION} headers: ${ORT_DOWNLOAD_MESSAGE}. "
+                    "Set LEAPP_ONNXRUNTIME_INCLUDE_DIR to matching local headers for an offline build.")
             endif()
+            file(ARCHIVE_EXTRACT INPUT "${ORT_PACKAGE}" DESTINATION "${ORT_SDK_DIR}"
+                PATTERNS "build/native/include/*")
+            file(REMOVE "${ORT_PACKAGE}")
         endif()
-    endforeach()
+    endif()
+    if(NOT EXISTS "${ORT_INCLUDE_DIR}/onnxruntime_c_api.h")
+        message(FATAL_ERROR "ONNX Runtime C API header not found in ${ORT_INCLUDE_DIR}")
+    endif()
 
     add_library(leapp_wrp_onnx_custom_op SHARED onnx/ort_wrp_runner_op.cc)
     target_include_directories(leapp_wrp_onnx_custom_op PRIVATE "${ORT_INCLUDE_DIR}")
