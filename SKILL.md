@@ -115,7 +115,7 @@ Select per node through `export_with` on `output_tensors()` or `method()`. LEAPP
 | `"jit"`, `"jit-script"` | TorchScript scripting → `.pt` | A TorchScript target or an alternative when ONNX lowering is unsupported. Both names select the same backend. |
 | `"jit-trace"` | TorchScript tracing → `.pt` | Scripting cannot handle the captured graph; requires representative input and execution-path coverage. |
 | `"pt2"`, `"exported-program"` | `torch.export` → `.pt2` | A requested ExportedProgram target or a compatible modern PyTorch runtime; supports Warp with its runtime adapter. Both names select the same backend. |
-| `"executorch"` | `torch.export` and ExecuTorch → `.pte` (the CUDA backend adds a `.ptd`) | Deployment without Python or libtorch, on the CPU (XNNPACK) or an NVIDIA GPU (CUDA backend). Needs the `executorch` extra (not combinable with `warp-cu12`). |
+| `"executorch"`, `"pte"` | `torch.export` and ExecuTorch → `.pte` (the CUDA backend adds a `.ptd`) | CPU (XNNPACK) or NVIDIA GPU (CUDA or TensorRT) deployment without Python or libtorch. See the ExecuTorch requirements below. |
 | `None` | No compilation; optionally reference an existing model | Deliberate external/prebuilt model integration or an explicitly incomplete placeholder. Not an export-success fallback. |
 
 Variable sizes (`Axis(size=...)`) export with `onnx`, `onnx-torchscript`, `pt2`, and `executorch`, not `jit`/`jit-trace`.
@@ -132,8 +132,19 @@ Useful `backend_params` (check the installed implementation):
 
 - Both ONNX paths: `opset_version`, `report`; Dynamo also `verify`, `optimize`; legacy ONNX also `prescript`.
 - PT2: `strict` controls `torch.export`, distinct from `compile_graph(strict=True)` validation.
-- ExecuTorch: `delegate` (`"xnnpack"` or `"cuda"`), `device_io` (CUDA only, default `True`: inputs and outputs stay in GPU memory, except an input returned unchanged that no CUDA operator reads; an output that is a non-row-block slice such as `x[:, ::2]` or `x[:, 0]` is copied through host memory on every call), and `strict` as for PT2.
+- ExecuTorch: `delegate` selects `"xnnpack"`, `"cuda"` or `"tensorrt"`; `strict` works as for PT2.
+  `device_io=True` keeps GPU inputs and outputs in device memory, subject to the copy exceptions below.
+  `tensorrt_options` passes named settings to `torch_tensorrt.dynamo.compile`; use `{"truncate_double": True}` for float64.
 - `None`: `{"model_path": "/path/model.onnx", "copy_original_model": True}` references/copies an existing `.onnx`, `.pt`, or `.pt2`. Verify its I/O contract and runtime execution.
+
+ExecuTorch needs the `executorch` extra and PyTorch 2.15. With Warp, use `warp-cu13`; `warp-cu12` is incompatible.
+The TensorRT delegate also needs `"torch_tensorrt[executorch]>=2.15.0"`.
+Generated YAML records ExecuTorch versions and required delegates once under `system information`.
+For deployment, match its `torch tensorrt version`; model parameters retain artifact paths and checksums.
+
+An unchanged input that no GPU operator reads stays in host memory.
+CUDA-backend slices such as `x[:, ::2]` or `x[:, 0]` copy through host memory on each call.
+See the [ExecuTorch guide](https://nvidia-isaac.github.io/leapp/guides/export.html#executorch-export) for deployment requirements and restrictions.
 
 Choose opset and optimizations for the actual runtime. Disabling validation, `skip_validation=True`, dry-run, or `non_traced` is diagnostic only, not evidence of a working export.
 

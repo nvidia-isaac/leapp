@@ -4,6 +4,8 @@
 
 The Python package and import name are `leapp`: install with `pip install leapp` and use `import leapp`. LEAPP requires Python 3.11+ and PyTorch 2.7.0+.
 
+ExecuTorch export needs `pip install "leapp[executorch]"` and PyTorch 2.15.
+
 One exported ONNX, TorchScript, PT2, or ExecuTorch model can span existing helper functions, class methods, and multiple input call sites. Separate models are optional. Capture supports PyTorch and supported NumPy operations, including conversions between them. Warp kernel regions require an additional runtime adapter.
 
 LEAPP is a standalone library with ecosystem integrations, including Isaac Lab and Isaac ROS Deploy. Its Python `InferenceManager` provides bundle replay; exported artifacts can also run in compatible backend runtimes, including C++ applications. Runtime operator support and any custom adapters must match the export.

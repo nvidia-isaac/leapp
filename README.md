@@ -25,6 +25,7 @@ pip install leapp
 ```
 
 Requires Python 3.11+ and PyTorch 2.7.0+.
+For ExecuTorch export, install `leapp[executorch]` with PyTorch 2.15.
 
 This example exports NumPy preprocessing, a small PyTorch policy, and action scaling and clipping together:
 
