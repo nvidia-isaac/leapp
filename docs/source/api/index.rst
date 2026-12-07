@@ -314,7 +314,7 @@ Output YAML structure
      torch version: "2.7.0+cu126"
      warp version: null
      leapp version: "0.8.2"
-     leapp config version: "1.6"
+     leapp config version: "1.5"
      cuda version: "12.6"
      os: Linux
 

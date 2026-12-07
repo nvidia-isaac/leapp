@@ -94,7 +94,7 @@ YAML structure
 
    system information:
      leapp version: 0.8.2
-     leapp config version: '1.6'
+     leapp config version: '1.5'
      torch version: 2.9.1+cu128
      python version: 3.12.9
      cuda version: '12.8'

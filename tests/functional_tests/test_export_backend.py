@@ -2304,7 +2304,7 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     legacy_parameters["torch_tensorrt_version"] = legacy_system.pop(
                         "torch tensorrt version"
                     )
-                legacy_system["leapp config version"] = "1.5"
+                legacy_system["leapp config version"] = "1.4"
                 legacy_path = os.path.join(self.TEST_GRAPH_NAME, "legacy.yaml")
                 with open(legacy_path, "w") as stream:
                     yaml.safe_dump(legacy, stream)
