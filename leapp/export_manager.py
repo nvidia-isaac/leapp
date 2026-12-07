@@ -320,7 +320,7 @@ class ExportManager:
             # last declaration wins.
             reentry_semantics = {}
             for name, semantics in metadata.items():
-                if name in traced_tensors_node.trimmed_inputs:
+                if name in traced_tensors_node.trimmed_ports["inputs"]:
                     continue
                 port = traced_tensors_node.get_io_description_by_name(
                     name, traced_tensors_node.inputs

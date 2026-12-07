@@ -849,6 +849,34 @@ def test_visualization_reads_current_node_semantics():
     assert node.inputs[0].semantics is None
 
 
+def test_semantics_for_buffer_states_baked_as_constants_are_ignored(semantic_session):
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("h", torch.zeros(3))
+
+        def forward(self, observation):
+            return observation + self.h
+
+    model = Model()
+    state = TensorSemantics("h", kind=Kind.JOINT_POSITION)
+    observation = leapp.annotate.input_tensors("policy", {"obs": torch.ones(3)})
+    leapp.annotate.set_semantics(
+        "policy", states=[state], allow_unregistered_ports=True
+    )
+    leapp.annotate.module("policy", model)
+    leapp.annotate.output_tensors(
+        "policy", {"action": model(observation)}, export_with="jit"
+    )
+    leapp.stop()
+    leapp.annotate.set_semantics("policy", states=[state])
+    assert leapp.compile_graph(visualize=False)
+    path = semantic_session / "semantics.yaml"
+    description = yaml.safe_load(path.read_text())["models"]["policy"]
+    assert [port["name"] for port in description["inputs"]] == ["obs"]
+    assert [port["name"] for port in description["outputs"]] == ["action"]
+
+
 def test_semantics_for_baked_module_buffers_remain_in_store(semantic_session):
     class Normalizer(torch.nn.Module):
         def __init__(self):
@@ -893,7 +921,9 @@ def test_semantics_for_baked_module_buffers_remain_in_store(semantic_session):
 def test_pruned_input_name_does_not_bypass_output_validation(value):
     node = LeappNode("policy")
     node.add_output("mean", "mean", torch.zeros(2))
-    node.trimmed_inputs.add("mean")
+    # A baked buffer state is removed in both directions.
+    for removed in node.trimmed_ports.values():
+        removed.add("mean")
     node.validate_input_and_update_sources("mean", "mean", value)
     with pytest.raises(Exception, match="description has changed"):
         node.reentry_validate_outputs({"mean": value})
@@ -916,8 +946,9 @@ def test_semantic_reentry_skips_pruned_inputs(semantic_session):
     assert [port.name for port in node.inputs] == ["state"]
     assert set(node._semantics["inputs"]) == {"state", "unused"}
     assert _node_port_semantics(node, "inputs") == {"kind": Kind.JOINT_VELOCITY}
-    with pytest.raises(ValueError, match="Invalid input port name 'unused'"):
-        leapp.annotate.set_semantics("policy", inputs=[TensorSemantics("unused")])
+    # Removed ports are skipped, as for inline semantics on re-entry.
+    leapp.annotate.set_semantics("policy", inputs=[TensorSemantics("unused")])
+    assert set(node._semantics["inputs"]) == {"state", "unused"}
     leapp.stop()
     assert leapp.compile_graph(visualize=False)
     path = semantic_session / "semantics.yaml"

@@ -96,8 +96,9 @@ class LeappNode:
         self._semantics = {"inputs": {}, "outputs": {}}
         self.input_formats = []
         self.output_formats = []
-        # trimmed inputs are inputs that are not used in the computation or directly returned as output
-        self.trimmed_inputs = set()
+        # Names of ports removed after registration, by direction: unused or
+        # pruned inputs, and buffer states baked as constants (both directions).
+        self.trimmed_ports = {"inputs": set(), "outputs": set()}
         # Ports with axis size declarations by (is_input, alias); kept after
         # pruning so a re-entry still checks a pruned input's sizes.
         self._declared_ports = {}
@@ -365,6 +366,8 @@ class LeappNode:
                 if not isinstance(name, str) or not name.strip():
                     raise ValueError("TensorSemantics requires a non-empty port name")
                 port = self.get_io_description_by_name(name, getattr(self, direction))
+                if port is None and name in self.trimmed_ports[direction]:
+                    continue
                 if not allow_unregistered_ports and port is None:
                     raise ValueError(
                         f"Invalid {direction[:-1]} port name {name!r} for node {self.name!r}. "
@@ -464,9 +467,7 @@ class LeappNode:
         for direction, entries in self._semantics.items():
             ports = getattr(self, direction)
             names = {name for port in ports for name in port.declared_names}
-            if direction == "inputs":
-                names.update(self.trimmed_inputs)
-            unresolved = entries.keys() - names
+            unresolved = entries.keys() - names - self.trimmed_ports[direction]
             if unresolved:
                 raise ValueError(
                     f"Unresolved {direction} semantics in '{self.name}': {sorted(unresolved)}"
@@ -570,7 +571,7 @@ class LeappNode:
                 )
             if (
                 current_io_list is self.inputs
-                and io_description.name_str in self.trimmed_inputs
+                and io_description.name_str in self.trimmed_ports["inputs"]
             ):
                 # we skip validation for inputs that are not used in the model
                 continue

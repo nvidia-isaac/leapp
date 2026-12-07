@@ -523,6 +523,7 @@ Annotations
   if needed, without adding executable ports. Unresolved names fail compilation.
 * ``states`` describes both state ports; both must exist unless predefinition
   is enabled. Use ``state_tensors()`` and ``update_state()`` to create feedback.
+  Semantics for a module buffer baked as a constant are ignored.
 * Each valid call replaces the full description of supplied ports, clearing
   omitted fields and preserving other ports. Inline annotations share this store
   and replacement policy.

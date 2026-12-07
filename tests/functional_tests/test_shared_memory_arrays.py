@@ -582,7 +582,7 @@ class TestPersistentAliasAttachment(WarpTestCase, LEAPPFunctionalTestBase):
             "the Warp runner did not survive pruning",
         )
         self.assertEqual(
-            node.trimmed_inputs,
+            node.trimmed_ports["inputs"],
             set(),
             "a declared alias produced a port nothing consumed",
         )
@@ -659,7 +659,7 @@ class TestPersistentAliasAttachment(WarpTestCase, LEAPPFunctionalTestBase):
             "the Warp runner did not survive pruning",
         )
         self.assertEqual(
-            node.trimmed_inputs,
+            node.trimmed_ports["inputs"],
             set(),
             "a declared alias produced a port nothing consumed",
         )

@@ -311,7 +311,9 @@ registered; see :ref:`variable-sizes-declaration`.
 input and output descriptions for a state named ``memory``.
 ``state_tensors()`` can create a node, including one with only recurrent inputs.
 State feedback still requires ``update_state()`` and finalization through
-``output_tensors()``.
+``output_tensors()``. A module buffer that is not changed during capture is
+baked into the model as a constant, and any semantics for its name are ignored
+in both directions.
 
 Each call replaces the full description of the ports it names. Make all changes
 before ``compile_graph()``; later changes do not update saved artifacts.

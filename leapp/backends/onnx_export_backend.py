@@ -133,7 +133,7 @@ class ONNXExportBackend(ExportBackend):
                 f"These inputs were unused or became constants. Updating node to match."
             )
             # Track trimmed inputs
-            self.node_context.trimmed_inputs.update(removed_inputs)
+            self.node_context.trimmed_ports["inputs"].update(removed_inputs)
 
             # Filter inputs to only keep actual ONNX inputs (preserving order)
             self.node_context.inputs = [
