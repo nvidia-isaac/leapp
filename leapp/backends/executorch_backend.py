@@ -56,11 +56,8 @@ def _import_executorch():
 
 
 def _import_tensorrt_runtime(torch_tensorrt_version=None):
-    # The runtime registers the TensorRT delegate with ExecuTorch on import, and
-    # a program holding TensorRT engines cannot load without it. It pins the
-    # TensorRT the engines need, so a saved program asks for the runtime of the
-    # Torch-TensorRT that built it.
-    # PyPI has no local versions such as 2.15.0+cu132, so ask for the release.
+    # Importing registers the delegate and pins the TensorRT version needed by
+    # the engines. PyPI installation hints omit local build suffixes such as +cu132.
     version_spec = (
         f"=={torch_tensorrt_version.split('+')[0]}"
         if torch_tensorrt_version
@@ -90,9 +87,8 @@ def _import_torch_tensorrt():
         if exc.name != "torch_tensorrt":
             raise
         _get_logger().fatal(f"{needs}: {install}", error_type=ImportError, cause=exc)
-    # Check for compile_and_save, which builds the program, not for the version:
-    # the early 2.15.0 release candidates lack it but report 2.15.0 too, so pip
-    # also keeps them on an upgrade.
+    # Early release candidates report 2.15.0 but lack compile_and_save, so a
+    # version check alone cannot establish compatibility.
     if not hasattr(torch_tensorrt, "compile_and_save"):
         _get_logger().fatal(
             f"{needs}, not an early release candidate: pip uninstall "
@@ -373,16 +369,11 @@ class ExecuTorchExportBackend(ExportBackend):
         # transpose into alias, as Torch-TensorRT's own lowering does.
         decomposed = exported_program.run_decompositions()
         signature = decomposed.graph_signature
-        # Torch-TensorRT writes a buffer back outside its engines, where
-        # ExecuTorch keeps only its shape, so a buffer the node writes starts from
-        # zeros, and with device_io a buffer it reads and writes fails to export.
-        # A write to a parameter is lost. A write that replaces a whole buffer
-        # would work, but every write is refused, to keep one simple rule.
+        # ExecuTorch does not initialize buffers mutated outside TensorRT engines;
+        # device_io can also prevent their export. Parameter writes are lost.
+        # Reject all stored-state writes, including whole-buffer replacement.
         written = sorted(
-            {
-                **signature.buffers_to_mutate,
-                **signature.parameters_to_mutate,
-            }.values()
+            (signature.buffers_to_mutate | signature.parameters_to_mutate).values()
         )
         if written:
             # The other ExecuTorch delegates cannot export a parameter write either.
@@ -400,16 +391,14 @@ class ExecuTorchExportBackend(ExportBackend):
         # Torch-TensorRT removes an alias, and leaves a held value it returns
         # outside the engines on the GPU. ExecuTorch then reads it as host memory
         # and crashes the process.
-        held = {
-            **signature.inputs_to_buffers,
-            **signature.inputs_to_parameters,
-            **signature.inputs_to_lifted_tensor_constants,
-        }
-        # Writes are refused above, so the program returns the node's outputs
-        # in order. A slice that keeps the whole shape is refused too: TensorRT
-        # can leave it out of its engines, as with a larger min_block_size, and
-        # ExecuTorch then removes it. Which ops TensorRT takes is known only
-        # after the build.
+        held = (
+            signature.inputs_to_buffers.keys()
+            | signature.inputs_to_parameters.keys()
+            | signature.inputs_to_lifted_tensor_constants.keys()
+        )
+        # With state writes rejected, graph outputs match node output order.
+        # Full slices may remain outside TensorRT engines and become aliases
+        # during ExecuTorch lowering, so reject them before building engines.
         returned = []
         for output, node in zip(
             self.node_context.outputs, decomposed.graph.output_node().args[0]
@@ -450,9 +439,7 @@ class ExecuTorchExportBackend(ExportBackend):
             cache_dir = tempfile.mkdtemp()
             options["timing_cache_path"] = os.path.join(cache_dir, "timing_cache.bin")
         try:
-            # Unlike compile and then save, this keeps each built engine in a file
-            # until the save, and it can save a program built with
-            # require_full_compilation.
+            # File-backed engines also support saving require_full_compilation.
             torch_tensorrt.compile_and_save(
                 exported_program,
                 program_path,
@@ -498,10 +485,8 @@ class ExecuTorchExportBackend(ExportBackend):
             # GPU 0, which the GPU delegates build the program for;
             # CUDA_VISIBLE_DEVICES picks the physical GPU.
             device = torch.device("cuda", 0)
-            # Shapes are fixed here. The CUDA backend cannot run a tensor with no
-            # elements: it aborts the process with device_io and fails on every
-            # call without it. With "tensorrt", which parts the CUDA backend gets is
-            # not known before the build.
+            # Empty tensors abort CUDA execution with device_io and fail without
+            # it. TensorRT's CUDA fallback regions are unknown before the build.
             for desc in (*self.node_context.inputs, *self.node_context.outputs):
                 if 0 in desc.shape:
                     _get_logger().fatal(

@@ -2860,15 +2860,7 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                         ):
                             leapp.compile_graph(visualize=False)
 
-        # An installed runtime or Torch-TensorRT that lacks a dependency keeps its
-        # own error.
-        class Broken(importlib.abc.MetaPathFinder):
-            def find_spec(self, name, path, target=None):
-                if name == broken:
-                    raise ModuleNotFoundError(
-                        "No module named 'tensorrt_libs'", name="tensorrt_libs"
-                    )
-
+        # An installed runtime or compiler keeps its missing-dependency error.
         @annotate.method(
             export_with="executorch", backend_params={"delegate": "tensorrt"}
         )
@@ -2892,7 +2884,11 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 with (
                     mock.patch("torch.cuda.is_available", return_value=True),
                     mock.patch.dict("sys.modules", modules),
-                    mock.patch.object(sys, "meta_path", [Broken(), *sys.meta_path]),
+                    mock.patch.object(
+                        sys,
+                        "meta_path",
+                        [Missing(broken, "tensorrt_libs"), *sys.meta_path],
+                    ),
                     self.assertRaisesRegex(ImportError, "tensorrt_libs"),
                 ):
                     sys.modules.pop(broken, None)
@@ -3052,19 +3048,6 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         with self.assertRaisesRegex(ValueError, "float64"):
             leapp.compile_graph(visualize=False)
 
-        # A saved TensorRT program cannot load without the runtime either.
-        no_runtime = {"torch_tensorrt_executorch_runtime": None}
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        funcT(torch.ones(3, device="cuda"))
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
-        with (
-            mock.patch.dict("sys.modules", no_runtime),
-            self.assertRaisesRegex(ImportError, "pip install"),
-        ):
-            leapp.InferenceManager(yaml_path)
-
         import torch_tensorrt
 
         with self.subTest(node="static output"):
@@ -3189,22 +3172,14 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
     @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
     @unittest.skipUnless(torch.cuda.is_available(), "Needs a CUDA GPU")
     def test_executorch_backend_tensorrt_options(self):
-        """Covers what TensorRT does not take: the CUDA backend runs it. Also
-        covers LEAPP's own settings, which keep an operator that needs a PyTorch
-        plugin in TensorRT without that plugin, a program built with
-        ``require_full_compilation``, which still saves, and ``tensorrt_options``,
-        which override LEAPP's own settings."""
+        """Verify mixed TensorRT/CUDA replay, compiler defaults and overrides,
+        libtorch-free plugins, float64 truncation and fresh-process loading.
+        """
         if not _has_tensorrt():
             self.skipTest(NO_TENSORRT)
         import torch_tensorrt
 
         compile_trt = torch_tensorrt.compile_and_save
-        settings = []
-
-        def spy(*args, **kwargs):
-            settings.append(kwargs)
-            return compile_trt(*args, **kwargs)
-
         yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
         weight = torch.rand(8, 8, generator=torch.Generator().manual_seed(0))
         options = {
@@ -3225,16 +3200,18 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 def funcS(inputS: torch.Tensor):
                     return (inputS @ weight.to(inputS.device)) * 2
 
-                settings.clear()
                 leapp.start(name=self.TEST_GRAPH_NAME)
                 funcS(torch.rand(4, 8, device="cuda"))
                 leapp.stop()
-                with mock.patch.object(torch_tensorrt, "compile_and_save", spy):
+                with mock.patch.object(
+                    torch_tensorrt, "compile_and_save", wraps=compile_trt
+                ) as build:
                     self.assertEqual(
                         leapp.compile_graph(visualize=False, validate=True),
                         {funcS.__name__: True},
                     )
-                (split,) = settings
+                (call,) = build.call_args_list
+                split = call.kwargs
                 self.assertEqual(
                     split["torch_executed_ops"], options["torch_executed_ops"]
                 )
@@ -3308,13 +3285,14 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         def funcF(inputF: torch.Tensor):
             return inputF * 2 + 1
 
-        settings.clear()
         leapp.start(name=self.TEST_GRAPH_NAME)
         funcP(torch.arange(5, dtype=torch.float32, device="cuda"))
         funcD(torch.ones(3, dtype=torch.float64, device="cuda"))
         funcF(torch.ones(3, device="cuda"))
         leapp.stop()
-        with mock.patch.object(torch_tensorrt, "compile_and_save", spy):
+        with mock.patch.object(
+            torch_tensorrt, "compile_and_save", wraps=compile_trt
+        ) as build:
             self.assertEqual(
                 leapp.compile_graph(visualize=False, validate=True),
                 {funcP.__name__: True, funcD.__name__: True, funcF.__name__: True},
@@ -3322,7 +3300,7 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         # funcP sets no options, so it gets LEAPP's own settings.
         defaults = ("min_block_size", "fallback_pytorch_plugin_ops", "disable_tf32")
         self.assertEqual(
-            {key: settings[0][key] for key in defaults},
+            {key: build.call_args_list[0].kwargs[key] for key in defaults},
             {
                 "min_block_size": 1,
                 "fallback_pytorch_plugin_ops": True,
@@ -3346,8 +3324,14 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         self.assertEqual(by_node[funcD.__name__].tolist(), [5.0, 5.0, 5.0])
         self.assertEqual(by_node[funcF.__name__].tolist(), [5.0, 5.0, 5.0])
 
-        # A new process, as in a deployment, has not yet imported the runtime
-        # that registers the TensorRT backend.
+        # Reuse the saved bundle to check the public loader's dependency hint.
+        with (
+            mock.patch.dict("sys.modules", {"torch_tensorrt_executorch_runtime": None}),
+            self.assertRaisesRegex(ImportError, "pip install"),
+        ):
+            leapp.InferenceManager(yaml_path)
+
+        # Fresh-process loading must register the TensorRT runtime itself.
         with open(yaml_path) as f:
             sha256sum = yaml.safe_load(f)["models"][funcF.__name__]["parameters"][
                 "sha256sum"
