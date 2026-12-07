@@ -196,7 +196,7 @@ class TestTorchSharedMemory(LEAPPFunctionalTestBase):
         ports = [description.name_str for description in node.inputs]
         self.assertEqual(ports, ["buffer"], "adoption changed the exported port")
         self.assertEqual(
-            node.inputs[0].semantics.kind,
+            node.get_port_semantics("inputs", node.inputs[0])["kind"],
             InputKindEnum.JOINT_POSITION,
             "the adopted declaration's semantics were dropped",
         )

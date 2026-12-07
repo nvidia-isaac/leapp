@@ -290,25 +290,27 @@ def merge_alias_axis_lengths(desc, semantics, alias):
     )
 
 
-def validate_reentry_variable_axes(metadata, descriptions):
-    """Reject a re-entry that changes a port's variable declarations.
+def validate_unchanged_axis_sizes(desc, name, semantics):
+    """Reject a size declaration that differs from a registered port's sizes.
 
-    Re-entry may add metadata; changing the accepted shapes needs a new capture.
+    Tracing records shape reads according to the sizes known when a port is
+    registered, so sizes are fixed from then on. Before registration (``desc``
+    is None), any declaration may set them. Afterwards, a dimension without a
+    size keeps the registered size and a repeated size must match.
     """
-    for desc in descriptions:
-        for name in desc.aliases:
-            current = metadata.get(name)
-            if current is None:
-                continue
-            old = desc.alias_axis_bounds.get(
-                name, _declared_axis_bounds(desc.semantics)
+    if desc is None:
+        return
+    registered = desc.alias_axis_bounds.get(name, _declared_axis_bounds(desc.semantics))
+    for index, bounds in enumerate(_declared_axis_bounds(semantics)):
+        if bounds is None:
+            continue
+        if index >= len(registered) or registered[index] != bounds:
+            _get_logger().fatal(
+                f"{name}: axis {index} size cannot change after the port is "
+                "registered; declare sizes before or when the tensor is first "
+                "annotated, and recapture the node to change them",
+                error_type=ValueError,
             )
-            new = _declared_axis_bounds(current)
-            if old != new and any(limit is not None for limit in old + new):
-                _get_logger().fatal(
-                    f"{name}: length declarations changed on re-entry; recapture the node",
-                    error_type=ValueError,
-                )
 
 
 def validate_declared_sizes(desc, shape, name):

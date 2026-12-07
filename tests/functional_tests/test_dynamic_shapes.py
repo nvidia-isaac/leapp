@@ -668,7 +668,13 @@ def test_variable_output_cannot_feed_an_earlier_node(dynamic_session):
 
 
 def test_sizes_cannot_escape_into_another_recording_node(dynamic_session):
-    """Scalar arithmetic and factories reject sizes owned by another captured node."""
+    """Scalar arithmetic and factories reject sizes owned by another captured node.
+
+    A node that only holds predefined semantics has no ports and does not record.
+    """
+    annotate.set_semantics(
+        "second", inputs=[TensorSemantics("y")], allow_unregistered_ports=True
+    )
     x = annotate.input_tensors("first", _sequence())
     length = x.shape[1]
     y = annotate.output_tensors("first", {"y": x * 2}, export_with="pt2")
@@ -1121,3 +1127,66 @@ def test_slice_cannot_silently_narrow_the_exported_domain(dynamic_session):
         torch.testing.assert_close(
             manager({"slice/x": value})["slice/y"], value[:, :12]
         )
+
+
+def test_registered_axis_sizes_survive_metadata_updates(dynamic_session):
+    """Later descriptions may omit or repeat registered sizes but not change them."""
+    from leapp import Kind
+
+    x = annotate.input_tensors(
+        "node",
+        TensorSemantics("x", torch.zeros(2, 8), axes=[None, Axis(size=(4, 16, 2))]),
+    )
+    annotate.output_tensors("node", {"y": x * 2}, export_with="pt2")
+    leapp.stop()
+    for axes in ([None, Axis(size=(4, 32, 2))], [Axis(size=(1, 4)), None]):
+        with pytest.raises(ValueError, match="size cannot change after the port"):
+            annotate.set_semantics("node", inputs=[TensorSemantics("x", axes=axes)])
+    annotate.set_semantics(
+        "node",
+        inputs=[TensorSemantics("x", axes=[None, Axis(size=(4, 16, 2))])],
+    )
+    annotate.set_semantics(
+        "node", inputs=[TensorSemantics("x", kind=Kind.JOINT_POSITION)]
+    )
+    leapp.compile_graph(visualize=False, validate=False)
+    port = yaml.safe_load(dynamic_session.read_text())["models"]["node"]["inputs"][0]
+    assert port["shape"] == [2, -1]
+    assert port["kind"] == Kind.JOINT_POSITION.value
+    assert port["axes"] == [None, {"size": [4, 16, 2]}]
+
+
+def test_predefined_axis_size_applies_at_registration(dynamic_session):
+    """A size declared before the tensor is annotated is traced as variable."""
+    annotate.set_semantics(
+        "node",
+        inputs=[TensorSemantics("x", axes=[None, Axis(size=(4, 32, 2))])],
+        allow_unregistered_ports=True,
+    )
+    x = annotate.input_tensors("node", {"x": torch.zeros(2, 8)})
+    pairs = x.reshape(2, x.shape[1] // 2, 2).sum(dim=-1)
+    annotate.output_tensors("node", {"pairs": pairs}, export_with="pt2")
+    leapp.stop()
+    graph = _MANAGER.nodes["node"].graph
+    assert any(n.op == "call_method" and n.target == "size" for n in graph.nodes)
+    leapp.compile_graph(visualize=False, validate=False)
+    node = yaml.safe_load(dynamic_session.read_text())["models"]["node"]
+    assert node["inputs"][0]["shape"] == [2, -1]
+    assert node["inputs"][0]["axes"] == [None, {"size": [4, 32, 2]}]
+    assert node["outputs"][0]["shape"] == [2, -1]
+
+
+def test_set_semantics_rejects_names_on_inherited_variable_axis(dynamic_session):
+    """Deferred names on a connected port fail once its inherited bounds are known."""
+    x = annotate.input_tensors(
+        "producer", TensorSemantics("x", torch.zeros(8), axes=[Axis(size=(4, 16, 2))])
+    )
+    y = annotate.output_tensors("producer", {"y": x * 2}, export_with="pt2")
+    z = annotate.input_tensors("consumer", {"z": y})
+    annotate.output_tensors("consumer", {"w": z + 1}, export_with="pt2")
+    leapp.stop()
+    annotate.set_semantics(
+        "consumer", inputs=[TensorSemantics("z", axes=[Axis(names=["a"] * 8)])]
+    )
+    with pytest.raises(ValueError, match="cannot have fixed exhaustive names"):
+        leapp.compile_graph(visualize=False, validate=False)

@@ -15,9 +15,9 @@ leapp.start(
 
 - `FunctionPatch` is a public `leapp` import. Check that it exists in the active installation before relying on it. Missing support is a version constraint, not a reason to invent a private patch API.
 - The target is a callable attribute on a **Python module**, not an arbitrary object or bound instance method. Target the smallest unsupported function that explains the trace break.
-- The adapter is called when arguments contain actively traced data (including nested supported containers); ordinary-array calls still use the original function. The adapter's traced operations become the exported computation.
+- The adapter is called when arguments contain actively traced data (including nested supported containers); ordinary-array calls still use the original function. The adapter's traced operations become the exported computation. Values from a node that has already finished also use the original function, so a patch called between nodes returns untraced data.
 - `global_patching=True` is required (the default). `stop()` restores session patches. Scope them with `try/finally`; do not leave a session active after an exception.
-- Patches affect the whole Python process, including other threads. Avoid concurrent sessions with different patch lists. Stop and restart before changing patches.
+- Patches affect the whole Python process, including other threads. Avoid concurrent sessions with different patch lists. Stop and restart before changing patches; calling `start()` again without `stop()` keeps the old patch list.
 - Calls must resolve the patched module attribute. References captured earlier by `from package import function`, default arguments, closures, or caches are not automatically rebound. Inspect the actual call path. Prefer patching the module attribute actually used, or a minimal integration-level binding adjustment, over changing every application call.
 
 ## Adapter requirements
@@ -26,7 +26,7 @@ Implement the same computation with supported traced Torch/NumPy operations. Pre
 
 A replacement must not call the patched function. Reject unsupported modes explicitly rather than silently approximating them. A patch is not an escape hatch for file I/O, simulator side effects, or stateful native code.
 
-Keep genuinely dynamic values as traced data; do not extract them into Python scalars or copy raw buffers. Do not call the original unsupported operation on traced inputs and then attach metadata to its result: that still loses the computation.
+Inside a node with variable sizes, check only fixed dimensions; a check on a variable dimension bakes in the captured size. Keep genuinely dynamic values as traced data; do not extract them into Python scalars or copy raw buffers. Do not call the original unsupported operation on traced inputs and then attach metadata to its result: that still loses the computation.
 
 ## Example: preserve nested OpenCV callers
 

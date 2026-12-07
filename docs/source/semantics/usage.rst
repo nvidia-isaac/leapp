@@ -3,21 +3,6 @@ Tensor Semantics Usage
 ======================
 
 
-.. warning::
-
-   ``Kind``, ``AxisKind``, ``ExpressionFrame``, ``Axis``, the quantity helpers,
-   and the ``axes``, ``is_setpoint``, ``reference``, and ``expressed_in`` fields
-   are experimental. They are imported directly from ``leapp``. Their contract
-   may evolve in future releases.
-
-.. note::
-
-   The interfaces presented here are intended to replace ``InputKindEnum``,
-   ``OutputKindEnum``, ``element_names``, and ``TemporalAxis``. They are
-   experimental; the legacy APIs are deprecated and emit ``FutureWarning``
-   messages when used. Existing annotations retain their behavior and YAML
-   representation. See :doc:`legacy` for their reference and migration guidance.
-
 A tensor's shape tells a runtime how many values to expect, but not what those
 values mean. For example, a tensor shaped ``[1, 2]`` might contain:
 
@@ -64,6 +49,13 @@ Semantic annotations describe four parts of that contract:
 The :doc:`convenience` helpers provide a concise way to construct these
 annotations. Start with the controller example below, then see
 :doc:`kind_element_names` for the meaning of individual fields.
+
+.. note::
+
+   ``annotate.set_semantics()`` describes named ports independently of values.
+   Inline descriptors with a ``ref`` are also accepted by ``input_tensors()``,
+   ``output_tensors()``, ``state_tensors()``, and ``update_state()``. For
+   ``method()`` nodes, use ``set_semantics()`` with the generated port names.
 
 General Usage
 =============
@@ -201,47 +193,6 @@ Helpers are optional. For example, the first input can also be written as:
 Use ``axes=None`` or individual ``None`` entries when the consumer already knows
 part of the layout. They are not needed for this fully labeled joint interface.
 
-Custom metadata (``extra``)
-===========================
-
-The ``extra`` field accepts a dictionary of additional semantic metadata.
-Keys in ``extra`` are flattened into the generated YAML tensor entry rather
-than nested under an ``extra`` key. Use this for downstream-specific fields
-that LEAPP does not model directly, such as external IDs, units, or
-application-specific labels. Use the standard spatial fields for frame metadata.
-
-.. code-block:: python
-
-   TensorSemantics(
-       "joint_pos",
-       tensor,
-       kind=Kind.JOINT_POSITION,
-       extra={"sensor_id": "encoders", "units": "rad"},
-   )
-
-The generated YAML includes the extra fields at the same level as ``kind`` and
-``axes``:
-
-.. code-block:: yaml
-
-   - name: joint_pos
-     dtype: float32
-     shape: [1, 12]
-     type: tensor
-     kind: joint/position
-     sensor_id: encoders
-     units: rad
-
-Unknown semantic keys applied internally through ``update_semantics()`` are
-also stored in ``extra`` and serialized this way.
-
-.. warning::
-
-   ``extra`` fields are non-standard, project-defined metadata. Downstream
-   deployment frameworks should not be expected to understand or support them.
-   Use ``extra`` only for project-specific integration data, and prefer
-   standard LEAPP semantic fields whenever possible.
-
 Passing conventions
 ===================
 
@@ -292,9 +243,136 @@ object in place of each tensor argument that needs metadata.
        vel_tensor,
    ])
 
+Independent descriptions and overrides
+======================================
+
+Semantics belong to a node's named ports. You can register them before tensors
+exist, during capture, or after stopping capture, before compilation begins:
+
+.. tabs::
+
+   .. tab:: Python
+
+      .. code-block:: python
+
+         import torch
+         import leapp
+         from leapp import annotate, TensorSemantics, Kind
+
+         leapp.start("policy_graph")
+         annotate.set_semantics(
+             "policy",
+             inputs=[TensorSemantics("q", kind=Kind.JOINT_POSITION)],
+             outputs=[TensorSemantics("action", kind=Kind.JOINT_EFFORT)],
+             allow_unregistered_ports=True,
+         )
+         q = annotate.input_tensors("policy", {"q": torch.zeros(2)})
+         annotate.output_tensors("policy", {"action": q * 2}, export_with="jit")
+         leapp.stop()
+
+         # Replace this port's description before compilation.
+         annotate.set_semantics(
+             "policy", outputs=[TensorSemantics("action", kind=Kind.JOINT_POSITION)]
+         )
+         leapp.compile_graph(visualize=False)
+
+   .. tab:: YAML
+
+      The generated YAML includes these tensor descriptions (model parameters and
+      pipeline wiring are omitted here). The output uses the replacement
+      description:
+
+      .. code-block:: yaml
+
+         models:
+           policy:
+             inputs:
+             - name: q
+               dtype: float32
+               shape: [2]
+               type: tensor
+               kind: joint/position
+             outputs:
+             - name: action
+               dtype: float32
+               shape: [2]
+               type: tensor
+               kind: joint/position
+
+By default, the named ports must already be registered, so names and shapes
+are checked immediately; prefer this. Pass ``allow_unregistered_ports=True``
+only when a description must exist before its port; this creates the node if
+needed, and each entry is checked when its port is registered. Entries that
+never match a port are ignored: :func:`~leapp.compile_graph` lists them in an
+``Unused ... semantics`` warning instead of failing, so check the log for
+misspelled names.
+
+Variable sizes can also be predefined, but cannot change once the port is
+registered; see :ref:`variable-sizes-declaration`.
+
+``states=[TensorSemantics("memory", kind=Kind.JOINT_POSITION)]`` sets both the
+input and output descriptions for a state named ``memory``.
+``state_tensors()`` can create a node, including one with only recurrent inputs.
+State feedback still requires ``update_state()`` and finalization through
+``output_tensors()``. A module buffer that is not changed during capture is
+baked into the model as a constant, and any semantics for its name are ignored
+in both directions.
+
+Each call replaces the full description of the ports it names. Make all changes
+before ``compile_graph()``; later changes do not update saved artifacts.
+
+Custom metadata (``extra``)
+===========================
+
+The ``extra`` field accepts a dictionary of additional semantic metadata.
+Keys in ``extra`` are flattened into the generated YAML tensor entry rather
+than nested under an ``extra`` key. Use this for downstream-specific fields
+that LEAPP does not model directly, such as external IDs, units, or
+application-specific labels. Use the standard spatial fields for frame metadata.
+
+.. tabs::
+
+   .. tab:: Python
+
+      .. code-block:: python
+
+         TensorSemantics(
+             "joint_pos",
+             tensor,
+             kind=Kind.JOINT_POSITION,
+             extra={"sensor_id": "encoders", "units": "rad"},
+         )
+
+   .. tab:: YAML
+
+      The generated YAML includes the extra fields at the same level as ``kind``
+      and ``axes``:
+
+      .. code-block:: yaml
+
+         - name: joint_pos
+           dtype: float32
+           shape: [1, 12]
+           type: tensor
+           kind: joint/position
+           sensor_id: encoders
+           units: rad
+
+Unknown semantic keys applied internally through ``update_semantics()`` are
+also stored in ``extra`` and serialized this way.
+
+.. warning::
+
+   ``extra`` fields are non-standard, project-defined metadata. Downstream
+   deployment frameworks should not be expected to understand or support them.
+   Use ``extra`` only for project-specific integration data, and prefer
+   standard LEAPP semantic fields whenever possible.
+
 Limitations
 ===========
 
+#. **Known port names** --- ``method()`` nodes derive port names from function
+   signatures and traced values. Use those names with ``set_semantics()``.
 #. **No mixing** --- when using ``TensorSemantics``, all items must be
    ``TensorSemantics``. You cannot mix raw tensors and ``TensorSemantics``
    in the same list or tuple.
@@ -320,32 +398,39 @@ Use ``GraphConfigs`` for metadata that applies to the whole exported LEAPP
 bundle rather than to a specific tensor. ``GraphConfigs`` is passed to
 :func:`~leapp.compile_graph`, after tracing has stopped.
 
-.. code-block:: python
+``frequency`` describes the graph-level execution frequency in Hz.
 
-   from leapp import GraphConfigs
+.. tabs::
 
-   leapp.compile_graph(
-       graph_configs=GraphConfigs(
-           frequency=50,
-           extra={"skip-first-run": True},
-       ),
-   )
+   .. tab:: Python
 
-``frequency`` describes the graph-level execution frequency in Hz. ``extra``
-works like ``TensorSemantics.extra`` within ``configs``: keys are flattened into
-the generated ``pipeline.configs`` entry rather than nested under an ``extra``
-key.
+      .. code-block:: python
 
-.. code-block:: yaml
+         from leapp import GraphConfigs
 
-   pipeline:
-     data_flow: {}
-     feedback_flow: {}
-     inputs: {}
-     outputs: {}
-     configs:
-       frequency: 50
-       skip-first-run: true
+         leapp.compile_graph(
+             graph_configs=GraphConfigs(
+                 frequency=50,
+                 extra={"skip-first-run": True},
+             ),
+         )
+
+   .. tab:: YAML
+
+      ``extra`` works like ``TensorSemantics.extra``: keys are flattened into the
+      generated ``pipeline.configs`` entry rather than nested under an ``extra``
+      key.
+
+      .. code-block:: yaml
+
+         pipeline:
+           data_flow: {}
+           feedback_flow: {}
+           inputs: {}
+           outputs: {}
+           configs:
+             frequency: 50
+             skip-first-run: true
 
 Graph-level semantics are independent of tensor-level temporal metadata.
 
