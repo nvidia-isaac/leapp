@@ -79,6 +79,14 @@ jobs:
           python -m pip install -e ".[dev,test,${{ matrix.warp-extra }}${{ matrix.executorch-extra }}]"
           "torch==${{ matrix.torch-version }}" cmake ninja
 
+      - name: Select CUDA ONNX Runtime
+        # The base CPU dependency and Warp's GPU extra share the onnxruntime module.
+        # Install the resolved GPU wheel last so pip's order cannot hide CUDA support.
+        run: |
+          ort_gpu_version=$(python -c "from importlib.metadata import version; print(version('onnxruntime-gpu'))")
+          python -m pip install --force-reinstall --no-deps "onnxruntime-gpu==$ort_gpu_version"
+          python -c "import onnxruntime as ort; print(ort.__version__, ort.get_available_providers()); assert 'CUDAExecutionProvider' in ort.get_available_providers()"
+
       - name: Build Warp runtime
         run: >-
           leapp-build-warp-runtime --build-dir
