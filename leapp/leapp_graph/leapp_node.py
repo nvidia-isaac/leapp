@@ -171,9 +171,9 @@ class LeappNode:
             torch.cuda.empty_cache()
 
     def get_description(self):
-        descriptions = {}
+        description = {}
         for direction in ("inputs", "outputs"):
-            descriptions[direction] = [
+            description[direction] = [
                 port.dict(semantics=self.get_port_semantics(direction, port))
                 for port in getattr(self, direction)
             ]
@@ -192,9 +192,6 @@ class LeappNode:
         if backend_metadata:
             parameters.update(backend_metadata)
 
-        description = {}
-        description["inputs"] = descriptions["inputs"]
-        description["outputs"] = descriptions["outputs"]
         description["parameters"] = parameters
 
         return description
@@ -439,12 +436,7 @@ class LeappNode:
     def get_port_semantics(self, direction, description):
         """Look up current node metadata without storing it on the port."""
         semantics = self._lookup_port_semantics(self._semantics[direction], description)
-        if semantics is None:
-            return {}
-        return {
-            key: value.value if hasattr(value, "value") else value
-            for key, value in semantics.to_dict().items()
-        }
+        return semantics.to_dict() if semantics is not None else {}
 
     def _record_semantics(self, io_descriptions, semantics, direction):
         entries = self._semantics[direction]

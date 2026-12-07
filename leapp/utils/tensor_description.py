@@ -16,7 +16,6 @@
 #
 
 import collections.abc
-from copy import deepcopy
 from dataclasses import dataclass, fields
 from typing import Optional, Any, Dict, Tuple, List
 
@@ -175,7 +174,7 @@ class TensorDescription:
     def update_semantics(self, values: Dict[str, Any]):
         """Set semantic fields from a dict."""
         if self.semantics is not None:
-            semantics = deepcopy(self.semantics)
+            semantics = self.semantics
         else:
             semantics = TensorSemantics(name=self.name, ref=self.value)
         semantics.update(values)

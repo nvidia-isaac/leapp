@@ -163,9 +163,10 @@ Required regression coverage for affected behavior:
   including final exported-node validation rejecting wrong outputs.
 - Annotation semantics: update the matching `tests/test_examples/` case when
   its example is affected. Examples are part of CI.
-- Keep semantic regression coverage in
+- Add new semantic-registry regressions to
   `tests/unit_tests/test_tensor_semantics.py`, including registration timing,
-  overrides, aliases, pruning, and exported metadata.
+  overrides, aliases, pruning, and exported metadata. Leave existing tests in
+  their original modules.
 - Annotation APIs and node state: cover the first capture, an accepted
   re-entry, and a rejected re-entry for any state the API writes.
 
