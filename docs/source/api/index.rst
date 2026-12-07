@@ -419,37 +419,6 @@ See :doc:`/semantics/kind_element_names` for the ``Kind`` catalog,
 Annotations
 ===========
 
-``annotate.set_semantics()``
-----------------------------
-
-.. code-block:: python
-
-   annotate.set_semantics(node_name, *, inputs=None, outputs=None, states=None,
-                          allow_unregistered_ports=False)
-
-* Declares or replaces metadata independently of tensor values. Call after
-  ``start()`` and before ``compile_graph()``, including after ``stop()``.
-* ``inputs``, ``outputs``, and ``states`` accept lists or tuples of named
-  ``TensorSemantics`` descriptors. Input and output names are independent.
-* By default, names must match registered ports in the specified direction.
-  Unknown names raise ``ValueError``.
-* ``allow_unregistered_ports=True`` permits predefinition and creates the node
-  if needed, without adding executable ports. Unresolved names fail compilation.
-* ``states`` describes both state ports; both must exist unless predefinition
-  is enabled. Use ``state_tensors()`` and ``update_state()`` to create feedback.
-* Each valid call replaces the full description of supplied ports, clearing
-  omitted fields and preserving other ports. Inline annotations share this store
-  and replacement policy.
-* Missing or duplicate names, incompatible layouts, and output setpoints fail
-  atomically. Known shapes validate immediately; otherwise, checks wait for
-  registration.
-* Metadata stays in the node's direction/name map. YAML generation looks it up
-  for surviving ports. Registration does not consume it.
-* Set metadata before compilation, which may rename ports. Later edits do not
-  update saved artifacts. A new ``start()`` resets the store.
-
-See :doc:`/semantics/usage` for examples.
-
 ``annotate.input_tensors()``
 ----------------------------
 
@@ -535,6 +504,37 @@ See :doc:`/semantics/usage` for examples.
 * Checks state shape and dtype. Updated states become feedback outputs.
 * Returns the supplied values: one value for one state, otherwise a tuple in
   declaration order.
+
+``annotate.set_semantics()``
+----------------------------
+
+.. code-block:: python
+
+   annotate.set_semantics(node_name, *, inputs=None, outputs=None, states=None,
+                          allow_unregistered_ports=False)
+
+* Declares or replaces metadata independently of tensor values. Call after
+  ``start()`` and before ``compile_graph()``, including after ``stop()``.
+* ``inputs``, ``outputs``, and ``states`` accept lists or tuples of named
+  ``TensorSemantics`` descriptors. Input and output names are independent.
+* By default, names must match registered ports in the specified direction.
+  Unknown names raise ``ValueError``.
+* ``allow_unregistered_ports=True`` permits predefinition and creates the node
+  if needed, without adding executable ports. Unresolved names fail compilation.
+* ``states`` describes both state ports; both must exist unless predefinition
+  is enabled. Use ``state_tensors()`` and ``update_state()`` to create feedback.
+* Each valid call replaces the full description of supplied ports, clearing
+  omitted fields and preserving other ports. Inline annotations share this store
+  and replacement policy.
+* Missing or duplicate names, incompatible layouts, and output setpoints fail
+  atomically. Known shapes validate immediately; otherwise, checks wait for
+  registration.
+* Metadata stays in the node's direction/name map. YAML generation looks it up
+  for surviving ports. Registration does not consume it.
+* Set metadata before compilation, which may rename ports. Later edits do not
+  update saved artifacts. A new ``start()`` resets the store.
+
+See :doc:`/semantics/usage` for examples.
 
 ``annotate.register_buffer()``
 ------------------------------

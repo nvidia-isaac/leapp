@@ -114,6 +114,39 @@ port takes the ``TensorSemantics`` name, and the function receives the tensor:
        )
    )
 
+.. _variable-sizes-declaration:
+
+When sizes can be declared
+--------------------------
+
+A port's sizes are fixed when the port is registered. Tracing depends on
+them: inside a node with a variable input, ``tensor.shape[i]`` is recorded as
+a runtime size, while on a fixed input it is a plain integer baked into the
+graph. A size added after capture would describe lengths the exported model
+cannot accept.
+
+Declare sizes in either of two ways, both before the first annotation of the
+tensor:
+
+* inline, by passing a ``TensorSemantics`` with ``axes`` to
+  ``input_tensors()``, ``output_tensors()``, or a decorated function;
+* in advance, with ``annotate.set_semantics()`` and
+  ``allow_unregistered_ports=True``:
+
+  .. code-block:: python
+
+     annotate.set_semantics(
+         "pairs",
+         inputs=[TensorSemantics("tokens", axes=[None, Axis(size=(4, 32, 2))])],
+         allow_unregistered_ports=True,
+     )
+     tokens = annotate.input_tensors("pairs", {"tokens": torch.zeros(2, 8)})
+
+After registration, a later description of the port, from
+``set_semantics()`` or a re-entered ``input_tensors()``, may omit its sizes
+(the registered sizes are kept) or repeat them unchanged. A different size
+raises ``ValueError``; recapture the node to change it.
+
 Supported size calculations
 ---------------------------
 
