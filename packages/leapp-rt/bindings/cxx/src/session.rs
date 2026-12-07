@@ -23,8 +23,11 @@ pub fn result_new() -> Box<ResultHandle> {
     Box::new(ResultHandle(None))
 }
 
+/// # Safety
+/// The caller retains the CUDA streams and their primary contexts through
+/// initialization and until the session and every peer are closed or dropped.
 #[allow(clippy::too_many_arguments)]
-pub fn session_open(
+pub unsafe fn session_open(
     bundle: &BundleHandle,
     engine: ffi::EngineKind,
     device: ffi::Location,
@@ -33,6 +36,7 @@ pub fn session_open(
     defaults: &[ffi::Parameter],
     node_options: &[ffi::NodeOptions],
     cuda_graph_replay: &[ffi::ReplayNode],
+    cuda_streams: &[ffi::DeviceStream],
     output: &mut SessionHandle,
 ) -> ffi::StatusData {
     if output.0.is_some() {
@@ -109,6 +113,13 @@ pub fn session_open(
             Err(_) => return crate::invalid("CUDA graph replay node name is not UTF-8"),
         };
         options.cuda_graph_replay.insert(node);
+    }
+    for stream in cuda_streams {
+        // SAFETY: the C++ SessionOptions contract borrows a live CUDA stream
+        // from the caller through initialization and the lifetime of every peer.
+        options.cuda_streams.insert(stream.device, unsafe {
+            lrt::CudaStream::from_raw(stream.address as *mut _)
+        });
     }
     crate::binding_status(
         leapp_rt_bindings::SessionHandle::open(bundle, options).map(|runtime| {

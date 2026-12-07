@@ -125,6 +125,11 @@ pub mod ffi {
         name: Vec<u8>,
     }
 
+    struct DeviceStream {
+        device: u32,
+        address: usize,
+    }
+
     extern "Rust" {
         type BundleHandle;
 
@@ -152,7 +157,7 @@ pub mod ffi {
         fn engine_default() -> EngineKind;
         fn session_new() -> Box<SessionHandle>;
         #[allow(clippy::too_many_arguments)]
-        fn session_open(
+        unsafe fn session_open(
             bundle: &BundleHandle,
             engine: EngineKind,
             location: Location,
@@ -161,6 +166,7 @@ pub mod ffi {
             options: &[Parameter],
             node_options: &[NodeOptions],
             cuda_graph_replay: &[ReplayNode],
+            cuda_streams: &[DeviceStream],
             output: &mut SessionHandle,
         ) -> StatusData;
         fn session_close(session: &SessionHandle) -> StatusData;

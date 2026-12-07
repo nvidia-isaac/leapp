@@ -728,7 +728,7 @@ Signature
 
          lrt.SessionOptions(
              device="cpu", output_device=None, output_overrides={}, engine="native",
-             options={}, node_options={}, cuda_graph_replay=set(),
+             options={}, node_options={}, cuda_graph_replay=set(), cuda_streams={},
          )
 
    .. tab-item:: C++
@@ -779,10 +779,10 @@ Parameters
      - ``cuda_graph_replay``
      - Names of nodes to capture, initially empty. See :ref:`runtime-cuda-graph-replay`
        for buffer requirements.
-   * - Borrowed CUDA streams (Rust)
+   * - Caller-owned CUDA streams
      - ``cuda_streams``
-     - Maps device IDs to caller-owned ``CudaStream`` handles. The runtime
-       manages streams for unspecified devices.
+     - Maps device IDs to :ref:`caller-owned streams <runtime-cuda-streams>`
+       for the native engine. An empty map uses runtime-managed streams.
 
 Field types
 ~~~~~~~~~~~
@@ -797,13 +797,15 @@ Field types
       .. literalinclude:: ../../../packages/leapp-rt/bindings/python/python/lrt/__init__.py
          :language: python
          :start-at:     device: str = "cpu"
-         :end-at: cuda_graph_replay: set[str]
+         :end-at: cuda_streams:
          :dedent: 4
 
    .. tab-item:: C++
       :sync: cpp
 
       .. code-block:: cpp
+
+         struct CUstream_st;
 
          enum class EngineKind { kTriton, kNative };
          enum class ExecutionDevice { kCpu, kCuda };
@@ -823,6 +825,7 @@ Field types
            std::unordered_map<std::string, std::string> options;
            std::unordered_map<std::string, std::unordered_map<std::string, std::string>> node_options;
            std::vector<std::string> cuda_graph_replay;
+           std::unordered_map<uint32_t, CUstream_st*> cuda_streams;
          };
 
    .. tab-item:: Rust

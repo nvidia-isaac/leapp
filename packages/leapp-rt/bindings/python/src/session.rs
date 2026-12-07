@@ -9,11 +9,12 @@ use leapp_rt_bindings::{Error, SessionHandle};
 use lrt::dlpack::{BorrowedTensor, OutputBuffer};
 use lrt::{EngineKind, ExecutionDevice, RunResult, SessionOptions};
 use pyo3::{
+    class::gc::{PyTraverseError, PyVisit},
     exceptions::{PyKeyError, PyTypeError, PyValueError},
     prelude::*,
     types::{PyDict, PyTuple},
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Mutex};
 
 fn binding_error(py: Python<'_>, error: Error) -> PyErr {
     crate::diagnostic(
@@ -24,9 +25,43 @@ fn binding_error(py: Python<'_>, error: Error) -> PyErr {
     )
 }
 
+// Snapshot the owners before invoking any Python stream methods.
+fn import_cuda_streams(
+    streams: &Bound<'_, PyAny>,
+    options: &mut SessionOptions,
+) -> PyResult<Option<Py<PyTuple>>> {
+    let py = streams.py();
+    let streams: HashMap<u32, Py<PyAny>> = streams.extract()?;
+    if streams.is_empty() {
+        return Ok(None);
+    }
+    for (&device, owner) in &streams {
+        let protocol = owner
+            .bind(py)
+            .getattr_opt("__cuda_stream__")?
+            .ok_or_else(|| {
+                PyTypeError::new_err("cuda_streams values must implement __cuda_stream__()")
+            })?;
+        let (version, address): (u32, usize) = protocol.call0()?.extract()?;
+        if version != 0 {
+            return Err(PyValueError::new_err(format!(
+                "unsupported CUDA stream protocol version {version}"
+            )));
+        }
+        // SAFETY: the protocol supplies a live native handle. Every peer
+        // retains the exporting object until its native session is closed.
+        options.cuda_streams.insert(device, unsafe {
+            lrt::CudaStream::from_raw(address as *mut _)
+        });
+    }
+    Ok(Some(PyTuple::new(py, streams.into_values())?.unbind()))
+}
+
 #[pyclass(name = "Session", frozen, module = "lrt")]
 pub struct PySession {
     inner: SessionHandle,
+    // Drop the native session before its stream owners, including on implicit close.
+    stream_owners: Mutex<Option<Py<PyTuple>>>,
 }
 
 #[pymethods]
@@ -40,6 +75,7 @@ impl PySession {
         options: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut opts = SessionOptions::default();
+        let mut stream_owners = None;
         if let Some(options) = options {
             opts.options = options.getattr("options")?.extract()?;
             opts.node_options = options.getattr("node_options")?.extract()?;
@@ -74,6 +110,11 @@ impl PySession {
                     .overrides
                     .insert(name, device.as_deref().map(crate::location).transpose()?);
             }
+            if opts.engine == EngineKind::Native {
+                if let Some(streams) = options.getattr_opt("cuda_streams")? {
+                    stream_owners = import_cuda_streams(&streams, &mut opts)?;
+                }
+            }
         }
         if opts.engine == EngineKind::Native {
             // Discovery reports only problems with the backends this bundle uses.
@@ -93,7 +134,10 @@ impl PySession {
         let inner = py
             .detach(|| SessionHandle::open(source, opts))
             .map_err(|e| binding_error(py, e))?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            stream_owners: Mutex::new(stream_owners),
+        })
     }
 
     /// Return the bundle snapshot retained at open.
@@ -105,16 +149,38 @@ impl PySession {
 
     /// Create an independent feedback state and execution session.
     fn new_session(&self, py: Python<'_>) -> PyResult<PySession> {
+        // Retain owners before releasing the GIL: another thread can close
+        // the parent immediately after the native peer has been created.
+        let owners = self
+            .stream_owners
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|o| o.clone_ref(py));
         let inner = py
             .detach(|| self.inner.new_session())
             .map_err(|e| binding_error(py, e))?;
-        Ok(PySession { inner })
+        Ok(PySession {
+            inner,
+            stream_owners: Mutex::new(owners),
+        })
     }
 
     /// Wait for active calls and close this session.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.inner.close())
-            .map_err(|e| binding_error(py, e))
+        let result = py.detach(|| self.inner.close());
+        // Run Python finalizers outside the mutex, after native teardown.
+        let owners = self.stream_owners.lock().unwrap().take();
+        drop(owners);
+        result.map_err(|e| binding_error(py, e))
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(self.stream_owners.lock().unwrap().as_ref())
+    }
+
+    fn __clear__(&self, py: Python<'_>) -> PyResult<()> {
+        self.close(py)
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyResult<PyRef<'_, Self>> {

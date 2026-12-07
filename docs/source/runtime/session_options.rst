@@ -51,10 +51,9 @@ Placement and execution options
        CUDA graph. Requires fixed CUDA bindings and caller-owned public outputs;
        see :ref:`runtime-cuda-graph-replay`.
    * - Caller-owned CUDA streams
-     - Not exposed / not exposed / ``cuda_streams``
-     - Empty by default. Rust maps CUDA device IDs to borrowed stream handles.
-       Use to integrate execution and transfers with application stream ordering.
-       Missing device entries use internal streams.
+     - ``cuda_streams`` in all languages
+     - Maps CUDA device IDs to :ref:`caller-owned streams <runtime-cuda-streams>`
+       for native execution and transfers. Missing device entries use internal streams.
 
 Use ``None`` in Python, ``std::nullopt`` in C++, or ``None`` in Rust to leave the
 default or a per-output location unset. Rust wraps explicit locations in
@@ -433,18 +432,26 @@ when replay is disabled.
   unavailable because the first call with caller buffers performs the capture.
   After a replay backend error, close and reopen the session before retrying.
 
-Caller-owned CUDA streams (Rust)
---------------------------------
+.. _caller-owned-cuda-streams-rust:
+.. _runtime-cuda-streams:
 
-Construct a borrowed handle with
-``unsafe { lrt::CudaStream::from_raw(raw_stream) }`` from a ``cudaStream_t`` or
-``CUstream``, then put it in ``SessionOptions.cuda_streams`` under its device ID.
-Keep the stream and its primary context alive until the session and every peer
-are closed or destroyed. Initialization validates stream/device compatibility.
+Caller-owned CUDA streams
+-------------------------
+
+For native execution, set the stream for device 0 in ``SessionOptions.cuda_streams``:
+
+* **Python:** ``lrt.SessionOptions(device="cuda:0", cuda_streams={0: stream})`` accepts
+  a CUDA Stream Protocol object, such as a CuPy or PyTorch stream. The session
+  and its peers retain the stream object.
+* **C++:** ``options.cuda_streams[0] = stream;`` borrows a ``cudaStream_t`` or ``CUstream``.
+* **Rust:** ``options.cuda_streams.insert(0, unsafe { lrt::CudaStream::from_raw(raw_stream) });``
+
+Keep each stream's primary context alive until the session and every peer close.
+C++ and Rust callers also keep the borrowed stream alive for that lifetime.
+Initialization validates that the stream belongs to the selected device.
 
 Null and ``cudaStreamLegacy`` select the legacy default stream.
 ``cudaStreamPerThread`` is unsupported because sessions may move between threads.
 Inputs must already be ready and runs complete before return. Peers inherit
 supplied streams and their ordering, which can limit overlap; backends may use
-auxiliary streams with synchronization. Python and C++ currently manage streams
-internally.
+auxiliary streams with synchronization.

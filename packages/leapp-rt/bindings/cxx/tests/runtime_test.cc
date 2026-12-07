@@ -168,9 +168,25 @@ void DefaultEngine(const std::filesystem::path& fixtures, bool cuda) {
   lrt::Bundle bundle;
   Ok(lrt::Bundle::Open(fixtures / "feedback.yaml", &bundle));
   lrt::SessionOptions options;
+#ifdef LEAPP_TEST_CUDA
+  cudaStream_t stream = nullptr;
+#endif
   if (cuda) {
     options.device = lrt::ExecutionDevice::kCuda;
     UseCudaProvider(options);
+#ifdef LEAPP_TEST_CUDA
+    CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess);
+    options.cuda_streams[0] = stream;
+#endif
+  } else {
+    // Native validation rejects the per-thread sentinel before loading CUDA,
+    // even for CPU execution. This catches a dropped option in the C++ bridge.
+    options.cuda_streams[0] = reinterpret_cast<CUstream_st*>(2);
+    lrt::Session invalid;
+    auto status = lrt::Session::Open(bundle, options, &invalid);
+    CHECK(status.code() == lrt::ErrorCode::kInvalidArgument);
+    CHECK(status.message().find("cudaStreamPerThread") != std::string::npos);
+    options.cuda_streams.clear();
   }
   lrt::Session session;
   Ok(lrt::Session::Open(bundle, options, &session));
@@ -179,6 +195,13 @@ void DefaultEngine(const std::filesystem::path& fixtures, bool cuda) {
   Ok(session.NewSession(&peer));
   Ok(session.Close());
   Expect(Step(peer, 1, cuda), 1);
+  Ok(peer.Close());
+#ifdef LEAPP_TEST_CUDA
+  if (cuda) {
+    CHECK(cudaStreamSynchronize(stream) == cudaSuccess);
+    CHECK(cudaStreamDestroy(stream) == cudaSuccess);
+  }
+#endif
 }
 
 void FeedbackAndLifetimes(const std::filesystem::path& fixtures) {
