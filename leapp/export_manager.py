@@ -212,8 +212,7 @@ class ExportManager:
         for name, node in list(self.nodes.items()):
             node.validate_semantics()
             # Created only by set_semantics(): no ports, nothing to compile.
-            unused = not node.inputs and not node.outputs
-            if unused and node.node_index == LeappNode.UNSET_NODE_INDEX:
+            if not node.has_ports and node.node_index == LeappNode.UNSET_NODE_INDEX:
                 del self.nodes[name]
         incomplete_nodes = [
             name

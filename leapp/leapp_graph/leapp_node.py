@@ -285,6 +285,11 @@ class LeappNode:
         """Whether this node is currently recording operations."""
         return False
 
+    @property
+    def has_ports(self) -> bool:
+        """Whether tensors are registered; False for set_semantics()-only nodes."""
+        return bool(self.inputs or self.outputs)
+
     def publish_output_port(self, value, port: str):
         """Record that ``value`` is this node's output named ``port``.
 

@@ -668,7 +668,13 @@ def test_variable_output_cannot_feed_an_earlier_node(dynamic_session):
 
 
 def test_sizes_cannot_escape_into_another_recording_node(dynamic_session):
-    """Scalar arithmetic and factories reject sizes owned by another captured node."""
+    """Scalar arithmetic and factories reject sizes owned by another captured node.
+
+    A node that only holds predefined semantics has no ports and does not record.
+    """
+    annotate.set_semantics(
+        "second", inputs=[TensorSemantics("y")], allow_unregistered_ports=True
+    )
     x = annotate.input_tensors("first", _sequence())
     length = x.shape[1]
     y = annotate.output_tensors("first", {"y": x * 2}, export_with="pt2")
