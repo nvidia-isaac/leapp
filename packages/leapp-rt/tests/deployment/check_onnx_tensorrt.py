@@ -12,8 +12,11 @@ import numpy as np
 
 
 def tensorrt(options):
-    """Configure ONNX GPU inference through its default TensorRT provider."""
-    return {f"ort.tensorrt.{key}": value for key, value in options.items()}
+    """Select TensorRT and pass through its provider settings."""
+    return {
+        "execution_provider": "tensorrt",
+        **{f"ort.tensorrt.{key}": value for key, value in options.items()},
+    }
 
 
 def check_cache(

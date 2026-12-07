@@ -45,9 +45,7 @@ lrt::EngineKind TestEngine() {
       ? lrt::EngineKind::kTriton : lrt::EngineKind::kNative;
 }
 
-// Keeps ONNX nodes on ONNX Runtime's CUDA provider. These tests don't exercise
-// TensorRT, the default on CUDA, so they don't build engines or write the
-// bundle's engine cache.
+// Keep these CUDA tests independent of TensorRT and its engine cache.
 void UseCudaProvider(lrt::SessionOptions& options) {
   options.options["execution_provider"] = "cuda";
 }

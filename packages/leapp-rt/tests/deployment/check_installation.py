@@ -17,16 +17,8 @@ import numpy as np
 
 
 def session_options(engine, device):
-    """Session options keeping ONNX nodes on CUDA on ONNX Runtime's CUDA provider.
-
-    TensorRT, the default on CUDA, may be absent from the checked installation
-    and needs a writable engine cache beside the bundle; check_onnx_tensorrt.py
-    checks it separately.
-    """
-    options = {"execution_provider": "cuda"} if device.startswith("cuda") else {}
-    return lrt.SessionOptions(
-        engine=engine, device=device, output_device="cpu", options=options
-    )
+    """Exercise the default providers for the chosen engine and device."""
+    return lrt.SessionOptions(engine=engine, device=device, output_device="cpu")
 
 
 def fixture(backend, device="cpu"):

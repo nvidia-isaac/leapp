@@ -120,12 +120,11 @@ impl Loaded {
 /// ONNX Runtime selections parsed from one ONNX node's options.
 ///
 /// The bare key `execution_provider` is interpreted here; on CUDA it defaults to
-/// `tensorrt`. `ort.tensorrt.*` and `ort.cuda.*` configure ONNX Runtime's
+/// `cuda`. `ort.tensorrt.*` and `ort.cuda.*` configure ONNX Runtime's
 /// TensorRT and CUDA providers: keys are forwarded unchanged, without the
 /// prefix, and override the runtime's defaults.
 struct NodeOptions {
-    /// TensorRT with CUDA fallback unless `execution_provider: cuda` selects the
-    /// CUDA provider alone.
+    /// Whether to register the TensorRT provider ahead of the CUDA provider.
     tensorrt: bool,
     /// TensorRT provider options using ORT's names.
     tensorrt_options: HashMap<String, String>,
@@ -136,8 +135,8 @@ struct NodeOptions {
 impl NodeOptions {
     fn parse(parameters: &HashMap<String, String>) -> Result<Self> {
         let tensorrt = match parameters.get("execution_provider").map(String::as_str) {
-            None | Some("tensorrt") => true,
-            Some("cuda") => false,
+            None | Some("cuda") => false,
+            Some("tensorrt") => true,
             Some(other) => bail!("execution_provider must be tensorrt or cuda; got {other}"),
         };
         let mut result = Self {
@@ -153,8 +152,7 @@ impl NodeOptions {
             let (options, name, value) = if let Some(name) = key.strip_prefix("ort.tensorrt.") {
                 ensure!(
                     tensorrt,
-                    "{key} requires the tensorrt execution provider, but execution_provider \
-                     is cuda in node_options or options"
+                    "{key} requires execution_provider: tensorrt in node_options or options"
                 );
                 (&mut result.tensorrt_options, name, value.as_str())
             } else if let Some(name) = key.strip_prefix("ort.cuda.") {
@@ -225,7 +223,7 @@ impl Model {
             cache_directory,
         } = *context;
         let mut onnx = NodeOptions::parse(options.unwrap_or(&HashMap::new()))?;
-        // TensorRT, the default provider, applies only to CUDA execution.
+        // The TensorRT provider applies only to CUDA execution.
         onnx.tensorrt &= matches!(location, MemoryLocation::Cuda { .. });
         if replay {
             ensure!(

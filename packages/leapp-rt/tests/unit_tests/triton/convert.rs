@@ -79,27 +79,28 @@ fn onnx_tensorrt_preserves_per_node_triton_parameters() {
         let fixture = Fixture::new();
         let bundle = fixture.open();
         let mut pipeline = convert_bundle(&bundle, ExecutionDevice::Cuda { device_id: 0 }).unwrap();
-        let policy = parameters
+        let mut policy: HashMap<_, _> = parameters
             .iter()
             .map(|(key, value)| (format!("ort.tensorrt.{key}"), value.clone()))
             .collect();
+        policy.insert("execution_provider".into(), "tensorrt".into());
         configure_tensorrt(
             &mut pipeline,
             &bundle,
             &crate::SessionOptions {
                 device: ExecutionDevice::Cuda { device_id: 0 },
-                node_options: HashMap::from([
-                    ("a_policy".into(), policy),
-                    (
-                        "z_observation".into(),
-                        [("execution_provider".into(), "cuda".into())].into(),
-                    ),
-                ]),
+                node_options: HashMap::from([("a_policy".into(), policy)]),
                 ..Default::default()
             },
         )
         .unwrap();
+        // The other ONNX node uses the CUDA provider with no explicit choice.
         assert!(pipeline.models[0].config.optimization.is_none());
+        assert!(!fixture
+            .directory
+            .path()
+            .join("leapp-cache/z_observation")
+            .exists());
         let accelerators = &pipeline.models[1]
             .config
             .optimization
@@ -145,7 +146,17 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
         (
             "a_policy",
             ExecutionDevice::Cuda { device_id: 0 },
-            [("ort.tensorrt.user_compute_stream".into(), "123".into())].into(),
+            [("ort.tensorrt.trt_fp16_enable".into(), "1".into())].into(),
+            "requires execution_provider: tensorrt",
+        ),
+        (
+            "a_policy",
+            ExecutionDevice::Cuda { device_id: 0 },
+            [
+                ("execution_provider".into(), "tensorrt".into()),
+                ("ort.tensorrt.user_compute_stream".into(), "123".into()),
+            ]
+            .into(),
             "controlled by SessionOptions",
         ),
         (
@@ -161,10 +172,13 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
         (
             "a_policy",
             ExecutionDevice::Cuda { device_id: 0 },
-            [(
-                "ort.tensorrt.trt_cuda_graph_enable".into(),
-                "invalid".into(),
-            )]
+            [
+                ("execution_provider".into(), "tensorrt".into()),
+                (
+                    "ort.tensorrt.trt_cuda_graph_enable".into(),
+                    "invalid".into(),
+                ),
+            ]
             .into(),
             "controlled by SessionOptions::cuda_graph_replay",
         ),
@@ -250,6 +264,7 @@ fn tensorrt_engine_cache_is_kept_until_the_model_changes() {
             &bundle,
             &crate::SessionOptions {
                 device: cuda,
+                options: [("execution_provider".into(), "tensorrt".into())].into(),
                 ..Default::default()
             },
         )
@@ -287,6 +302,7 @@ fn session_options_are_defaults_for_node_options() {
         &crate::SessionOptions {
             device: cuda,
             options: pairs(&[
+                ("execution_provider", "tensorrt"),
                 ("ort.tensorrt.precision_mode", "FP16"),
                 ("ort.tensorrt.trt_engine_cache_enable", "0"),
             ]),

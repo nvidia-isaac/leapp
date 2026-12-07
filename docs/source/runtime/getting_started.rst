@@ -244,10 +244,12 @@ See :doc:`installation` for installing each interface and its dependencies.
 Try Optimizing The Sample!
 --------------------------
 
-The same ``control.onnx`` can run on an NVIDIA GPU. Complete the
-:ref:`TensorRT setup for your platform <onnx-tensorrt-provider>` and install
-CuPy for your CUDA version. Add this to the Python example above to reuse
-``bundle`` and ``inputs`` and print the six joint targets.
+The same ``control.onnx`` can run on an NVIDIA GPU with ONNX Runtime's CUDA
+provider by default. Install CuPy for your CUDA version. To try the TensorRT
+variant below, also complete the
+:ref:`TensorRT setup for your platform <onnx-tensorrt-provider>`.
+The example reuses ``bundle`` and ``inputs`` from above and prints the six joint
+targets.
 
 .. code-block:: python
 
@@ -267,7 +269,6 @@ With an empty :ref:`engine cache <runtime-tensorrt-engine-cache>`,
 ``lrt.Session.open(...)`` can take several minutes while TensorRT builds and
 saves the engine. Later sessions can reuse the cached engine and start faster.
 
-TensorRT is the default ONNX Runtime provider on GPU. To compare it with the
-:ref:`CUDA execution provider <runtime-node-options>`, change ``"tensorrt"`` to
-``"cuda"`` and reopen the session. Measure repeated ``session.run(...)`` calls
-after initialization to compare inference latency.
+To compare with the default :ref:`CUDA execution provider <runtime-node-options>`,
+remove the ``node_options`` line and reopen the session. Measure repeated
+``session.run(...)`` calls after initialization to compare inference latency.
