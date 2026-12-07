@@ -180,8 +180,11 @@ for metadata supplied separately from values. Named `TensorSemantics`
 descriptors need no `ref` for this call. Call after `start()` and before
 `compile_graph()`, including after `stop()`. Calls before `start()`, or after
 `stop()` for a node that does not exist, are ignored. Existing ports are checked by
-default; `allow_unregistered_ports=True` permits predefinition and creates the
-node if needed. Later calls replace the supplied descriptions in full; registered variable
+default. Prefer calling it after the ports exist so names and shapes are
+checked on the spot; use `allow_unregistered_ports=True` only when a
+description must precede its tensor (it creates the node if needed). Unmatched
+names never fail compilation: they appear in an `Unused ... semantics` warning,
+so check the log after `compile_graph()`. Later calls replace the supplied descriptions in full; registered variable
 sizes persist when omitted and cannot change. The
 node owns the metadata independently of its executable ports; export reads
 the current map. See [semantics](references/semantics.md) for validation,

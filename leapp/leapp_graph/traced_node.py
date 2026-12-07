@@ -183,7 +183,7 @@ class TracedTensorNode(LeappNode):
         self.tracer.root = torch.nn.Module()
         self.tracer.tensor_attrs = {}
         self._parameter_constants.clear()
-        self.trimmed_ports = {"inputs": set(), "outputs": set()}
+        self.trimmed_inputs = set()
         self._next_buffer_idx = 0
         self.m = None
         self._model_captured = False
@@ -874,7 +874,7 @@ class TracedTensorNode(LeappNode):
                 self.graph.erase_node(node)
 
         if trimmed_inputs:
-            self.trimmed_ports["inputs"].update(trimmed_inputs)
+            self.trimmed_inputs.update(trimmed_inputs)
             _get_logger().warning(
                 f"Warning: when building the graph module for {self.name}, "
                 "detected the following inputs are not used in the computation or directly returned as output: "

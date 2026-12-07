@@ -297,9 +297,12 @@ User-facing integration recipes belong here, not in this file.
   inputs to `input_tensors()`. Collect all annotated modules on the node before
   this check, registering mutated buffers and removing unchanged ones.
 - Keep semantic metadata in each node's direction/name map, independent of
-  tensor values and input/output descriptions. Registration validates the map;
-  YAML generation and visualization look up current metadata for surviving
-  ports. Preserve declared identity through backend renaming and keep valid
+  tensor values and input/output descriptions. The map is a passive registry:
+  writes check only the descriptor and any port that already exists; port
+  registration, YAML generation, and visualization look up entries for the
+  ports that actually exist. Never fail on entries without a port; report them
+  in the compile-time `Unused ... semantics` warning. Drop nodes created only
+  by `set_semantics()` at compile. Preserve declared identity through backend renaming and keep valid
   metadata for intentionally removed inputs out of executable I/O.
 - Fix axis sizes when a port is registered. Later declarations may omit or
   repeat them; reject a different size (`validate_unchanged_axis_sizes`) rather

@@ -299,10 +299,13 @@ exist, during capture, or after stopping capture, before compilation begins:
                type: tensor
                kind: joint/position
 
-By default, the named ports must already be registered. Pass
-``allow_unregistered_ports=True`` to predefine descriptions before their ports
-exist; this creates the node if needed. Predefinitions that never match a port
-fail at compilation.
+By default, the named ports must already be registered, so names and shapes
+are checked immediately; prefer this. Pass ``allow_unregistered_ports=True``
+only when a description must exist before its port; this creates the node if
+needed, and each entry is checked when its port is registered. Entries that
+never match a port are ignored: :func:`~leapp.compile_graph` lists them in an
+``Unused ... semantics`` warning instead of failing, so check the log for
+misspelled names.
 
 Variable sizes can also be predefined, but cannot change once the port is
 registered; see :ref:`variable-sizes-declaration`.

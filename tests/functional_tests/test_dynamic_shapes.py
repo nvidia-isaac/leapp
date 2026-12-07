@@ -153,7 +153,7 @@ def test_every_seen_example_obeys_axis_lengths(dynamic_session, port):
     run(limit)
     node = _MANAGER.get_nodes()["node"]
     if port == "trimmed":
-        assert "x" in node.trimmed_ports["inputs"]
+        assert "x" in node.trimmed_inputs
     for length, error in (
         (2, "must be in"),
         (7, "must follow step"),

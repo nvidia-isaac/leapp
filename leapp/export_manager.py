@@ -209,8 +209,12 @@ class ExportManager:
         self._next_completed_node_index += 1
 
     def validate_nodes_ready_for_compile(self):
-        for node in self.nodes.values():
+        for name, node in list(self.nodes.items()):
             node.validate_semantics()
+            # Created only by set_semantics(): no ports, nothing to compile.
+            unused = not node.inputs and not node.outputs
+            if unused and node.node_index == LeappNode.UNSET_NODE_INDEX:
+                del self.nodes[name]
         incomplete_nodes = [
             name
             for name, node in self.nodes.items()
@@ -320,7 +324,7 @@ class ExportManager:
             # last declaration wins.
             reentry_semantics = {}
             for name, semantics in metadata.items():
-                if name in traced_tensors_node.trimmed_ports["inputs"]:
+                if name in traced_tensors_node.trimmed_inputs:
                     continue
                 port = traced_tensors_node.get_io_description_by_name(
                     name, traced_tensors_node.inputs

@@ -236,7 +236,7 @@ def test_compile_materializes_once_and_saves_repaired_model():
         ],
         outputs=[SimpleNamespace(name=name) for name in ("sliced", "picked")],
         graph=torch.fx.Graph(),
-        trimmed_ports={"inputs": set(), "outputs": set()},
+        trimmed_inputs=set(),
     )
     backend = ONNXDynamoExportBackend(context)
     with (
@@ -248,7 +248,7 @@ def test_compile_materializes_once_and_saves_repaired_model():
     # Count is the performance regression contract: each read copies all weights.
     assert len(accesses) == 1
     assert [item.name for item in context.inputs] == ["x"]
-    assert context.trimmed_ports["inputs"] == {"unused"}
+    assert context.trimmed_inputs == {"unused"}
     path = Path(backend.compiled_model._source_dir) / "shared_scalar.onnx"
     saved = onnx.load(path)
     onnx.checker.check_model(saved, full_check=True)

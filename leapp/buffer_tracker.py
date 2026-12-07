@@ -239,9 +239,7 @@ class BufferTracker:
                 # Remove from input descriptions (no longer a dynamic input)
                 for description in traced_node.inputs:
                     if description.name == clean_name:
-                        # The whole state is removed, so both directions.
-                        for removed in traced_node.trimmed_ports.values():
-                            removed.update(description.declared_names)
+                        traced_node.trimmed_inputs.update(description.declared_names)
                 traced_node.inputs = [
                     d for d in traced_node.inputs if d.name != clean_name
                 ]

@@ -520,7 +520,8 @@ Annotations
 * By default, names must match registered ports in the specified direction.
   Unknown names raise ``ValueError``.
 * ``allow_unregistered_ports=True`` permits predefinition and creates the node
-  if needed, without adding executable ports. Unresolved names fail compilation.
+  if needed, without adding executable ports. Names that never match a port
+  are ignored with a warning at compilation. Prefer the default check.
 * ``states`` describes both state ports; both must exist unless predefinition
   is enabled. Use ``state_tensors()`` and ``update_state()`` to create feedback.
   Semantics for a module buffer baked as a constant are ignored.
