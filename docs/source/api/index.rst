@@ -525,7 +525,8 @@ Annotations
   is enabled. Use ``state_tensors()`` and ``update_state()`` to create feedback.
   Semantics for a module buffer baked as a constant are ignored.
 * Each valid call replaces the full description of supplied ports, clearing
-  omitted fields and preserving other ports. Inline annotations share this store
+  omitted fields except registered ``Axis(size=...)`` values, and preserves
+  other ports. Inline annotations share this store
   and replacement policy.
 * Missing or duplicate names, incompatible layouts, and output setpoints fail
   atomically. Known shapes validate immediately; otherwise, checks wait for

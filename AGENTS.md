@@ -26,6 +26,7 @@ skill installations.
 | Warp tracing (`TracedWpArray`, APIC, `warp_op`) | [Warp guide](references/warp.md) |
 | Public annotate/lifecycle API or docs examples | `docs/source/api/index.rst` plus the matching guide under `docs/source/` |
 | Semantic declarations, validation, or serialization | `docs/source/semantics/usage.rst`, `leapp/leapp_graph/leapp_node.py`, and `tests/unit_tests/test_tensor_semantics.py` |
+| Variable axis sizes / shape contracts | `docs/source/semantics/variable_sizes.rst`, `leapp/utils/shape_contracts.py`, `leapp/utils/shape_export.py`, `tests/unit_tests/test_shape_contracts.py` |
 | Graph PNG layout | `packages/leapp-visualization/` |
 | Export backends | `leapp/backends/` |
 | Export/validation diagnostic messages and hint selection | `leapp/utils/diagnostics.py`; model execution, logging, and raising remain with the caller |
@@ -42,12 +43,13 @@ leapp/                      # installable package
   leapp.py                  # start / stop / compile_graph / annotate facade
   export_manager.py         # annotate.* implementations
   inference_manager.py      # runtime loader for exported YAML
-  backends/                 # jit, onnx-dynamo, onnx-torchscript, pt2, executorch, none
+  backends/                 # jit-script/-trace, onnx-dynamo/-torchscript, exported-program (pt2), executorch; trt load-only
   leapp_graph/
+    leapp_node.py           # backend selection, semantic map, I/O validation
     traced_node.py          # per-node FX capture and compile
     leapp_graph.py          # pipeline wiring, feedback, visualize hook
-    datatypes/              # TracedData, TracedTensor, TracedNpArray, TracedWpArray
-  utils/                    # logging, TensorSemantics, enums, GraphConfigs
+    datatypes/              # TracedData, TracedTensor, TracedNpArray, TracedWpArray, TracedInt
+  utils/                    # logging, diagnostics, semantics, shape_* (variable axes), GraphConfigs
 packages/leapp-visualization/   # static PNG layout (ships with leapp)
 docs/source/                # Sphinx (NVIDIA theme)
 examples/                   # runnable samples; CI runs tests/test_examples/
@@ -129,7 +131,8 @@ use the broader commands when the change spans that area.
 | Change | Run |
 |---|---|
 | Torch tracing / indexing | `pytest tests/unit_tests/test_traced_tensor.py tests/unit_tests/test_view_mutations.py -v` |
-| NumPy tracing | `pytest tests/unit_tests/test_traced_np_array.py tests/unit_tests/test_numpy_compatibility.py tests/unit_tests/test_conversion.py -v` |
+| NumPy tracing | `pytest tests/unit_tests/test_traced_np_array.py tests/unit_tests/test_numpy_compatibility.py tests/unit_tests/test_numpy_slicing.py tests/unit_tests/test_conversion.py -v` |
+| Variable sizes | `pytest tests/unit_tests/test_shape_contracts.py tests/functional_tests/test_dynamic_shapes.py tests/functional_tests/test_data_dependent_shapes.py -v` |
 | Annotate / I/O / state | `pytest tests/functional_tests/ -v` |
 | Examples | `pytest tests/test_examples/ -v` |
 | Visualization | `pytest packages/leapp-visualization/tests/ -v` |
@@ -191,7 +194,7 @@ Add unknown words to `docs/source/spelling_wordlist.txt`. New screenshots:
 ```bash
 python -m pip install -e ".[dev,test,warp-cu12]"  # CUDA 12
 python -m pip install -e ".[dev,test,warp-cu13]"  # CUDA 13
-python -m pip install -e ".[dev,test,warp-cu13,executorch]"  # with ExecuTorch (Python 3.11+, not with warp-cu12)
+python -m pip install -e ".[dev,test,warp-cu13,executorch]"  # with ExecuTorch (torch 2.15; not with warp-cu12)
 ```
 
 ### Python formatting
@@ -235,8 +238,9 @@ leapp-build-warp-runtime
 leapp-build-warp-runtime --status
 ```
 
-The build always produces the ONNX and PT2 adapters together in
-`${XDG_CACHE_HOME:-~/.cache}/leapp/warp-runtime/build` on Linux. It must
+The build always produces the ONNX and PT2 adapters together, by default in
+`${XDG_CACHE_HOME:-~/.cache}/leapp/warp-runtime/build` on Linux
+(`--build-dir` overrides it; CI uses that). It must
 never install dependencies: fail clearly when CMake, CUDA `nvcc`, Warp
 native/APIC resources, ONNX Runtime, or PyTorch CMake resources are
 missing. CMake downloads version-matched ONNX Runtime public headers;
@@ -251,7 +255,7 @@ Commits must be DCO signed (`git commit -s`). See `CONTRIBUTING.md`.
 ## Version bump
 
 Keep these in lockstep: `leapp/__init__.py` (`__version__`),
-`pyproject.toml`, `docs/source/conf.py` fallback, and example YAML
+`pyproject.toml`, `uv.lock` (refresh it), `docs/source/conf.py` fallback, and example YAML
 `leapp version` in
 `docs/source/api/index.rst` and `docs/source/generated_configs.rst`.
 `leapp-visualization` has an independent version in
@@ -274,10 +278,13 @@ diff (`git diff origin/main...HEAD`) is the true delta.
 | `guides/nodes.rst` | `method` vs `input_tensors` / `output_tensors` |
 | `guides/export.rst` | Backends and `export_with` |
 | `guides/graph.rst` | State, `annotate.module`, feedback |
+| `guides/patching.rst` | `FunctionPatch` |
 | `guides/buffers.rst` | `static_outputs`, `mirror_leapp_tags` |
 | `guides/debugging.rst` | Validation, logs, dry_run, `non_traced` |
 | `leapp_runtime.rst` | `InferenceManager` |
-| `semantics/` | `TensorSemantics`, kinds, `TemporalAxis` |
+| `semantics/` | `TensorSemantics`, `set_semantics`, `Kind` / `Axis`, spatial; `TemporalAxis` is legacy |
+| `semantics/variable_sizes.rst` | `Axis(size=...)`, when sizes can be declared |
+| `tensor_libraries/` | Torch, NumPy, Warp support and limits |
 | `generated_configs.rst` | YAML shape |
 | `api/index.rst` | Public signatures |
 
@@ -294,6 +301,10 @@ User-facing integration recipes belong here, not in this file.
   YAML generation and visualization look up current metadata for surviving
   ports. Preserve declared identity through backend renaming and keep valid
   metadata for intentionally removed inputs out of executable I/O.
+- Fix axis sizes when a port is registered. Later declarations may omit or
+  repeat them; reject a different size (`validate_unchanged_axis_sizes`) rather
+  than recapturing implicitly. `set_semantics()` is a no-op outside a tracing
+  session for nodes that do not exist.
 - Apply pruned-input validation exemptions only to inputs. Outputs and state
   updates sharing a removed input's name must still validate and cache samples.
 - Tracing can enter branches that are not needed to produce the declared

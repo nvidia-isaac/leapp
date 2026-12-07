@@ -8,7 +8,7 @@ LEAPP records Warp regions as `leapp::warp_runner` custom operations, embedding 
 
 Current export/capture requirements are Linux, Python >=3.11, a CUDA GPU, Warp >=1.20, and a matching CUDA toolkit with `nvcc`. Native builds also need a C++17 compiler (C++20 for PyTorch >=2.13), CMake >=3.18, and network access to download ONNX Runtime headers. Exports retain generated CUDA source so Warp can recompile an incompatible binary for the destination GPU. Kernels must use features supported by that GPU. Verify version-specific requirements before installing.
 
-Use the application's environment and package manager. A default `leapp` installation does not install Warp support. Select **one** extra matching the CUDA toolkit (not merely the driver's maximum supported CUDA version):
+Use the application's environment and package manager. A default `leapp` installation does not install Warp support. The `executorch` extra conflicts with `warp-cu12`; use `warp-cu13` with it. Select **one** extra matching the CUDA toolkit (not merely the driver's maximum supported CUDA version):
 
 ```bash
 python -m pip install "leapp[warp-cu12]"  # CUDA 12; respect the project's LEAPP version pin
@@ -19,7 +19,7 @@ leapp-build-warp-runtime --status
 
 For an actual LEAPP source checkout managed by uv, `uv sync --extra test --extra warp-cu12` (or `warp-cu13`) is the alternative. Do not assume a downstream project defines these extras.
 
-The CUDA extras select compatible `cupti-python` and `onnxruntime-gpu` packages with CUDA/cuDNN runtime dependencies. Do not independently install a mismatched CUPTI major or add a competing CPU ONNX Runtime package. Check `nvcc --version`, `python -m pip check`, and `onnxruntime.get_available_providers()` in the export environment; Warp ONNX replay needs `CUDAExecutionProvider`.
+The CUDA extras select compatible `cupti-python` and `onnxruntime-gpu` packages with CUDA/cuDNN runtime dependencies. Do not independently install a mismatched CUPTI major. The base CPU `onnxruntime` dependency can coexist; what matters is the GPU provider. Check `nvcc --version`, `python -m pip check`, and `onnxruntime.get_available_providers()` in the export environment; Warp ONNX replay needs `CUDAExecutionProvider`.
 
 The build command builds **both ONNX and PT2 native adapters**, checking rather than installing dependencies. Default discovery uses the user cache:
 
@@ -95,19 +95,21 @@ A Warp operation must not consume active arrays owned by different nodes. Finish
 ## Constraints and process effects
 
 - Boundary arrays need scalar or densely packed homogeneous dtypes. Logical `(B, N)` `wp.vec3` arrays are represented as `(B, N, 3)` float32. Heterogeneous `@wp.struct` arrays are unsupported at these boundaries.
+- Warp inputs and outputs cannot have variable sizes when exporting a model; only `export_with=None` nodes may declare them.
 - CPU Warp arrays can execute eagerly but cannot replay in the exported CUDA runner. Successful discovery does not prove export compatibility.
 - Public Warp array APIs are traced. Keep geometry resources (`Mesh`, `Bvh`, `HashGrid`, `Volume`), `wp.Tape`, user-created CUDA graphs, and private `warp._*` calls outside traced regions.
 - `from warp import launch`-style module aliases imported before `leapp.start()` are redirected for the session; locals, closures, containers, and default arguments holding Warp functions are not.
 - Data-dependent changes to the sequence of host Warp calls can diverge between passes. This concerns captured call structure, not every conditional inside a kernel body.
 - Capture disables Torch's CUDA caching allocator for the rest of the process. Warp compiler settings remain unchanged, including on import. `wp.config.enable_array_function_overrides` is set for the session and restored at `stop()`.
-- Recompilation of retained CUDA source can add first-load latency; separate it from steady-state replay when measuring performance. The runtime caches recompiled code under `$XDG_CACHE_HOME/leapp/warp-apic` (override: `LEAPP_WARP_APIC_CACHE_DIR`), so only the first session on a GPU pays it.
-- `leapp.start(warp_source_recovery=...)`: `"auto"` (default) exports a region binary-only with a warning when its source cannot be retained (external CUDA includes, MathDx/LTO links, `strip_hash=True`); `"required"` rejects it; `"off"` never retains source. Export and replay need the exact same Warp version.
+- Recompilation of retained CUDA source can add first-load latency; separate it from steady-state replay when measuring performance. The runtime caches recompiled code under `${XDG_CACHE_HOME:-~/.cache}/leapp/warp-apic` (override `LEAPP_WARP_APIC_CACHE_DIR`; headers `LEAPP_WARP_INCLUDE_DIR`), so only the first session on a GPU pays it. An unwritable cache recompiles every session.
+- `leapp.start(warp_source_recovery=...)`: `"auto"` (default) exports a region binary-only with a warning when its source cannot be retained (external CUDA includes, MathDx/LTO links, LLVM-CUDA compilation, `strip_hash=True`); `"required"` rejects it; `"off"` never retains source. Export and replay need the exact same Warp version.
 
 ## Troubleshooting and delivery
 
 | Symptom | Check |
 |---------|-------|
 | No Warp backend / runtime missing | Matching extra, `leapp-build-warp-runtime --status`, initialization before start, global patching, and valid overrides. |
+| `output_tensors` receives non-traced tensors after `wp.to_torch` | Warp backend absent; `start()` installs none silently. Build the runtime, call `wp.init()` before `start()`, check `--status`. |
 | CUPTI initialization fails | CUPTI and toolkit major versions match; do not randomly upgrade packages. |
 | Missing second APIC capture pass | Execute the same annotated path twice in one session. Dry-run still needs a second discovery-path replay even though APIC capture is skipped. |
 | More regions / segment diverged | Compare host call sequence and boundaries between passes; reset relevant application state without changing intended semantics. |
