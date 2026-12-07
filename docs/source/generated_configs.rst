@@ -261,22 +261,25 @@ The ``models`` mapping is deterministically ordered. LEAPP guarantees:
       ExecuTorch with the program.
 
    ``delegate``
-      For a ``pte`` node, the delegate the program was built for: ``xnnpack``
-      (CPU), ``cuda``, or ``tensorrt`` (TensorRT engines, plus the CUDA backend
-      for what TensorRT does not take; it needs Torch-TensorRT's ExecuTorch
-      runtime). A ``cuda`` or ``tensorrt`` program runs on the first visible
-      GPU. The ``.pte`` file itself decides what runs; this entry does not
-      limit it.
+      The delegate used to build a ``pte`` node:
+
+      * ``xnnpack``: CPU execution.
+      * ``cuda``: ExecuTorch's CUDA backend.
+      * ``tensorrt``: TensorRT engines with CUDA fallback. Requires
+        Torch-TensorRT's ExecuTorch runtime.
+
+      Both GPU delegates run on the first visible GPU. The ``.pte`` file
+      determines execution; changing this field does not change the program.
 
    ``torch_version`` and ``executorch_version``
-      The versions that built the artifact: ``torch_version`` for ``pt2`` and
-      ``pte`` nodes, and ``executorch_version`` for ``pte`` nodes.
+      Build versions. ``torch_version`` is recorded for ``pt2`` and ``pte``
+      nodes; ``executorch_version`` is recorded for ``pte`` nodes.
 
    ``torch_tensorrt_version``
-      For a ``tensorrt`` program, the Torch-TensorRT version that built it. Its
-      engines load only with the TensorRT that this version's ExecuTorch
-      runtime pins, so install ``torch_tensorrt[executorch]`` at this version
-      where the program runs.
+      The Torch-TensorRT build version for a ``tensorrt`` program. Install
+      ``torch_tensorrt[executorch]`` at this version on the deployment machine
+      to obtain the matching TensorRT runtime. For pip, omit any local build
+      suffix such as ``+cu132``.
 
 ``pipeline``
 ------------

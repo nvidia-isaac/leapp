@@ -35,10 +35,9 @@ Use ``InferenceManager`` to:
 
 .. note::
 
-   An ExecuTorch program can hold compiled native code that runs when
-   ``InferenceManager`` loads or runs it, and one built for ``"cuda"`` or
-   ``"tensorrt"`` does. The ``.pte`` decides what runs, not the delegate the
-   YAML names, so load any ExecuTorch bundle only from a source you trust.
+   Load ExecuTorch bundles only from sources you trust. GPU programs contain
+   native code that executes when loaded or run. The ``.pte`` file determines
+   what executes; the YAML delegate field does not restrict it.
 
 Running With Your Own Values
 ============================

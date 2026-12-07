@@ -36,7 +36,8 @@ node being traced. That graph is the only thing an export backend ever sees.
 
       It is the one form every torch export path already accepts, so a single
       recording can leave as TorchScript, ``.pt2``, ONNX, or ExecuTorch through
-      the same FX interface. It is also plain Python, so LEAPP can edit it after the fact.
+      the same FX interface. It is also plain Python, so LEAPP can edit it
+      after capture.
 
    .. grid-item-card:: How LEAPP fills it
       :class-card: leapp-fit-card sd-rounded-3
