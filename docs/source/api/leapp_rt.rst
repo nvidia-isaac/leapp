@@ -792,7 +792,7 @@ Field types
    .. tab-item:: Python
       :sync: python
 
-      ``lrt.SessionOptions`` is a frozen dataclass. Each collection starts empty.
+      ``lrt.SessionOptions`` is a frozen ``dataclass``. Each collection starts empty.
 
       .. literalinclude:: ../../../packages/leapp-rt/bindings/python/python/lrt/__init__.py
          :language: python
