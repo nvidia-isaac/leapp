@@ -106,19 +106,25 @@ Apply these rules when adding or changing tests:
 4. **Compile once, replay several inputs.** Reuse captured/exported artifacts
    for changed-input replay. Choose inputs that expose frozen capture values and
    relevant boundaries; extra random samples need a coverage reason.
-5. **Parameterize for maintainability.** Parameterization removes repeated code
+5. **Capture over several iterations and re-enter.** LEAPP is moving toward
+   capture from real data, where each node runs many times with changing
+   values. A single pass only covers the first trace. Run annotated paths at
+   least twice, and past `max_cached_io` when cached samples matter. Re-enter
+   with changed values and declarations, and check both what is accepted and
+   what is rejected.
+6. **Parameterize for maintainability.** Parameterization removes repeated code
    but still executes every case. Combining cases into one large test or a
    subtest loop also preserves their execution cost. Reduce redundant cases and
    exports rather than optimizing the displayed test count.
-6. **Prefer behavioral assertions.** Check values, shapes, dtypes, mutation,
+7. **Prefer behavioral assertions.** Check values, shapes, dtypes, mutation,
    identity, and pipeline connections as relevant. Exact graph names, node counts,
    private helper calls, and migration-only assertions need a specific contract
    or failure mode to justify them.
-7. **Share only immutable expensive fixtures.** Reuse exported artifacts when
+8. **Share only immutable expensive fixtures.** Reuse exported artifacts when
    safe; copy fixtures that a test edits. Give independent cases fresh inference
    managers, mutable buffers, and recurrent state. Restore global patches and
    singleton state after each test.
-8. **Make validation proportional.** Run affected cases while iterating, then
+9. **Make validation proportional.** Run affected cases while iterating, then
    the relevant neighboring suites before handoff. Run the full suite for broad
    changes and in CI. After checks pass, rerun or broaden them when new changes,
    failures, or unresolved concerns justify it. Report what ran and material gaps.
@@ -160,6 +166,8 @@ Required regression coverage for affected behavior:
 - Keep semantic regression coverage in
   `tests/unit_tests/test_tensor_semantics.py`, including registration timing,
   overrides, aliases, pruning, and exported metadata.
+- Annotation APIs and node state: cover the first capture, an accepted
+  re-entry, and a rejected re-entry for any state the API writes.
 
 ### Test cost and CI
 
@@ -304,6 +312,9 @@ User-facing integration recipes belong here, not in this file.
   in the compile-time `Unused ... semantics` warning. Drop nodes created only
   by `set_semantics()` at compile. Preserve declared identity through backend renaming and keep valid
   metadata for intentionally removed inputs out of executable I/O.
+- Semantic writes are last-write-wins: inline annotations, at first capture and
+  on re-entry, and `set_semantics()` each replace the named entries, and the
+  last write before `compile_graph()` is exported.
 - Fix axis sizes when a port is registered. Later declarations may omit or
   repeat them; reject a different size (`validate_unchanged_axis_sizes`) rather
   than recapturing implicitly. `set_semantics()` is a no-op outside a tracing
