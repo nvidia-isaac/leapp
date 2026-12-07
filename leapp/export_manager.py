@@ -154,6 +154,8 @@ class ExportManager:
         """Declare or replace node metadata before compilation begins."""
         if not isinstance(node_name, str) or not node_name.strip():
             raise ValueError("node_name must be a non-empty string")
+        if not ExportManager._interpret_graph and node_name not in self.nodes:
+            return
         created = node_name not in self.nodes
         node = self._setup_new_node(node_name) if created else self.nodes[node_name]
         try:
