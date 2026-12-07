@@ -265,3 +265,4 @@ Next steps
   runtime details in :doc:`generated_configs`.
 * Add recurrent state and feedback with :doc:`guides/graph`.
 * Browse the full :doc:`api/index`.
+* :ref:`Run this sample on GPU with TensorRT or CUDA <runtime-optimize-sample>`.

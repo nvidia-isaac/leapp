@@ -1,8 +1,10 @@
-=============
-API reference
-=============
+.. _api-reference:
 
-Public runtime and annotation APIs. Use the ``leapp`` module for graph
+=====================
+API reference (leapp)
+=====================
+
+Public tracing and annotation APIs. Use the ``leapp`` module for graph
 lifecycle control and the global ``annotate`` instance for node
 annotations.
 
@@ -747,9 +749,8 @@ See :doc:`/guides/buffers` for between-node copy examples.
 Runtime Deployment
 ==================
 
-The deployment runtime has Python, C++, and Rust interfaces. See
-:doc:`/runtime/interface` for bundle inspection, session functions, and tensor
-ownership, and :doc:`/runtime/session_options` for execution configuration.
+See :doc:`leapp_rt` for bundle inspection, session execution, and tensor
+ownership in Python, C++, and Rust.
 
 Worked example
 ==============

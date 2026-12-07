@@ -37,6 +37,9 @@ static LIBRARY: Mutex<Option<(PathBuf, Arc<ort::environment::Environment>)>> = M
 fn initialize(directory: &std::path::Path) -> Result<()> {
     let path = std::env::var_os("ORT_DYLIB_PATH")
         .map(PathBuf::from)
+        .or_else(|| {
+            crate::engines::installed_ort_sdk().map(|sdk| sdk.join("lib/libonnxruntime.so"))
+        })
         .unwrap_or_else(|| directory.join("onnxruntime/libonnxruntime.so"));
     let path = path
         .canonicalize()
@@ -237,9 +240,7 @@ impl Model {
                 "ONNX replay requires fixed, nonempty input and output shapes"
             );
         }
-        let directory = std::env::var_os("LEAPP_NATIVE_BACKENDS")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| "/opt/leapp-rt/backends".into());
+        let directory = crate::engines::native_backend_directory();
         initialize(&directory)?;
         location.validate()?;
         let _device = select_device(location)?;

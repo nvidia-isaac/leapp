@@ -21,25 +21,26 @@ import shutil
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from auditwheel.architecture import Architecture
+from auditwheel.libc import Libc
+from auditwheel.policy import WheelPolicies
 import lief
+from packaging.requirements import Requirement
 
 from build import ROOT, digest
-from payloads import DRIVER, SYSTEM, elf, licenses, relocate
+from payloads import DRIVER, SYSTEM, component_license, elf, relocate, torch_notices
 from sdk import inspect_sdk, verify_binary
 
 NAMESPACE = "_leapp_rt_backends"
 # Backends with a LEAPP plugin. ONNX needs none: the core loads ONNX Runtime
 # from the onnxruntime or onnxruntime-gpu package that its extras install.
-PLUGINS = ("torchscript", "nativert", "tensorrt")
+PLUGINS = {
+    "torchscript": "libleapp_torchscript.so",
+    "nativert": "libleapp_nativert_backend.so",
+    "tensorrt": "libleapp_tensorrt_backend.so",
+}
 # Every manylinux system provides these, like glibc; wheels never require them.
 CXX_RUNTIME = re.compile(r"^(libstdc\+\+\.so\.6|libgcc_s\.so\.1)$")
-LICENSES = {
-    "torchscript": "Apache-2.0",
-    "tensorrt": "Apache-2.0",
-    # libleapp_nativert.so is compiled from PyTorch sources, including their
-    # nlohmann/json, fmt and concurrentqueue headers.
-    "nativert": "Apache-2.0 AND BSD-3-Clause AND MIT AND (BSD-2-Clause OR BSL-1.0)",
-}
 
 
 def provider(library, versions, backend):
@@ -72,27 +73,41 @@ def provider(library, versions, backend):
 def payload(stage, backend):
     """LEAPP-built files for one backend, with their paths under NAMESPACE."""
     plugins = stage / f"leapp-backend-{backend}/lib/leapp/native-backends"
-    files = [
-        (path, PurePosixPath("backends", *path.relative_to(plugins).parts))
-        for path in sorted(plugins.rglob("*"))
-        if path.is_file()
-    ]
+    adapter = PurePosixPath(backend, PLUGINS[backend])
+    files = [(plugins / adapter, PurePosixPath("backends") / adapter)]
     if backend == "nativert":
         library = stage / "leapp-libs-nativert/lib/libleapp_nativert.so"
         files.append((library, PurePosixPath("lib", library.name)))
-    if not any(elf(source) for source, _ in files):
-        raise RuntimeError(f"No compiled {backend} plugin in {stage}")
+    for source, _ in files:
+        if not elf(source):
+            raise RuntimeError(
+                f"Missing or invalid compiled {backend} library: {source}"
+            )
     return files
 
 
-def link(source, target, own, versions, backend):
-    """Requirements and RUNPATH for one LEAPP binary; reject anything to copy."""
+def link(source, target, own, versions, backend, policies, glibc):
+    """Requirements, provider libraries and RUNPATH for one LEAPP binary."""
     binary = lief.ELF.parse(str(source))
     if binary is None:
         raise RuntimeError(f"Cannot read ELF binary: {source}")
+    symbols = {
+        entry.name: {symbol.name for symbol in entry.get_auxiliary_symbols()}
+        for entry in binary.symbols_version_requirement
+        if CXX_RUNTIME.fullmatch(entry.name)
+    }
+    required = policies.versioned_symbols_policy(symbols)
+    if required == policies.linux or tuple(
+        map(int, required.name.split("_")[1:3])
+    ) > tuple(map(int, glibc.split("."))):
+        names = ", ".join(sorted(set().union(*symbols.values())))
+        raise RuntimeError(
+            f"{source.name}: C++ runtime symbols {names} exceed the manylinux {glibc} baseline"
+        )
     # Directories are relative to site-packages, where pip installs every wheel.
     origin = f"{NAMESPACE}/{target.parent}"
     requirements = set()
+    external = {}
     directories = [origin]
     for library in binary.libraries:
         if SYSTEM.match(library) or DRIVER.match(library) or CXX_RUNTIME.match(library):
@@ -109,6 +124,7 @@ def link(source, target, own, versions, backend):
         requirement, directory = found
         if requirement:
             requirements.add(requirement)
+            external[f"{directory}/{library}"] = Requirement(requirement).name
         if directory not in directories:
             directories.append(directory)
     runpath = [
@@ -117,7 +133,7 @@ def link(source, target, own, versions, backend):
         else f"$ORIGIN/{os.path.relpath(directory, origin)}"
         for directory in directories
     ]
-    return requirements, runpath
+    return requirements, external, runpath
 
 
 def build_wheels(work, output, allow_unreleased=False):
@@ -134,7 +150,7 @@ def build_wheels(work, output, allow_unreleased=False):
         )
     if info.get("onnx_tensorrt"):
         raise RuntimeError(
-            "Backend wheels do not include ONNX TensorRT; use a Pixi environment for TensorRT acceleration"
+            "Rebuild this legacy SDK stage and run leapp-install-onnx-tensorrt in the deployment environment"
         )
     if not info["runtime_release"] and not allow_unreleased:
         raise RuntimeError(
@@ -170,8 +186,7 @@ def build_wheels(work, output, allow_unreleased=False):
         ),
     }
     build = f"h{hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]}_0"
-    # Plugins depend only on glibc and PyPI packages, so ARM servers and Jetson
-    # with JetPack 7 share one manylinux wheel.
+    # The wheel tag describes the host ABI. Vendor SDK support is platform-specific.
     architecture = {"linux-64": "x86_64", "linux-aarch64": "aarch64"}[info["platform"]]
     tag = f"py3-none-manylinux_{info['glibc'].replace('.', '_')}_{architecture}"
     output.mkdir(parents=True, exist_ok=True)
@@ -206,12 +221,18 @@ def write_wheel(backend, output, info, build, files, sdk, versions, tag):
     dist = f"{normalized}-{info['version']}.dist-info"
     wheel = output / f"{normalized}-{info['version']}-{tag}.whl"
     own = {source.name: target for source, target in files}
-    notices = [ROOT.parents[1] / "LICENSE"]
-    if backend == "nativert":
-        notices += sorted(licenses(Path(sdk["torch"]) / "lib/libtorch.so", sdk))
+    arch = {"linux-64": Architecture.x86_64, "linux-aarch64": Architecture.aarch64}[
+        info["platform"]
+    ]
+    policies = WheelPolicies(libc=Libc.GLIBC, arch=arch)
+    notices = {"LEAPP-LICENSE": ROOT.parents[1] / "LICENSE"}
+    if backend in ("torchscript", "nativert"):
+        upstream = torch_notices(sdk, versions["torch"], f"leapp-backend-{backend}")
+        notices.update((f"{digest(path)[:12]}-{path.name}", path) for path in upstream)
     requirements = set()
     rows = []
     installed = {}
+    external = {}
     metadata = EmailMessage()
     with (
         tempfile.TemporaryDirectory(prefix="leapp-backend-wheel-") as temporary,
@@ -229,18 +250,16 @@ def write_wheel(backend, output, info, build, files, sdk, versions, tag):
             shutil.copy2(source.resolve(strict=True), staged)
             if elf(staged):
                 verify_binary(staged, info["platform"], info["glibc"])
-                needed, runpath = link(staged, target, own, versions, backend)
+                needed, providers, runpath = link(
+                    staged, target, own, versions, backend, policies, info["glibc"]
+                )
+                external.update(providers)
                 requirements |= needed
                 relocate(staged, ":".join(runpath))
             data = staged.read_bytes()
             add(f"{NAMESPACE}/{target}", data)
             installed[str(target)] = hashlib.sha256(data).hexdigest()
-        for notice in dict.fromkeys(notices):
-            license_name = (
-                "LEAPP-LICENSE"
-                if notice == ROOT.parents[1] / "LICENSE"
-                else f"{digest(notice)[:12]}-{notice.name}"
-            )
+        for license_name, notice in notices.items():
             # Relative to the dist-info licenses/ directory (PEP 639).
             metadata["License-File"] = license_name
             add(f"{dist}/licenses/{license_name}", notice.read_bytes())
@@ -252,7 +271,7 @@ def write_wheel(backend, output, info, build, files, sdk, versions, tag):
             ("Summary", f"LEAPP runtime {backend} backend plugin"),
             ("Description-Content-Type", "text/plain"),
             ("Requires-Python", ">=3.11"),
-            ("License-Expression", LICENSES[backend]),
+            ("License-Expression", component_license(f"leapp-backend-{backend}")),
         ]:
             metadata[key] = value
         for requirement in requirements:
@@ -271,6 +290,7 @@ def write_wheel(backend, output, info, build, files, sdk, versions, tag):
                     "build": build,
                     "package": name,
                     "files": installed,
+                    "external_libraries": external,
                 },
                 indent=2,
             ).encode(),

@@ -9,5 +9,12 @@ yanked = "deny"
 ignore = []
 
 [licenses]
-# TODO(OSRB): replace this placeholder with the approved SPDX license allow-list.
-allow = []
+# For crates offering LGPL alongside other terms, select an allowed non-LGPL license.
+allow = ["Apache-2.0", "MIT"]
+# Additional license terms used by specific versions in Cargo.lock.
+exceptions = [
+    { crate = "foldhash@=0.2.0", allow = ["Zlib"] },
+    { crate = "libloading@=0.9.0", allow = ["ISC"] },
+    { crate = "target-lexicon@=0.13.5", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "unicode-ident@=1.0.26", allow = ["Unicode-3.0"] },
+]

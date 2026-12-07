@@ -16,7 +16,7 @@ import tarfile
 import yaml
 
 from build import ROOT, digest, run
-from payloads import prepare_payloads
+from payloads import component_license, prepare_payloads
 
 
 def main():
@@ -68,14 +68,21 @@ def main():
                     "payload_sha256": digest(payload),
                     "build_string": build,
                     "summary": f"LEAPP {name.removeprefix('leapp-')} ({info['platform']})",
-                    "license": "Apache-2.0 AND BSD-3-Clause"
-                    if name == "leapp-libs-nativert"
-                    else "LicenseRef-Vendor-Notices"
-                    if records[name]
-                    else "Apache-2.0",
+                    "license": component_license(
+                        name,
+                        "LicenseRef-Vendor-Notices" if records[name] else "Apache-2.0",
+                    ),
                 },
             }
             recipe["requirements"] = {"run": runtime}
+            if name in {"leapp-triton-onnx", "leapp-triton-onnx-cuda"}:
+                # Both variants own the same Triton adapter path.
+                other = (
+                    "leapp-triton-onnx"
+                    if name.endswith("-cuda")
+                    else "leapp-triton-onnx-cuda"
+                )
+                recipe["requirements"]["run_constraints"] = [f"{other} <0.0a0"]
             recipe_file = recipes / f"{name}.yaml"
             recipe_file.write_text(yaml.safe_dump(recipe, sort_keys=False))
             if not args.stage_only:

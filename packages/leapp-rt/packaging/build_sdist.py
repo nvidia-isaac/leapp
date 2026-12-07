@@ -38,6 +38,10 @@ def main():
         with tarfile.open(source) as archive:
             archive.extractall(work / "source", filter="data")
         root = work / "source" / f"leapp_rt-{version}"
+        # Maturin moves pyproject.toml to the sdist root, while the wheel data
+        # remains beside the original binding manifest. Keep its relative path valid.
+        (root / "bindings/python/wheel-data").rename(root / "wheel-data")
+        (root / "wheel-data/scripts/leapp-install-onnx-tensorrt").chmod(0o755)
         lock = root / "Cargo.lock"
         before = tomllib.loads(lock.read_text())["package"]
         # Maturin omits the unrelated C++ workspace member. Cargo must prune its

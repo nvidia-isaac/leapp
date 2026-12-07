@@ -4,7 +4,7 @@
 """Discover pip-installed backends when a session first opens.
 
 LEAPP's backend wheels contain only its plugins. ONNX Runtime, PyTorch, CUDA and
-TensorRT come from their own PyPI packages; nothing here imports them.
+TensorRT come from their own PyPI packages.
 """
 
 import base64
@@ -12,6 +12,7 @@ import csv
 import ctypes
 from functools import cache
 import hashlib
+from importlib import import_module
 from importlib.metadata import (
     PackageNotFoundError,
     distribution,
@@ -23,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import sys
 
 CUDA = "13"
 # ONNX Runtime's CUDA provider has no RUNPATH. Load the NVIDIA libraries it
@@ -54,7 +56,7 @@ BACKENDS = {
 }
 
 
-def configure(bundle=None):
+def configure(bundle=None, cuda=False):
     """Point the runtime at pip-installed backends before a session opens.
 
     Reports a broken installation only for backends the bundle uses, so a
@@ -66,8 +68,11 @@ def configure(bundle=None):
         raise RuntimeError(problems[backend])
     for name, value in defaults.items():
         os.environ.setdefault(name, value)
-    if "onnx" in used:
-        _preload(preload)
+    for backend in sorted(used & preload.keys()):
+        if backend in ("torchscript", "nativert"):
+            _prepare_torch()
+        if backend != "onnx" or cuda:
+            _preload(preload[backend])
 
 
 def _used(bundle):
@@ -85,16 +90,40 @@ def _discover():
     Computed once, before this module sets anything, so explicit or Pixi
     settings present at the first session keep their existing behavior.
     """
-    if "LEAPP_NATIVE_BACKENDS" in os.environ or "ORT_DYLIB_PATH" in os.environ:
-        return {}, {}, ()
-    defaults, problems, preload = {}, {}, ()
-    plugins, torch_problem = _plugins()
-    if plugins:
-        defaults["LEAPP_NATIVE_BACKENDS"] = str(plugins[0])
-        for backend in plugins[1]:
-            if torch_problem and backend in ("torchscript", "nativert"):
-                problems[backend] = torch_problem
-    nvidia = _nvidia()
+    if "ORT_DYLIB_PATH" in os.environ:
+        return {}, {}, {}
+    prefix = Path(sys.prefix).resolve()
+    packaged = prefix / "lib/leapp/native-backends"
+    selected = os.environ.get("LEAPP_NATIVE_BACKENDS")
+    if selected is not None and Path(selected).resolve() != packaged.resolve():
+        return {}, {}, {}
+    sdk = prefix / "share/leapp/onnx-tensorrt/current"
+    managed = {}
+    if sdk.is_dir():
+        managed = {
+            "ORT_DYLIB_PATH": str(sdk / "lib/libonnxruntime.so"),
+            "CUDA_ROOT": str(sdk),
+        }
+    if selected is not None:
+        return managed, {}, {}
+    if packaged.is_dir():
+        return {"LEAPP_NATIVE_BACKENDS": str(packaged), **managed}, {}, {}
+    directory, problems, preload = _plugins()
+    defaults = {}
+    if directory:
+        defaults["LEAPP_NATIVE_BACKENDS"] = str(directory)
+    if managed:
+        defaults.update(managed)
+        return defaults, problems, preload
+    nvidia = find_spec("nvidia")
+    roots = [Path(p) for p in nvidia.submodule_search_locations or ()] if nvidia else []
+    cuda_libs = {}
+    for relative in ONNX_CUDA:
+        for root in roots:
+            path = root / relative
+            if path.is_file():
+                cuda_libs[relative] = path
+                break
     try:
         onnx = _onnxruntime()
     except RuntimeError as error:
@@ -103,12 +132,10 @@ def _discover():
     if onnx:
         library, cuda = onnx
         defaults["ORT_DYLIB_PATH"] = str(library)
-        if cuda and nvidia:
-            preload = tuple(
-                str(nvidia / path) for path in ONNX_CUDA if (nvidia / path).is_file()
-            )
-    if nvidia and (nvidia / f"cu{CUDA}/lib/libcudart.so.{CUDA}").is_file():
-        defaults["CUDA_ROOT"] = str(nvidia / f"cu{CUDA}")
+        if cuda:
+            preload["onnx"] = tuple(map(str, cuda_libs.values()))
+    if cudart := cuda_libs.get(f"cu{CUDA}/lib/libcudart.so.{CUDA}"):
+        defaults["CUDA_ROOT"] = str(cudart.parent.parent)
     return defaults, problems, preload
 
 
@@ -116,18 +143,35 @@ def _discover():
 def _preload(paths):
     # ONNX Runtime's CUDA provider has no RUNPATH; loaded libraries satisfy it
     # by SONAME, as onnxruntime.preload_dlls() arranges in Python.
-    for path in paths:
-        ctypes.CDLL(path)
+    return tuple(ctypes.CDLL(path) for path in paths)
+
+
+@cache
+def _prepare_torch():
+    # LibTorch's own RUNPATH covers an intact vendor installation, even if
+    # LEAPP lives elsewhere. Let PyTorch initialize transitive CUDA libraries
+    # when pip placed those wheels in a different site-packages from torch.
+    torch = find_spec("torch")
+    if torch and torch.submodule_search_locations:
+        site = Path(next(iter(torch.submodule_search_locations))).resolve().parent
+        for entry in sys.path:
+            if (
+                isinstance(entry, str)
+                and (Path(entry) / "nvidia").is_dir()
+                and Path(entry).resolve() != site
+            ):
+                import_module("torch")
+                break
 
 
 def _plugins():
-    """(backend directory, installed plugin backends) and a torch problem, if any.
+    """Backend directory, per-backend problems, and split-prefix libraries.
 
     Mismatched LEAPP plugin wheels fail every session: they are one installation.
     """
     spec = find_spec("_leapp_rt_backends")
     if spec is None:
-        return None, None
+        return None, {}, {}
     roots = list(spec.submodule_search_locations or [])
     if len(roots) != 1:
         raise RuntimeError(
@@ -161,9 +205,12 @@ def _plugins():
             raise RuntimeError(
                 f"Backend {item['package']} requires glibc {item['glibc']}"
             )
-    backends = {item["package"].split("-")[2] for item in manifests}
-    torch_problem = None
-    if backends & {"torchscript", "nativert"}:
+    problems, preload = {}, {}
+    torch_backends = {item["package"].split("-")[2] for item in manifests} & {
+        "torchscript",
+        "nativert",
+    }
+    if torch_backends:
         torch = find_spec("torch")
         locations = list(torch.submodule_search_locations or []) if torch else []
         if not any((Path(p) / "lib/libtorch_cuda.so").is_file() for p in locations):
@@ -172,23 +219,40 @@ def _plugins():
                 "LEAPP's TorchScript and NativeRT backends need a CUDA build of torch, "
                 + (
                     f"but torch {installed} is CPU-only. Install PyPI's build, which "
-                    "uses CUDA 13: pip install --force-reinstall --no-deps "
+                    "uses CUDA 13: pip install --force-reinstall "
                     f"--index-url https://pypi.org/simple 'torch=={installed.split('+')[0]}'"
                     if installed
                     else "but torch is not installed"
                 )
             )
-    directory = root / "backends" if (root / "backends").is_dir() else None
-    return (directory, backends) if directory else None, torch_problem
+            problems.update(dict.fromkeys(torch_backends, torch_problem))
+    for item in manifests:
+        backend = item["package"].split("-")[2]
+        if backend in problems:
+            continue
+        try:
+            paths = _external_preloads(root.parent, item.get("external_libraries", {}))
+            preload[backend] = paths
+        except RuntimeError as error:
+            problems[backend] = str(error)
+    return root / "backends", problems, preload
 
 
-def _nvidia():
-    """site-packages/nvidia directory holding NVIDIA's CUDA 13 wheels, if any."""
-    spec = find_spec("nvidia")
-    for location in (spec.submodule_search_locations or []) if spec else []:
-        if (Path(location) / f"cu{CUDA}/lib").is_dir():
-            return Path(location)
-    return None
+def _external_preloads(site, libraries):
+    """Resolve direct ELF dependencies when pip reused wheels in another prefix."""
+    paths = []
+    split = False
+    # The CUDA runtime must be loaded before libraries which depend on it.
+    for relative, package in sorted(libraries.items()):
+        dist = _distribution(package)
+        path = Path(dist.locate_file(relative)) if dist else None
+        if path is None or not path.is_file():
+            raise RuntimeError(
+                f"Missing {relative} from {package}; reinstall {package}"
+            )
+        split |= path.resolve() != (site / relative).resolve()
+        paths.append(str(path))
+    return tuple(paths) if split else ()
 
 
 def _onnxruntime():

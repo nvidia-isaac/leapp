@@ -238,3 +238,36 @@ See :doc:`installation` for installing each interface and its dependencies.
       .. code-block:: bash
 
          cargo run --release
+
+.. _runtime-optimize-sample:
+
+Try Optimizing The Sample!
+--------------------------
+
+The same ``control.onnx`` can run on an NVIDIA GPU. Complete the
+:ref:`TensorRT setup for your platform <onnx-tensorrt-provider>` and install
+CuPy for your CUDA version. Add this to the Python example above to reuse
+``bundle`` and ``inputs`` and print the six joint targets.
+
+.. code-block:: python
+
+   import cupy as cp
+
+   with cp.cuda.Device(0):
+       gpu_inputs = {name: cp.asarray(value) for name, value in inputs.items()}
+       options = lrt.SessionOptions(
+           engine="native", device="cuda:0", output_device="cpu",
+           node_options={"control": {"execution_provider": "tensorrt"}},
+       )
+       with lrt.Session.open(bundle, options) as session:
+           result = session.run(gpu_inputs)
+           print(np.from_dlpack(result["control/joint_targets"]))
+
+With an empty :ref:`engine cache <runtime-tensorrt-engine-cache>`,
+``lrt.Session.open(...)`` can take several minutes while TensorRT builds and
+saves the engine. Later sessions can reuse the cached engine and start faster.
+
+TensorRT is the default ONNX Runtime provider on GPU. To compare it with the
+:ref:`CUDA execution provider <runtime-node-options>`, change ``"tensorrt"`` to
+``"cuda"`` and reopen the session. Measure repeated ``session.run(...)`` calls
+after initialization to compare inference latency.

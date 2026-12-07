@@ -13,16 +13,14 @@ use crate::{
     MemoryLocation, PortSpec,
 };
 use anyhow::{ensure, Context, Result};
-use std::{ffi::c_void, path::PathBuf, ptr, sync::Arc};
+use std::{ffi::c_void, ptr, sync::Arc};
 
 pub(super) fn load(
     context: &LoadContext<'_>,
     backend: &str,
     library: &str,
 ) -> Result<Box<dyn BackendPlugin>> {
-    let directory = std::env::var_os("LEAPP_NATIVE_BACKENDS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/opt/leapp-rt/backends".into());
+    let directory = crate::engines::native_backend_directory();
     Ok(Box::new(Model::load_library(
         context,
         ffi::Library::open(&directory.join(backend).join(library), backend)?,

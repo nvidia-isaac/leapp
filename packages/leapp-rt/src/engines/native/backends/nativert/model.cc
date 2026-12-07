@@ -32,8 +32,16 @@ using Json = nlohmann::json;
 
 std::shared_ptr<void> load_warp_library() {
   const auto* root = std::getenv("LEAPP_NATIVE_BACKENDS");
-  const auto path = std::filesystem::path(root ? root : "/opt/leapp-rt/backends") /
-                    "nativert/libleapp_wrp_torch_custom_op.so";
+  std::filesystem::path directory = "/opt/leapp-rt/backends";
+  if (root) {
+    directory = root;
+  } else if (const auto* prefix = std::getenv("CONDA_PREFIX")) {
+    const auto packaged = std::filesystem::path(prefix) / "lib/leapp/native-backends";
+    if (std::filesystem::is_directory(packaged)) {
+      directory = packaged;
+    }
+  }
+  const auto path = directory / "nativert/libleapp_wrp_torch_custom_op.so";
   std::error_code error;
   const auto status = std::filesystem::symlink_status(path, error);
   if (error == std::errc::no_such_file_or_directory ||

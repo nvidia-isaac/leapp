@@ -216,8 +216,8 @@ Use **one** of these sources, matching the method chosen above:
            - LEAPP's plugin and ``torch`` 2.15.0
          * - ``tensorrt``
            - LEAPP's :ref:`TensorRT engine <runtime-native-tensorrt>` (``trt``)
-             plugin and NVIDIA's ``tensorrt-cu13-libs`` (TensorRT 11.5 or a newer
-             TensorRT 11)
+             plugin and TensorRT 11 for servers. See
+             :ref:`TensorRT setup <runtime-jetson-tensorrt>` for Jetson.
 
       The GPU extras use CUDA 13. Choose ``onnx`` or ``onnx-cuda``, not both:
       ``onnxruntime`` and ``onnxruntime-gpu`` install into the same folder, and
@@ -227,11 +227,8 @@ Use **one** of these sources, matching the method chosen above:
       Build ``trt`` engines with the installed TensorRT release, which
       ``pip show tensorrt-cu13-libs`` prints.
 
-      Embedded Warp operators still need Pixi or manual adapter installation.
-      ONNX nodes on CUDA use ONNX Runtime's TensorRT provider by default, which
-      no extra installs: set the ``execution_provider`` option to ``cuda`` as
-      described in :ref:`runtime-node-options`, or use the Pixi packages for
-      TensorRT acceleration.
+      For ONNX on GPU, see :ref:`onnx-tensorrt-provider`.
+      Embedded Warp operators need Pixi or manual adapter installation.
 
       The extras are discovered when a session opens and need neither Pixi
       activation nor ``LD_LIBRARY_PATH``. Explicit ``LEAPP_NATIVE_BACKENDS`` or
@@ -241,8 +238,9 @@ Use **one** of these sources, matching the method chosen above:
    .. tab-item:: Pixi packages
 
       conda-forge publishes each backend as its own package for ``linux-64`` and
-      ``linux-aarch64`` (ARM servers and Jetson with JetPack 7). GPU packages
-      target CUDA 13.
+      ``linux-aarch64``. GPU packages target CUDA 13. On Jetson, omit
+      ``leapp-backend-tensorrt`` from the example. See :ref:`onnx-tensorrt-provider`
+      for ONNX acceleration and serialized engines.
 
       .. list-table::
          :header-rows: 1
@@ -272,8 +270,8 @@ Use **one** of these sources, matching the method chosen above:
          name = "leapp-app"
          channels = ["conda-forge"]
          platforms = [
-             { name = "linux-64-cuda", subdir = "linux-64", cuda = { driver = "13.0", arch = "7.5" } },
-             { name = "linux-aarch64-cuda", subdir = "linux-aarch64", cuda = { driver = "13.0", arch = "7.5" }, glibc = "2.39" },
+             { name = "linux-64-cuda", platform = "linux-64", cuda = { driver = "13.0", arch = "7.5" } },
+             { name = "linux-aarch64-cuda", platform = "linux-aarch64", cuda = { driver = "13.0", arch = "7.5" }, glibc = "2.39" },
          ]
 
          [dependencies]
@@ -289,50 +287,14 @@ Use **one** of these sources, matching the method chosen above:
       only the backends. Build ``trt`` engines with TensorRT 11, the version
       ``leapp-backend-tensorrt`` installs. Packages for embedded Warp operators
       are not published; build the adapters as described in
-      :doc:`manual_build`.
-
-      .. _onnx-tensorrt-provider:
-
-      .. rubric:: TensorRT acceleration (temporary workaround)
-
-      ONNX nodes on CUDA use TensorRT by default. Without the TensorRT
-      provider, set the ``execution_provider`` option to ``cuda`` as described
-      in :ref:`runtime-node-options`. ONNX Runtime loads its TensorRT provider from the
-      directory of ``libonnxruntime.so``, but conda-forge currently installs that
-      provider only inside its Python ``onnxruntime`` package. Until conda-forge
-      ships it with ``onnxruntime-cpp``, the ``cuda*`` build of
-      ``leapp-backend-onnx`` includes ``leapp-install-onnx-tensorrt``, which copies
-      only the provider from conda-forge's ``onnxruntime-ep-tensorrt``. Add
-      TensorRT to the CUDA environment above, then run the command:
-
-      .. code-block:: toml
-
-         [dependencies]
-         libnvinfer = ">=11.5,<12"
-         libnvonnxparser = ">=11.5,<12"
-
-      .. code-block:: bash
-
-         pixi run leapp-install-onnx-tensorrt
-
-      Run it again whenever ``onnxruntime-cpp`` changes: the provider must come
-      from the same ONNX Runtime build. Pixi does not track the copied file, so
-      ``pixi install`` neither updates nor removes it. The command deletes its
-      temporary workspace; the downloaded packages stay in Pixi's cache. ONNX
-      nodes on CUDA then use TensorRT; :ref:`runtime-node-options` describes
-      its provider options.
-
-      Each backend package's activation script sets ``LEAPP_NATIVE_BACKENDS`` to
-      ``$CONDA_PREFIX/lib/leapp/native-backends`` unless you set it yourself, so
-      run applications through ``pixi run`` or an activated shell. Commit
-      ``pixi.toml`` and ``pixi.lock`` with your application.
+      :ref:`manual-build-warp`.
 
    .. tab-item:: SDKs and CMake
 
       Use ``leapp-build-runtime-backends`` to build TorchScript and PT2 plugins
       without Pixi, and CMake for the TensorRT engine plugin. Follow
-      :doc:`manual_build` for the commands and SDK setup, or
-      for producing backend packages from your own SDKs. Plugin builds require
+      :doc:`build_individual_components` for the build commands. To package
+      backends from your own SDKs, follow :doc:`build_with_scripts`. Plugin builds require
       CMake 3.24+ and C++20. SDK headers and sources are build dependencies;
       deployment needs the resulting libraries and their shared dependencies.
 
@@ -342,8 +304,9 @@ Use **one** of these sources, matching the method chosen above:
 
          export LEAPP_NATIVE_BACKENDS=$HOME/.local/leapp-rt/backends
 
-      The fallback is ``/opt/leapp-rt/backends``. Install libraries at these
-      relative paths:
+      By default, the runtime looks under ``$CONDA_PREFIX/lib/leapp/native-backends``
+      in an active Pixi environment when that directory exists. Otherwise it uses
+      ``/opt/leapp-rt/backends``. Install libraries at these relative paths:
 
       .. list-table::
          :header-rows: 1
@@ -365,9 +328,33 @@ Use **one** of these sources, matching the method chosen above:
            - ``tensorrt/libleapp_tensorrt_backend.so``
            - CUDA runtime, TensorRT's ``libnvinfer`` and ``libnvinfer_plugin``
 
-Backend packages must match the deployment architecture and glibc baseline.
-On Jetson, only JetPack 7 is supported. It uses the same ``linux-aarch64``
-CUDA 13 packages as ARM servers.
+.. _tensorrt-on-jetson:
+.. _runtime-jetson-tensorrt:
+.. _onnx-tensorrt-provider:
+
+TensorRT
+--------
+
+**ONNX models.** LEAPP uses TensorRT by default for ONNX on GPU.
+
+* With **pip on x86-64**, install ``leapp-rt[onnx-cuda]``. The ONNX Runtime 1.32
+  GPU wheel includes the provider. Install the matching runtime, plugins, and
+  ONNX parser on the library search path using
+  `NVIDIA's TensorRT 10 installation guide <https://docs.nvidia.com/deeplearning/tensorrt/10.x.x/installing-tensorrt/installing.html>`_.
+* With **pip on ARM64**, including Jetson, run ``leapp-install-onnx-tensorrt``
+  once in your LEAPP virtual environment.
+* With **Pixi on either architecture**, install ``leapp-backend-onnx`` and run
+  ``pixi run leapp-install-onnx-tensorrt-native`` once.
+
+Start your application normally after setup. Reopen any existing Pixi shell once.
+On Jetson, the helper was tested on AGX Thor with JetPack 7.1 and uses a TensorRT
+build outside NVIDIA's JetPack support matrix. To use CUDA instead, set
+``execution_provider`` to ``cuda`` in :ref:`runtime-node-options`.
+
+**Serialized TensorRT engines** (``trt``). On servers, install the ``tensorrt``
+pip extra or ``leapp-backend-tensorrt`` with Pixi. On Jetson AGX Orin and Thor,
+use NVIDIA's TensorRT 11.4.1 SDK with JetPack 7.2.2 or later to
+:ref:`build the engine plugin <runtime-build-tensorrt-plugin>`.
 
 .. toctree::
    :maxdepth: 1

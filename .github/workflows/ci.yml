@@ -204,27 +204,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      # Keep the license policy check after the build and packaging checks.
       - name: Install cargo-deny
         run: bash "$GITHUB_WORKSPACE/.github/scripts/install-runtime-tool.sh" cargo-deny
-      - name: Check runtime dependency advisories
-        run: pixi run --locked cargo deny --locked --workspace check advisories
-      - name: Check license policy configuration
-        id: license-policy
-        run: |
-          pixi run --locked python - <<'PYTHON'
-          import os, tomllib
-          from pathlib import Path
-
-          allow = tomllib.loads(Path("deny.toml").read_text())["licenses"]["allow"]
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"configured={str(bool(allow)).lower()}\n")
-          if not allow:
-              print("::notice::Skipping dependency license check: deny.toml license allowlist is empty.")
-          PYTHON
-      - name: Check runtime dependency licenses
-        if: steps.license-policy.outputs.configured == 'true'
-        run: pixi run --locked cargo deny --locked --workspace check licenses
+      - name: Check runtime dependency licenses and advisories
+        run: pixi run --locked cargo deny --locked --workspace check licenses advisories
 
   runtime-onnx-cpu:
     name: Runtime ONNX (CPU, native)
@@ -408,13 +391,16 @@ jobs:
               --env LEAPP_TENSORRT_FIXTURES=/fixtures/tensorrt --env BACKEND --env ENGINE="$engine" \
               ubuntu:24.04 bash -euc '
                 apt-get update
-                apt-get install -y --no-install-recommends ca-certificates
+                apt-get install -y --no-install-recommends ca-certificates curl
                 pixi install --manifest-path /app/pixi.toml
                 pixi run --locked --manifest-path /app/pixi.toml python /tests/check_packages.py --backends "$BACKEND" --engines "$ENGINE" --cuda --report /app/audit.json
+                if [[ "$BACKEND/$ENGINE" == onnx/native ]]; then
+                  bash /tests/check_tensorrt_installer.sh pixi
+                fi
               '
           done
 
-      - name: Check native pip extras without Pixi
+      - name: Check native pip extras in clean virtual environments
         run: |
           # check_installation.py opens an ONNX bundle for its missing-Triton
           # check; the TensorRT generator writes its ONNX sources under onnx/.
@@ -446,7 +432,7 @@ jobs:
               --env LEAPP_TENSORRT_FIXTURES="$tensorrt_fixtures" "${pip_env[@]}" \
               ubuntu:24.04 bash -euc '
                 apt-get update
-                apt-get install -y --no-install-recommends ca-certificates python3-venv
+                apt-get install -y --no-install-recommends ca-certificates curl python3-venv
                 python3 -m venv /app
                 set -- /core/*.whl
                 /app/bin/python -m pip install --only-binary=:all: --find-links=/backends "$1[$EXTRA]" cupy-cuda13x==14.2.0
@@ -457,6 +443,9 @@ jobs:
                 device=--cuda
                 if [[ "$EXTRA" == onnx ]]; then device=--without-cuda; fi
                 /app/bin/python /tests/check_installation.py --backend "$backend" --engine native "$device" --installed-only --without-triton
+                if [[ "$EXTRA" == onnx ]]; then
+                  bash /tests/check_tensorrt_installer.sh pip
+                fi
               '
           done
 

@@ -77,8 +77,9 @@ impl PySession {
         }
         if opts.engine == EngineKind::Native {
             // Discovery reports only problems with the backends this bundle uses.
+            let cuda = matches!(opts.device, ExecutionDevice::Cuda { .. });
             py.import("lrt._backends")?
-                .call_method1("configure", (bundle,))
+                .call_method1("configure", (bundle, cuda))
                 .map_err(|error| {
                     crate::diagnostic(
                         py,

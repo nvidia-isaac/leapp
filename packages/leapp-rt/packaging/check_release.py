@@ -161,6 +161,20 @@ def check_wheel(path, report_dir, root=ROOT):
                 or archive.read(members[0]) != expected
             ):
                 raise RuntimeError(f"Missing or stale wheel license: {name}")
+        helper = root / "scripts/leapp-install-onnx-tensorrt"
+        scripts = [
+            m
+            for m in archive.infolist()
+            if m.filename.endswith(f".data/scripts/{helper.name}")
+        ]
+        if (
+            len(scripts) != 1
+            or not (scripts[0].external_attr >> 16 & 0o111)
+            or archive.read(scripts[0]) != helper.read_bytes()
+        ):
+            raise RuntimeError(
+                "Missing, stale or non-executable ORT TensorRT helper in wheel"
+            )
         with tempfile.TemporaryDirectory(prefix="leapp-wheel-") as directory:
             library = Path(directory) / "native.so"
             library.write_bytes(archive.read(libraries[0]))

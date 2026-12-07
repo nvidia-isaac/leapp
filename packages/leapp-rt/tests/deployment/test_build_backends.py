@@ -28,7 +28,7 @@ class BackendBuildTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="leapp-backend-build-test-")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.source = self.root / "runtime source"
         self.torch = self.root / "torch sdk"
         self.pytorch = self.root / "pytorch source"

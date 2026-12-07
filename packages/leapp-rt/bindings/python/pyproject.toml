@@ -38,5 +38,6 @@ tensorrt-cuda13 = ["leapp-rt-tensorrt-cuda13==0.1.0"]
 test = ["pytest>=8"]
 
 [tool.maturin]
+data = "wheel-data"
 python-source = "python"
 module-name = "lrt._native"

@@ -219,6 +219,8 @@ AutoCast before deployment, as described in the
 Precision is encoded in the model rather than selected by a session provider
 option. Use a compatible ONNX Runtime and TensorRT combination.
 
+.. _runtime-tensorrt-engine-cache:
+
 TensorRT engine cache
 ~~~~~~~~~~~~~~~~~~~~~
 

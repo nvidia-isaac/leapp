@@ -624,38 +624,34 @@ public. The first release is being prepared, but nothing has been uploaded yet:
   `libleapp-rt`, `leapp-backend-onnx` (`cpu`/`cuda`),
   `leapp-backend-torchscript`, `leapp-backend-nativert` and
   `leapp-backend-tensorrt` against conda-forge's ONNX Runtime, LibTorch and
-  TensorRT (`libnvinfer`). Each backend package installs the
-  same activation scripts under its own file name. They set
-  `LEAPP_NATIVE_BACKENDS` to `$CONDA_PREFIX/lib/leapp/native-backends` and record
-  that value, so a later activation (including `conda activate --stack`) replaces
-  only values these scripts set, and deactivation removes only its own value;
-  conda reruns the previous environment's activation scripts afterwards. No
+  TensorRT (`libnvinfer`). The native runtime looks in
+  `$CONDA_PREFIX/lib/leapp/native-backends` when the directory exists.
+  The Python binding also checks its own installation prefix.
+  An explicit `LEAPP_NATIVE_BACKENDS` selects the caller's directory. No
   output depends on a package another CI job builds. aarch64 builds natively
   because the C++ binding does not support cross-compiling. Every LEAPP package
   declares
-  Apache-2.0. There is no ONNX TensorRT package: conda-forge installs ONNX
-  Runtime's TensorRT provider only inside the Python `onnxruntime` package.
-  Until the onnxruntime feedstock installs it into `lib/`,
-  `scripts/leapp-install-onnx-tensorrt` copies the provider from
-  `onnxruntime-ep-tensorrt` and resets its RUNPATH to `$ORIGIN`. Users run it
-  on request; the `cuda*` build of `leapp-backend-onnx` must install it as
-  `bin/leapp-install-onnx-tensorrt` (the feedstock does not yet).
-  `tests/deployment/test_packaging.py` covers it with fake `pixi` and `ldd`.
-  Remove the script, its test and the installation docs section once
-  `onnxruntime-cpp` ships the provider.
+  Apache-2.0. The Python binding ships `leapp-install-onnx-tensorrt`; the native
+  ONNX backend ships the same Bash script as `leapp-install-onnx-tensorrt-native`.
+  It installs a private native SDK on demand and extracts the matching provider
+  from conda-forge's Python package. Retire this workaround when upstream ships
+  the provider with the native ORT libraries.
 - **Bazel Central Registry:** the docs use `bazel_dep(name="leapp_rt")`.
 - **Backend wheels:** built by `package-wheels` in this repository. They
   contain only the plugins LEAPP compiles and never copy third-party binaries:
   the extras require PyPI's `onnxruntime`/`onnxruntime-gpu`, `torch`,
-  `nvidia-cuda-runtime` and NVIDIA's `tensorrt-cu13-libs`. No extra installs
-  ONNX Runtime's TensorRT provider.
+  `nvidia-cuda-runtime` and NVIDIA's `tensorrt-cu13-libs`. The Linux x86-64
+  ORT GPU wheels tested here include the TensorRT provider and require
+  TensorRT 10 libraries for it. The engine extra supplies TensorRT 11.
 
 Until the uploads happen, test with local artifacts: the local channel and
 wheelhouse below, or the feedstock's `output/` channel.
 
 Supported targets are CUDA 13 on `linux-64` and `linux-aarch64` (ARM servers
-and Jetson with JetPack 7), plus CPU-only ONNX. CUDA 12 and JetPack 6 are not
-supported; keep them out of the docs, pip extras and new tests.
+and Jetson with JetPack 7), plus CPU-only ONNX. The native ORT provider helper
+passed cold/warm LEAPP inference on JetPack 7.1 Thor with TensorRT 11.5.
+For serialized TensorRT plans on Jetson, NVIDIA supports its 11.4.1 SDK on
+JetPack 7.2.2 or later. CUDA 12 and JetPack 6 are outside the supported targets.
 
 ### Core release artifacts
 
@@ -693,14 +689,9 @@ Rust tests needed by source builds and only three explicitly listed YAML fixture
 each limited to 64 KiB. The archive check rejects exported models and unexpected
 payloads and enforces a 10,000,000-byte compressed size limit.
 
-`deny.toml` contains an empty license allow-list placeholder. Runtime CI always
-checks dependency advisories and skips license enforcement with a notice while
-`licenses.allow` is empty, so backend checks can run. Filling in the allow-list
-automatically enables the CI license check. Release attachment still requires
-both checks to pass; the dependency inventory is not an approval policy. Run the
-checks separately while completing approval:
-`cargo deny --locked --workspace check advisories` and
-`cargo deny --locked --workspace check licenses`.
+Runtime CI and release attachment both run cargo-deny against `deny.toml`.
+When a dependency update needs a new license or changes the version of a crate
+with a license exception, review the policy change with OSRB.
 
 `dependency-licenses.csv` inventories all external crates in `Cargo.lock`,
 including build-only, inactive-feature, and other-target dependencies. Its
@@ -747,8 +738,8 @@ packages, and the CUDA provider comes with the `cuda` build of
 | `leapp-backend-nativert` | NativeRT library and native plugin |
 | `leapp-backend-tensorrt` | Native TensorRT engine plugin and TensorRT runtime |
 | `leapp-triton-{backend}` | Selected backend's Triton adapter and server dependencies |
+| `leapp-triton-onnx-cuda` | GPU variant of the Triton ONNX adapter, with the stock SDK's matching TensorRT provider and builder resources |
 | `leapp-onnx-cuda` | Optional ONNX Runtime CUDA provider and runtime dependencies |
-| `leapp-onnx-tensorrt` | Optional ONNX Runtime TensorRT provider and builder dependencies |
 | `leapp-warp-{engine}-{backend}` | Optional Warp adapter for the selected engine and backend |
 | `leapp-rt-python`, `leapp-rt-cxx` | Optional local bindings, built with `--bindings`, for development builds |
 
@@ -770,8 +761,8 @@ record the detected L4T release. Create their consumer environments on that rele
 the generator and deployment audit reject mismatches. Pixi does not detect L4T
 by default, so moving a manifest and running `pixi install` alone does not validate
 Jetson compatibility. ARM server and Jetson packages from this producer are not
-interchangeable merely because both use aarch64. The conda-forge CUDA 13 packages
-are shared between ARM servers and JetPack 7.
+interchangeable merely because both use aarch64. For conda-forge packages, check SDK support on JetPack 7. The
+TensorRT 11.5 packages target servers.
 
 PR CI installs the core wheel and optional pip extras in fresh containers
 without Pixi, with the third-party packages from PyPI. It checks the `onnx`
@@ -785,8 +776,7 @@ Use [Manual Build](../../docs/source/runtime/manual_build.rst) for consumer
 creation and CPU/CUDA selection. Internal engine variants use `--engines triton`
 or `--engines native triton` (native is the default); `--warp onnx` adds Warp.
 Warp requires CUDA even for CPU model instances. Dependency-only Rust/C++
-consumers use `--binding none`. ONNX TensorRT needs `--onnx-tensorrt` in both the
-producer and ONNX CUDA consumer commands. Deployment needs a compatible OS and
+consumers use `--binding none`. Install the ONNX TensorRT provider with the deployment helper. Deployment needs a compatible OS and
 GPU driver, not a build container or CUDA SDK.
 
 The generated manifest pins the Python core version and local channel's exact build. Commit the consumer's
@@ -832,17 +822,28 @@ TensorRT plugin and its check's engines against conda-forge's TensorRT, pinned i
 Triton image. That script also writes a pip constraint for the same release
 beside the engines, because the extra accepts any newer TensorRT 11. The RUNPATH points at
 those directories; packaging fails on a library no PyPI package provides. glibc,
-`libstdc++` and `libgcc_s` come from the system, as manylinux allows. ONNX has
+`libstdc++` and `libgcc_s` come from the system. The builder checks their
+required symbol versions against auditwheel's architecture-specific policy.
+Both Torch wheels include PyTorch and LLVM-derived C++ header notices.
+NativeRT also requires its adapter, implementation library and notices for
+nlohmann/json, fmt and concurrentqueue from the matching source or SDK. ONNX has
 no wheel: its extras require `onnxruntime` or `onnxruntime-gpu` directly.
 
 `lrt/_backends.py` runs when a native session opens; the binding passes it the
-bundle. Discovery runs once and records any problem per backend; `configure`
+bundle and execution device. Plugin manifests record the provider packages and
+relative paths of their ELF dependencies. If pip reuses a provider in another
+prefix, discovery preloads those libraries from their installed locations
+when the corresponding backend is selected. If Torch and its NVIDIA dependencies
+span multiple prefixes, the first Torch session uses PyTorch's own loader for
+transitive CUDA dependencies. Discovery runs once and records any problem per backend; `configure`
 raises only those for backends the bundle uses, so a broken `torch` does not
-block ONNX bundles. Settings present at the first session (explicit or Pixi
-`LEAPP_NATIVE_BACKENDS`/`ORT_DYLIB_PATH`) disable discovery. It sets
+block ONNX bundles. An explicit `ORT_DYLIB_PATH` or a custom
+`LEAPP_NATIVE_BACKENDS` at the first session overrides ORT discovery.
+The default Pixi backend directory remains compatible with the managed SDK.
+With pip-installed ORT, discovery sets
 `ORT_DYLIB_PATH` to the installed package's `capi/libonnxruntime.so.*` without
 importing it (that would load a second ONNX Runtime), and `CUDA_ROOT` to
-`nvidia/cu13`. ONNX Runtime's CUDA provider has no RUNPATH, so for ONNX bundles
+`nvidia/cu13`. ONNX Runtime's CUDA provider has no RUNPATH, so for CUDA execution of ONNX bundles
 with `onnxruntime-gpu` it preloads the NVIDIA libraries listed in
 `onnxruntime.preload_dlls()`. `onnxruntime` and `onnxruntime-gpu` share one
 folder, and uninstalling either removes files the other installed. Discovery
@@ -854,8 +855,7 @@ CPU-only `torch` for Torch bundles when a Torch plugin is installed.
 
 pypi.org hosts only a build stub for `tensorrt-cu13-libs` that fetches the wheel
 from `https://pypi.nvidia.com`, so `--only-binary` installs need that index.
-`wheels.py` rejects `--onnx-tensorrt` builds; ONNX TensorRT acceleration,
-Triton, and Warp use Pixi/manual installation. On an SDK host configured below:
+The core wheel includes the manual ONNX TensorRT helper. Triton and Warp use Pixi/manual installation. On an SDK host configured below:
 
 ```sh
 pixi run build-runtime --output target/pip-sdk --glibc 2.39 \
@@ -893,9 +893,9 @@ Extras use CUDA 13 and pin LEAPP's plugin wheels to the core version.
 CUDA 13 SDK; the extras only reference `*-cuda13` wheels. They share
 `_leapp_rt_backends`. Neither Pixi activation nor `LD_LIBRARY_PATH` is needed.
 
-The platform tag is `manylinux_<glibc>_<arch>`. Plugins depend only on glibc and
-PyPI packages, so a Jetson (JetPack 7) build produces the same aarch64 wheels as
-an ARM server, and their metadata records no Jetson Linux release. Core wheels
+The platform tag is `manylinux_<glibc>_<arch>`. It describes the Linux ABI.
+Jetson support also depends on the vendor SDK. The published TensorRT 11.5
+wheel targets servers, and Jetson builds use the JetPack-supported SDK. Core wheels
 retain their existing manylinux baseline and contain no backend libraries.
 
 ### Build a local channel
@@ -939,9 +939,13 @@ and `--core-source channel` to the consumer command. Local C++ validation can us
 uses CMake source builds. The local binding packages are not public release
 artifacts.
 
-The producer's `--onnx-tensorrt` option requires ONNX Runtime's TensorRT provider,
-a compatible `TENSORRT_ROOT`, and `--cuda`. With Triton selected, the producer
-packages the SDK's stock ONNX Runtime adapter.
+With Triton selected, the producer packages the SDK’s stock ONNX Runtime adapter.
+A CUDA build of that adapter requires the matching TensorRT provider in the
+SDK’s `backends/onnxruntime` directory and TensorRT’s standard plugin and
+builder resources beside the linked `libnvinfer`. The consumer selects the GPU variant for
+`--backends onnx --engines triton --cuda`; native-only consumers use the
+one-time helper. In a combined installation both engines can use the stock
+provider, and the private helper SDK takes precedence for native ONNX.
 
 Build natively with each architecture's SDK; CUDA, PyTorch, and TensorRT are
 not cross-compiled. `--glibc` declares the deployment baseline, not the build-host
@@ -977,8 +981,11 @@ Outputs are under ignored `target/packaging/`:
 Use a new `--output` directory for another source build and pass that directory
 to `package-runtime --input`. Packaging inspects trusted SDK binaries with `ldd`,
 resolves their transitive dependencies, and includes known dynamically loaded
-ORT/cuDNN/NVRTC libraries. Missing libraries or licenses fail packaging. Driver
-libraries and glibc stay on the host. Vendor libraries live under
+ORT/cuDNN/NVRTC libraries. Missing libraries or licenses fail packaging.
+For standalone nlohmann/json installations without a packaged notice, set
+`NLOHMANN_JSON_LICENSE` to the MIT license shipped with the headers used
+by the Triton Torch adapters. Driver libraries and glibc stay on the host.
+Vendor libraries live under
 `lib/leapp/vendor`; they cannot overwrite Conda's Python dependencies.
 
 No public redistribution is implied by producing a local package. Vendor license
@@ -1000,6 +1007,12 @@ Install one consumer at a time and run:
 pixi run --manifest-path /app/pixi.toml python /tests/check_packages.py \
   --backends onnx --engines native --cuda --report /results/onnx.json
 ```
+
+After installing the managed provider, use the same audit command. It detects
+the SDK and exercises native ONNX TensorRT.
+For Triton, `--backends onnx --engines triton --cuda` tests cold compilation,
+warm cache reuse, and verifies the mapped provider belongs to the installed
+Triton SDK package. The GPU CI audit runs in a fresh deployment container.
 
 The audit runs selected engines/backends and Warp adapters, rejects build tools
 and unselected runtimes, checks file hashes/library isolation, and records loaded
