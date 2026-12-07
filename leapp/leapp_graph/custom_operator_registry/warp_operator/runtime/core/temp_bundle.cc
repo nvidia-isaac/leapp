@@ -52,19 +52,15 @@ std::optional<std::filesystem::path> ExtractToPersistentCache(const std::string&
         fs::create_directories(dir);
         // Stage under the cache root so each publishing rename stays on one filesystem.
         TempBundleDir staging(root);
-        ExtractWRPBToDirectory(data, size, staging.path());
+        // Avoid recursive_directory_iterator: Torch 2.7 can interpose incompatible
+        // libstdc++ filesystem symbols. The archive already lists every file.
+        const auto files = ExtractWRPBToDirectory(data, size, staging.path());
         // Republish every entry on each load so deleted or corrupt files heal.
         // Per-file renames are atomic, and Warp's guest code is left in place.
-        std::vector<fs::path> files;
-        for (const auto& entry : fs::recursive_directory_iterator(staging.path())) {
-            if (entry.is_regular_file()) {
-                files.push_back(entry.path());
-            }
-        }
         for (const fs::path& file : files) {
-            const fs::path target = dir / file.lexically_relative(staging.path());
+            const fs::path target = dir / file;
             fs::create_directories(target.parent_path());
-            fs::rename(file, target);
+            fs::rename(staging.path() / file, target);
         }
     } catch (const std::exception&) {
         return std::nullopt;

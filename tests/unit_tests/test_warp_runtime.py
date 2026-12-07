@@ -6,13 +6,19 @@
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import sys
+from textwrap import dedent
 from types import SimpleNamespace
 
 import pytest
 
 from leapp import warp_runtime
+from leapp.leapp_graph.custom_operator_registry.warp_operator.bundle import (
+    build_archive,
+)
 
 _BUILD_SCRIPT_PATH = (
     Path(__file__).resolve().parents[2] / "scripts" / "leapp-build-warp-runtime"
@@ -24,6 +30,83 @@ _BUILD_SCRIPT_SPEC = spec_from_loader(_BUILD_SCRIPT_LOADER.name, _BUILD_SCRIPT_L
 assert _BUILD_SCRIPT_SPEC is not None
 _BUILD_SCRIPT = module_from_spec(_BUILD_SCRIPT_SPEC)
 _BUILD_SCRIPT_LOADER.exec_module(_BUILD_SCRIPT)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux shared-library regression")
+def test_persistent_bundle_cache_with_torch(tmp_path):
+    compiler = shutil.which("c++")
+    if compiler is None:
+        pytest.skip("C++17 compiler required")
+    core = _BUILD_SCRIPT._runtime_source_dir() / "core"
+    wrapper = tmp_path / "cache.cc"
+    wrapper.write_text(
+        '#include "temp_bundle.h"\n'
+        'extern "C" bool extract_cache(const std::uint8_t* data, std::size_t size) {\n'
+        "    return leapp::warp_runtime::ExtractToPersistentCache(\n"
+        "        std::string(64, 'a'), data, size).has_value();\n"
+        "}\n"
+    )
+    library = tmp_path / "cache.so"
+    subprocess.run(
+        [
+            compiler,
+            "-std=c++17",
+            "-O2",
+            "-shared",
+            "-fPIC",
+            f"-I{core}",
+            str(wrapper),
+            str(core / "temp_bundle.cc"),
+            str(core / "wrpb_archive.cc"),
+            "-o",
+            str(library),
+        ],
+        check=True,
+    )
+    bundle = tmp_path / "bundle.wrpb"
+    bundle.write_bytes(
+        build_archive(
+            [("capture.wrp", b"capture"), ("modules/kernel.cubin", b"module")]
+        )
+    )
+    # Torch 2.7 exports filesystem symbols that can corrupt a directory iterator
+    # built with a newer libstdc++. Exercise extraction after loading Torch.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            dedent("""
+                import ctypes
+                from pathlib import Path
+                import resource
+                import sys
+                import torch
+
+                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                runtime = ctypes.CDLL(sys.argv[1])
+                runtime.extract_cache.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+                runtime.extract_cache.restype = ctypes.c_bool
+                data = Path(sys.argv[2]).read_bytes()
+                cache = Path(sys.argv[3]) / ('a' * 64)
+                for _ in range(3):
+                    assert runtime.extract_cache(data, len(data))
+                    assert (cache / 'capture.wrp').read_bytes() == b'capture'
+                    assert (cache / 'modules/kernel.cubin').read_bytes() == b'module'
+                    (cache / 'capture.wrp').unlink()
+                    (cache / 'modules/kernel.cubin').write_bytes(b'corrupt')
+                    guest = cache / 'modules/apic_guest.so'
+                    if guest.exists():
+                        assert guest.read_bytes() == b'guest'
+                    guest.write_bytes(b'guest')
+                assert list(cache.parent.iterdir()) == [cache]
+            """),
+            str(library),
+            str(bundle),
+            str(tmp_path / "cache"),
+        ],
+        env={**os.environ, "LEAPP_WARP_APIC_CACHE_DIR": str(tmp_path / "cache")},
+        check=True,
+    )
 
 
 @pytest.mark.parametrize("cuda_output,ptx_target_arch", [(None, None), ("cubin", 90)])
