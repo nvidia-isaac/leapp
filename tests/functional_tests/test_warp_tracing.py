@@ -723,6 +723,7 @@ class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
         from leapp.leapp_graph import warp_op
 
         pack_bundle = warp_op.pack_bundle
+        module = self.kernels.add_scalar.module
 
         def pack_incompatible_bundle(wrp_path):
             modules_dir = wrp_path.with_name(wrp_path.stem + "_modules")
@@ -744,11 +745,14 @@ class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
                     mock.patch.object(warp_op, "pack_bundle", pack_incompatible_bundle),
                 ):
                     source = wp.ones(3, dtype=wp.float32, device=self.DEVICE)
-                    # Also cover modules compiled before tracing.
-                    self._launch_add(source, 2.0)
+                    # Rebuild before tracing: cached binaries may have no source.
+                    with mock.patch.object(wp.config, "cache_kernels", False):
+                        module.unload()
+                        self._launch_add(source, 2.0)
                     node = self._run_single_node_operation(
                         lambda values: self._launch_add(values, 2.0),
                         export_with=backend,
+                        warp_source_recovery="required",
                     )
                     leapp.compile_graph(visualize=False)
                     self.assertEqual(wp.config.cuda_output, "cubin")
