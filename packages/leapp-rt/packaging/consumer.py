@@ -37,7 +37,6 @@ def main():
     )
     parser.add_argument("--warp", nargs="*", choices=["onnx", "nativert"], default=[])
     parser.add_argument("--cuda", action="store_true")
-    parser.add_argument("--onnx-tensorrt", action="store_true")
     args = parser.parse_args()
     channel = args.channel.resolve() if args.channel else None
     report = (
@@ -74,8 +73,6 @@ def main():
         parser.error("Select each Warp adapter's backend as well")
     if ("tensorrt" in args.backends or args.warp) and not args.cuda:
         parser.error("TensorRT and Warp require --cuda")
-    if args.onnx_tensorrt and ("onnx" not in args.backends or not args.cuda):
-        parser.error("--onnx-tensorrt requires --backends onnx and --cuda")
     if args.cuda and "cuda" not in report["versions"]:
         parser.error("This channel has no CUDA runtime")
     if args.cuda and "onnx" in args.backends and not report.get("onnx_cuda"):
@@ -99,7 +96,11 @@ def main():
         selected += [f"leapp-rt-{binding}" for binding in bindings]
     for engine in sorted(set(args.engines)):
         kind = "backend" if engine == "native" else "triton"
-        selected += [f"leapp-{kind}-{name}" for name in args.backends]
+        for name in args.backends:
+            variant = (
+                "-cuda" if engine == "triton" and name == "onnx" and args.cuda else ""
+            )
+            selected.append(f"leapp-{kind}-{name}{variant}")
         selected += [f"leapp-warp-{engine}-{name}" for name in args.warp]
     if "triton" in args.engines:
         selected.append("leapp-libs-triton")
@@ -107,8 +108,6 @@ def main():
         selected.append("leapp-libs-cudart")
         if "onnx" in args.backends:
             selected.append("leapp-onnx-cuda")
-    if args.onnx_tensorrt:
-        selected.append("leapp-onnx-tensorrt")
     missing = set(selected) - report["packages"].keys()
     if missing:
         parser.error(f"Packages have not been built: {sorted(missing)}")
@@ -133,7 +132,6 @@ def main():
         'LEAPP_NATIVE_BACKENDS = "${LEAPP_NATIVE_BACKENDS:-$CONDA_PREFIX/lib/leapp/native-backends}"\n'
         'LEAPP_TRITON_BACKENDS = "${LEAPP_TRITON_BACKENDS:-$CONDA_PREFIX/lib/leapp/triton-backends}"\n'
         'TRITON_ROOT = "${TRITON_ROOT:-$CONDA_PREFIX/lib/leapp/triton}"\n'
-        'CUDA_ROOT = "${CUDA_ROOT:-$CONDA_PREFIX/lib/leapp/cuda}"\n'
     )
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = args.output / "pixi.toml"

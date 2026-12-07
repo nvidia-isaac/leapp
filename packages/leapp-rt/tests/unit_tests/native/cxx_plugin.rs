@@ -4,6 +4,7 @@
 use super::*;
 use crate::ErrorCode;
 use serde_json::json;
+use std::path::PathBuf;
 
 fn plugins() -> Option<PathBuf> {
     let directory = std::env::var_os("LEAPP_NATIVE_TEST_PLUGINS").map(PathBuf::from)?;

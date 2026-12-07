@@ -24,15 +24,22 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def audit(prefix, backends, report, onnx_tensorrt=False, engines=("native",)):
+def audit(prefix, backends, report, managed, engines, cuda):
     installed = [
         json.loads(path.read_text()) for path in (prefix / "conda-meta").glob("*.json")
     ]
     names = {record["name"] for record in installed}
-    assert ("leapp-onnx-tensorrt" in names) == onnx_tensorrt
+    assert "leapp-onnx-tensorrt" not in names
+    triton_gpu = cuda and "onnx" in backends and "triton" in engines
+    assert (
+        prefix / "lib/leapp/vendor/libonnxruntime_providers_tensorrt.so"
+    ).is_file() == triton_gpu
     for engine, kind in (("native", "backend"), ("triton", "triton")):
         marker = f"leapp-{kind}-"
         expected = set(backends) if engine in engines else set()
+        if engine == "triton" and triton_gpu:
+            expected.remove("onnx")
+            expected.add("onnx-cuda")
         assert {
             name.removeprefix(marker) for name in names if name.startswith(marker)
         } == expected, names
@@ -64,7 +71,7 @@ def audit(prefix, backends, report, onnx_tensorrt=False, engines=("native",)):
     }.items():
         needed = (
             name in backends
-            or (name == "tensorrt" and onnx_tensorrt)
+            or (name == "tensorrt" and (managed or triton_gpu))
             or (name == "torchscript" and "nativert" in backends)
         )
         if not needed:
@@ -129,19 +136,17 @@ def loaded_libraries(prefix):
         r"^(ld-linux.*|lib(c|m|dl|pthread|rt|util|resolv|anl|gcc_s|stdc\+\+)\.so\..*|libcuda\.so.*|libnvidia-.*|"
         r"libnv(rm_(gpu|sync|mem|host1x|chip)|cu(compat|extend)|os|socsys|tegrahv|sciipc)\.so)$"
     )
-    paths = sorted(
-        {
-            line.split()[-1]
-            for line in Path("/proc/self/maps").read_text().splitlines()
-            if "/" in line and ".so" in line
-        }
-    )
+    paths = set()
+    for line in Path("/proc/self/maps").read_text().splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) == 6 and fields[5].startswith("/") and ".so" in fields[5]:
+            paths.add(fields[5])
     for text in paths:
         path = Path(text)
         assert path.is_relative_to(prefix) or system.match(path.name), (
             f"Library leaked from host: {path}"
         )
-    return paths
+    return sorted(paths)
 
 
 def main():
@@ -153,7 +158,11 @@ def main():
         default=[],
     )
     parser.add_argument("--cuda", action="store_true")
-    parser.add_argument("--onnx-tensorrt", action="store_true")
+    parser.add_argument(
+        "--onnx-tensorrt",
+        action="store_true",
+        help="Require the managed native TensorRT provider",
+    )
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument(
         "--engines", nargs="+", choices=["native", "triton"], default=["native"]
@@ -163,6 +172,20 @@ def main():
     )
     args = parser.parse_args()
     prefix = Path(sys.prefix).resolve()
+    managed_provider = (
+        prefix
+        / "share/leapp/onnx-tensorrt/current/lib/libonnxruntime_providers_tensorrt.so"
+    )
+    managed = managed_provider.is_file()
+    if args.onnx_tensorrt and not (
+        managed
+        and args.cuda
+        and "onnx" in args.backends
+        and "native" in ([args.engine] if args.engine else args.engines)
+    ):
+        parser.error(
+            "--onnx-tensorrt requires the installed native helper SDK, native engine, --cuda and --backends onnx"
+        )
     report = {"prefix": str(prefix), "backends": args.backends, "cuda": args.cuda}
     if args.engine:
         # Import only after process startup; each engine gets a fresh loader.
@@ -180,7 +203,19 @@ def main():
         mapped = set()
         inspect = lambda: mapped.update(loaded_libraries(prefix))
         check_installation.main(inspect, argv=arguments)
-        if "onnx" in args.backends and args.cuda and not args.onnx_tensorrt:
+        # When both local engines are installed, their stock ORT comes from
+        # the same SDK. Native uses the private SDK if the helper was run.
+        provider = (
+            managed_provider
+            if args.engine == "native" and managed
+            else prefix / "lib/leapp/vendor/libonnxruntime_providers_tensorrt.so"
+        )
+        if (
+            "onnx" in args.backends
+            and args.cuda
+            and args.engine == "native"
+            and not provider.is_file()
+        ):
             import lrt
 
             try:
@@ -200,12 +235,23 @@ def main():
                     ),
                 ):
                     raise AssertionError(
-                        "TensorRT acceleration succeeded without its provider package"
+                        "TensorRT acceleration succeeded in the base ONNX environment"
                     )
             except lrt.RuntimeError as error:
                 assert "tensorrt" in str(error).lower(), str(error)
-        if args.onnx_tensorrt:
+        if (
+            (args.engine == "triton" or provider.is_file())
+            and args.cuda
+            and "onnx" in args.backends
+        ):
             import check_onnx_tensorrt
+
+            def inspect_provider():
+                paths = loaded_libraries(prefix)
+                assert str(provider.resolve()) in paths, (
+                    f"Expected loaded ONNX provider: {provider}"
+                )
+                mapped.update(paths)
 
             with tempfile.TemporaryDirectory() as cache:
                 check_onnx_tensorrt.check(
@@ -216,6 +262,7 @@ def main():
                     ),
                     Path(cache),
                     args.engine,
+                    inspect_provider,
                 )
         for backend in ["onnx", "nativert"]:
             if list(
@@ -227,7 +274,7 @@ def main():
         inspect()
         report["libraries"] = sorted(mapped)
     else:
-        audit(prefix, args.backends, report, args.onnx_tensorrt, args.engines)
+        audit(prefix, args.backends, report, managed, args.engines, args.cuda)
         report["engines"] = {}
         for engine in sorted(set(args.engines)):
             child_report = args.report.with_suffix(f".{engine}.json")
@@ -243,7 +290,7 @@ def main():
             ]
             if args.cuda:
                 command.append("--cuda")
-            if args.onnx_tensorrt:
+            if args.onnx_tensorrt and engine == "native":
                 command.append("--onnx-tensorrt")
             subprocess.run(command, check=True)
             report["engines"][engine] = json.loads(child_report.read_text())

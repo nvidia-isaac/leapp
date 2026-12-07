@@ -4,6 +4,7 @@
 """Check TensorRT compilation, caching, profiles, and engine-specific options."""
 
 import argparse
+import sys
 from pathlib import Path
 
 import lrt
@@ -11,65 +12,99 @@ import numpy as np
 
 
 def tensorrt(options):
-    """Select TensorRT and namespace its ONNX Runtime provider options."""
-    return {
-        "execution_provider": "tensorrt",
-        **{f"ort.tensorrt.{key}": value for key, value in options.items()},
+    """Configure ONNX GPU inference through its default TensorRT provider."""
+    return {f"ort.tensorrt.{key}": value for key, value in options.items()}
+
+
+def check_cache(
+    bundle, directory, engine, provider_options, expect_engine, inspect, sizes=(4, 4)
+):
+    directory.mkdir(parents=True, exist_ok=True)
+    parameters = {
+        "trt_engine_cache_enable": "1",
+        "trt_engine_cache_path": str(directory),
+        "trt_builder_optimization_level": "0",
+        **{
+            f"trt_profile_{kind}_shapes": f"left:{size},right:{size}"
+            for kind, size in [("min", 1), ("opt", 4), ("max", 8)]
+        },
+        **provider_options,
     }
-
-
-def check(fixtures, cache, engine):
-    bundle = lrt.Bundle.open(fixtures / "named_ports_dynamic.yaml")
-    left = np.arange(4, dtype=np.float32)
-    right = left * 2
-    inputs = {"arithmetic/left": left, "arithmetic/right": right}
-    if engine == "native":
-        import cupy as cp
-
-        inputs = {port: cp.asarray(value) for port, value in inputs.items()}
-    expected = {"arithmetic/sum": left + right, "arithmetic/difference": left - right}
-    # Options reach each engine's provider unchanged, so precision uses its names.
-    precision = (
-        {"trt_fp16_enable": "1"} if engine == "native" else {"precision_mode": "FP16"}
+    options = lrt.SessionOptions(
+        engine=engine,
+        device="cuda:0",
+        output_device="cpu",
+        node_options={"arithmetic": tensorrt(parameters)},
     )
-    cases = (
-        [(None, True)]
-        if engine == "triton"
-        else [("Identity", True), ("Add,Sub", False)]
-    )
-    for excluded, expect_engine in cases:
-        directory = cache / (excluded or "default")
-        directory.mkdir(parents=True, exist_ok=True)
-        parameters = {
-            **precision,
-            "trt_engine_cache_enable": "1",
-            "trt_engine_cache_path": str(directory),
-            "trt_builder_optimization_level": "0",
-            **{
-                f"trt_profile_{kind}_shapes": f"left:{size},right:{size}"
-                for kind, size in [("min", 1), ("opt", 4), ("max", 8)]
-            },
+    snapshot = None
+    for size in sizes:
+        left = np.arange(size, dtype=np.float32)
+        right = left * 2
+        inputs = {"arithmetic/left": left, "arithmetic/right": right}
+        with lrt.Session.open(bundle, options) as session:
+            if engine == "native":
+                import cupy as cp
+
+                inputs = {port: cp.asarray(value) for port, value in inputs.items()}
+            result = session.run(inputs)
+            for port, expected in (("sum", left + right), ("difference", left - right)):
+                np.testing.assert_allclose(
+                    np.from_dlpack(result[f"arithmetic/{port}"]), expected
+                )
+            inspect()
+        engines = {
+            p.name: (p.stat().st_size, p.stat().st_mtime_ns)
+            for p in directory.glob("*.engine")
         }
-        if excluded is not None:
-            parameters["trt_op_types_to_exclude"] = excluded
-        options = lrt.SessionOptions(
-            engine=engine,
-            device="cuda:0",
-            output_device="cpu",
-            node_options={"arithmetic": tensorrt(parameters)},
+        assert bool(engines) == expect_engine and all(
+            size > 0 for size, _ in engines.values()
+        ), engines
+        if snapshot is not None:
+            assert engines == snapshot, "Cache was rebuilt on warm open"
+        snapshot = engines
+
+
+def check_managed(fixtures, cache):
+    sdk = Path(sys.prefix) / "share/leapp/onnx-tensorrt/current/lib"
+    provider = (sdk / "libonnxruntime_providers_tensorrt.so").resolve(strict=True)
+
+    def inspect():
+        mapped = {
+            line.split(maxsplit=5)[-1]
+            for line in Path("/proc/self/maps").read_text().splitlines()
+        }
+        assert str(provider) in mapped, f"Expected the installed provider at {provider}"
+
+    bundle = lrt.Bundle.open(fixtures / "named_ports_dynamic.yaml")
+    check_cache(
+        bundle,
+        cache,
+        "native",
+        {"trt_min_subgraph_size": "1"},
+        True,
+        inspect,
+        sizes=(4, 7),
+    )
+    print(
+        "PASS: installed ORT TensorRT provider, cold inference and warm engine cache reuse"
+    )
+
+
+def check(fixtures, cache, engine, inspect=lambda: None):
+    bundle = lrt.Bundle.open(fixtures / "named_ports_dynamic.yaml")
+    if engine == "triton":
+        check_cache(
+            bundle, cache / "default", engine, {"precision_mode": "FP16"}, True, inspect
         )
-        snapshot = None
-        for _ in range(2):
-            with lrt.Session.open(bundle, options) as session:
-                result = session.run(inputs)
-                for port, values in expected.items():
-                    np.testing.assert_allclose(np.from_dlpack(result[port]), values)
-            engines = {p.name: p.stat().st_mtime_ns for p in directory.glob("*.engine")}
-            assert bool(engines) == expect_engine, f"Unexpected engines: {engines}"
-            if snapshot is not None:
-                assert engines == snapshot, "Cache was rebuilt on warm open"
-            snapshot = engines
-        print(f"PASS {engine}: profiles, cache reuse, operator exclusion {excluded}")
+    else:
+        for excluded, expect_engine in [("Identity", True), ("Add,Sub", False)]:
+            parameters = {"trt_fp16_enable": "1", "trt_op_types_to_exclude": excluded}
+            check_cache(
+                bundle, cache / excluded, engine, parameters, expect_engine, inspect
+            )
+            print(
+                f"PASS {engine}: profiles, cache reuse, operator exclusion {excluded}"
+            )
     if engine == "native":
         invalid_options = [
             ({"trt_fp16_enable": "invalid"}, "Failed to parse provider option"),
@@ -105,6 +140,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixtures", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
-    parser.add_argument("--engine", choices=["native", "triton"], required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--engine", choices=["native", "triton"])
+    mode.add_argument(
+        "--managed-install",
+        action="store_true",
+        help="Check the installed native helper SDK",
+    )
     args = parser.parse_args()
-    check(args.fixtures, args.cache, args.engine)
+    if args.managed_install:
+        check_managed(args.fixtures, args.cache)
+    else:
+        check(args.fixtures, args.cache, args.engine)

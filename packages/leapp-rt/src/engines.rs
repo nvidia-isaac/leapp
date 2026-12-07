@@ -21,7 +21,43 @@ use crate::{
     OutputPlacement, RuntimeError,
 };
 use indexmap::IndexMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+
+const PREFIX_BACKENDS: &str = "lib/leapp/native-backends";
+
+fn native_backend_directory() -> PathBuf {
+    std::env::var_os("LEAPP_NATIVE_BACKENDS")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let path = PathBuf::from(std::env::var_os("CONDA_PREFIX")?).join(PREFIX_BACKENDS);
+            path.is_dir().then_some(path)
+        })
+        .unwrap_or_else(|| "/opt/leapp-rt/backends".into())
+}
+
+/// Native SDK installed explicitly by leapp-install-onnx-tensorrt in a Pixi environment.
+fn installed_ort_sdk() -> Option<PathBuf> {
+    let prefix = PathBuf::from(std::env::var_os("CONDA_PREFIX")?);
+    let root = prefix.join("share/leapp/onnx-tensorrt/current");
+    if !root.is_dir() {
+        return None;
+    }
+    // A manual ORT can require a different CUDA major from the managed SDK.
+    for (variable, default) in [
+        ("LEAPP_NATIVE_BACKENDS", prefix.join(PREFIX_BACKENDS)),
+        ("ORT_DYLIB_PATH", root.join("lib/libonnxruntime.so")),
+    ] {
+        if let Some(selected) = std::env::var_os(variable).map(PathBuf::from) {
+            if selected != default
+                && selected.canonicalize().ok()? != default.canonicalize().ok()?
+            {
+                return None;
+            }
+        }
+    }
+    Some(root)
+}
 
 /// Execution engine selected when opening a session.
 /// Defaults to native.

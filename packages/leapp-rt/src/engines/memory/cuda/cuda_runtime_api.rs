@@ -105,7 +105,21 @@ pub(super) fn load() -> Result<&'static CudaRuntimeApi> {
     if let Some(api) = loaded() {
         return Ok(api);
     }
-    let api = open(std::env::var_os("CUDA_ROOT").map(PathBuf::from).as_deref())?;
+    let root = std::env::var_os("CUDA_ROOT")
+        .map(PathBuf::from)
+        .or_else(crate::engines::installed_ort_sdk)
+        .or_else(|| {
+            let prefix = PathBuf::from(std::env::var_os("CONDA_PREFIX")?);
+            let sdk = prefix.join("lib/leapp/cuda");
+            if sdk.is_dir() {
+                return Some(sdk);
+            }
+            prefix
+                .join("lib/libcudart.so.13")
+                .is_file()
+                .then_some(prefix)
+        });
+    let api = open(root.as_deref())?;
     Ok(CUDA_RUNTIME_API.get_or_init(|| api))
 }
 

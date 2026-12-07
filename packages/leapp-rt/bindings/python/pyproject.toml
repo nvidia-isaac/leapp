@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "leapp-rt"
 version = "0.1.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 description = "Synchronous LEAPP inference through native backends or Triton"
 license = "Apache-2.0"
 license-files = ["LICENSE-LEAPP", "THIRD-PARTY-NOTICES.txt"]
@@ -23,21 +23,21 @@ Repository = "https://github.com/nvidia-isaac/leapp"
 Issues = "https://github.com/nvidia-isaac/leapp/issues"
 
 [project.optional-dependencies]
-onnx = ["leapp-rt-onnx==0.1.0"]
-onnx-cuda = ["leapp-rt-onnx-cuda13==0.1.0"]
-onnx-cuda12 = ["leapp-rt-onnx-cuda12==0.1.0"]
-onnx-cuda13 = ["leapp-rt-onnx-cuda13==0.1.0"]
-tensorrt = ["leapp-rt-tensorrt-cuda13==0.1.0"]
-tensorrt-cuda12 = ["leapp-rt-tensorrt-cuda12==0.1.0"]
-tensorrt-cuda13 = ["leapp-rt-tensorrt-cuda13==0.1.0"]
+# The core needs ONNX Runtime's C API 24 (1.24). onnxruntime-gpu has CUDA 13
+# wheels for x86-64 and aarch64 from 1.30. Both packages install into the same
+# folder, so choose one of these extras.
+onnx = ["onnxruntime>=1.24"]
+onnx-cuda = ["onnxruntime-gpu[cuda,cudnn]>=1.30"]
+onnx-cuda13 = ["onnxruntime-gpu[cuda,cudnn]>=1.30"]
 torchscript = ["leapp-rt-torchscript-cuda13==0.1.0"]
-torchscript-cuda12 = ["leapp-rt-torchscript-cuda12==0.1.0"]
 torchscript-cuda13 = ["leapp-rt-torchscript-cuda13==0.1.0"]
 nativert = ["leapp-rt-nativert-cuda13==0.1.0"]
-nativert-cuda12 = ["leapp-rt-nativert-cuda12==0.1.0"]
 nativert-cuda13 = ["leapp-rt-nativert-cuda13==0.1.0"]
+tensorrt = ["leapp-rt-tensorrt-cuda13==0.1.0"]
+tensorrt-cuda13 = ["leapp-rt-tensorrt-cuda13==0.1.0"]
 test = ["pytest>=8"]
 
 [tool.maturin]
+data = "wheel-data"
 python-source = "python"
 module-name = "lrt._native"

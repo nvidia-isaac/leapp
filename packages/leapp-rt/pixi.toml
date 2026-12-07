@@ -20,6 +20,7 @@ rattler-build = "=0.80.0"
 py-lief = "=1.0.0"
 pyyaml = "6.*"
 ruff = "=0.17.1"
+auditwheel = "==6.8.2"
 
 [tasks]
 build-runtime = "python packaging/build.py"

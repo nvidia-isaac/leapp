@@ -5,6 +5,55 @@ use super::*;
 use crate::engines::memory::Buffer;
 
 #[test]
+fn pixi_sdk_respects_manual_backend_and_ort_paths() {
+    use crate::engines::{installed_ort_sdk, native_backend_directory};
+    use std::process::Command;
+
+    const CHILD: &str = "LEAPP_TEST_PREFIX_DISCOVERY";
+    if let Some(expected) = std::env::var_os(CHILD) {
+        let prefix = std::path::PathBuf::from(std::env::var_os("CONDA_PREFIX").unwrap());
+        let backend = std::env::var_os("LEAPP_NATIVE_BACKENDS")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| prefix.join("lib/leapp/native-backends"));
+        assert_eq!(native_backend_directory(), backend);
+        assert_eq!(installed_ort_sdk().is_some(), expected == "managed");
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let prefix = directory.path();
+    let default = prefix.join("lib/leapp/native-backends");
+    let sdk = prefix.join("share/leapp/onnx-tensorrt/current");
+    std::fs::create_dir_all(&default).unwrap();
+    std::fs::create_dir_all(&sdk).unwrap();
+    let manual = prefix.join("manual");
+    std::fs::create_dir(&manual).unwrap();
+    for (backend, ort, expected) in [
+        (None, None, "managed"),
+        (Some(&default), None, "managed"),
+        (Some(&manual), None, "manual"),
+        (None, Some(&manual), "manual"),
+    ] {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "engines::memory::cuda::tests::pixi_sdk_respects_manual_backend_and_ort_paths",
+            ])
+            .env_remove("LEAPP_NATIVE_BACKENDS")
+            .env_remove("ORT_DYLIB_PATH")
+            .env("CONDA_PREFIX", prefix)
+            .env(CHILD, expected);
+        if let Some(path) = backend {
+            command.env("LEAPP_NATIVE_BACKENDS", path);
+        }
+        if let Some(path) = ort {
+            command.env("ORT_DYLIB_PATH", path);
+        }
+        assert!(command.status().unwrap().success());
+    }
+}
+
+#[test]
 fn cpu_operations_survive_missing_cuda() {
     const CHILD: &str = "LEAPP_TEST_MISSING_CUDA_CHILD";
     if std::env::var_os(CHILD).is_none() {

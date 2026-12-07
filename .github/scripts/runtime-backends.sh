@@ -27,7 +27,7 @@ case "$backend" in
     ;;
   torchscript)
     "$python" -m pip install --report "$work/torch-sdk.json" \
-      --index-url https://download.pytorch.org/whl/cu132 'torch==2.12.1+cu132'
+      --index-url https://download.pytorch.org/whl/cu132 'torch==2.15.0+cu132'
     export TORCH_ROOT
     TORCH_ROOT=$("$python" -c 'import torch; print(torch.__path__[0])')
     # Discover the compiler in the toolkit; link and stage PyTorch's runtime.
@@ -38,7 +38,7 @@ case "$backend" in
     "$python" tests/generators/generate_models.py --output "$work/fixtures/onnx"
     "$python" tests/generators/generate_torchscript_models.py --output "$work/fixtures/torchscript"
     export PYTORCH_SOURCE="$PWD/$work/pytorch"
-    git clone --depth 1 --filter=blob:none --sparse --branch v2.12.1 \
+    git clone --depth 1 --filter=blob:none --sparse --branch v2.15.0 \
       https://github.com/pytorch/pytorch.git "$PYTORCH_SOURCE"
     git -C "$PYTORCH_SOURCE" sparse-checkout set --skip-checks torch/nativert \
       torch/csrc/inductor/aoti_torch third_party/nlohmann third_party/concurrentqueue
@@ -77,17 +77,52 @@ pixi run --locked build-runtime --output "$work/packages" --glibc 2.39 \
 pixi run --locked package-runtime --input "$work/packages"
 
 # Reuse the SDK and core artifact to verify native pip extras independently.
-if [[ "$backend" != tensorrt ]]; then
-  export ORT_DYLIB_PATH=/opt/tritonserver/backends/onnxruntime/libonnxruntime.so
-  pip_options=()
+# The ONNX extras install PyPI's ONNX Runtime, so ONNX has no backend wheel.
+mkdir -p "$work/pip-packages/backend-wheels"
+if [[ "$backend" != onnx ]]; then
   pip_backends=("$backend")
-  if [[ "$backend" == onnx ]]; then
-    pip_options+=(--onnx-tensorrt)
-  elif [[ "$backend" == torchscript ]]; then
+  pip_sdk=()
+  pip_origin=$sdk_origin
+  if [[ "$backend" == torchscript ]]; then
     pip_backends+=(nativert)
   fi
-  pixi run --locked build-runtime --output "$work/pip-packages" --glibc 2.39 \
-    --backends "${pip_backends[@]}" --engines native --cuda --sdk-origin "$sdk_origin" "${pip_options[@]}"
+  if [[ "$backend" == tensorrt ]]; then
+    # Pip extras use the TensorRT release of the conda-forge packages, not the
+    # SDK image's: build the plugin against conda-forge's TensorRT and give the
+    # pip check engines built by the same release.
+    tensorrt_release=11.5.0.63
+    tensorrt_sdk="$PWD/$work/tensorrt-sdk"
+    mkdir -p "$tensorrt_sdk"
+    cat > "$tensorrt_sdk/pixi.toml" <<EOF
+[workspace]
+name = "tensorrt-sdk"
+channels = ["conda-forge"]
+platforms = [{ name = "linux-64-cuda", platform = "linux-64", cuda = "13.0" }]
+
+[dependencies]
+libnvinfer-devel = "==$tensorrt_release"
+libnvinfer-plugin-devel = "==$tensorrt_release"
+tensorrt-tools = "==$tensorrt_release"
+cuda-version = "13.*"
+EOF
+    pixi install --manifest-path "$tensorrt_sdk/pixi.toml"
+    tensorrt_root="$tensorrt_sdk/.pixi/envs/default"
+    pip_sdk=(env TENSORRT_ROOT="$tensorrt_root")
+    pip_origin+=";$(pixi list --manifest-path "$tensorrt_sdk/pixi.toml" --json | "$python" -c '
+import json, sys
+
+packages = json.load(sys.stdin)
+print(";".join(p["url"] + "#sha256=" + p["sha256"] for p in packages
+               if p["name"].startswith(("libnvinfer", "libnvonnxparser"))))')"
+    # Keep the SDK image's TensorRT 10 and CUDA libraries away from trtexec.
+    env -u LD_LIBRARY_PATH "$python" tests/generators/generate_tensorrt_models.py \
+      --output "$work/fixtures/tensorrt-pip" --trtexec "$tensorrt_root/bin/trtexec"
+    # Engines load only with the release that built them, while the extra
+    # accepts any newer TensorRT 11; the pip check installs this release.
+    echo "tensorrt-cu13-libs==$tensorrt_release" > "$work/fixtures/tensorrt-pip/constraints.txt"
+  fi
+  "${pip_sdk[@]}" pixi run --locked build-runtime --output "$work/pip-packages" --glibc 2.39 \
+    --backends "${pip_backends[@]}" --engines native --cuda --sdk-origin "$pip_origin"
   pixi run --locked package-wheels --input "$work/pip-packages" --allow-unreleased
 fi
 

@@ -23,9 +23,11 @@ Capture follows the executed tensor path. Data-dependent Python branches are not
 - [Export configuration](https://nvidia-isaac.github.io/leapp/guides/export.html): Select model formats and backend settings.
 - [Function patches](https://nvidia-isaac.github.io/leapp/guides/patching.html): Supply faithful replacements for unsupported module-level functions.
 - [State and feedback](https://nvidia-isaac.github.io/leapp/guides/graph.html): Expose state inputs, updates, and feedback connections.
-- [API reference](https://nvidia-isaac.github.io/leapp/api/index.html): Public signatures and parameters.
+- [API reference (leapp)](https://nvidia-isaac.github.io/leapp/api/index.html): Tracing and annotation signatures and parameters.
 
 ## Validation and deployment
+
+- [API reference (leapp-rt)](https://nvidia-isaac.github.io/leapp/api/leapp_rt.html): Bundle, session, and tensor APIs for Python, C++, and Rust.
 
 - [Validation guide](https://nvidia-isaac.github.io/leapp/guides/debugging.html): Cached samples, fresh inputs, sequential replay, and tracing diagnostics.
 - [Generated configuration](https://nvidia-isaac.github.io/leapp/generated_configs.html): Model paths, tensor interfaces, and graph connections in the YAML bundle.

@@ -1,5 +1,5 @@
 {
-  "checksum": "2a14f28808c859db4af3278844e5847751c499e5956aa57c8e5f217bff1c73ae",
+  "checksum": "85369ea0d7d01a514e15df2e14867f35f320c4a9ae549d703ad4bd7d43da7afd",
   "conditions": {
     "aarch64-linux-android": [],
     "aarch64-pc-windows-gnullvm": [],
@@ -1287,7 +1287,7 @@
             "target": "serde"
           },
           {
-            "id": "serde_json 1.0.151",
+            "id": "serde_json 1.0.157",
             "target": "serde_json"
           },
           {
@@ -3262,7 +3262,7 @@
             "target": "serde"
           },
           {
-            "id": "serde_json 1.0.151",
+            "id": "serde_json 1.0.157",
             "target": "serde_json"
           }
         ],
@@ -3490,7 +3490,7 @@
       ],
       "version": "1.0.229"
     },
-    "serde_json 1.0.151": {
+    "serde_json 1.0.157": {
       "build_script_attrs": {},
       "common_attrs": {
         "crate_features": [
@@ -3541,8 +3541,8 @@
       "package_url": "https://github.com/serde-rs/json",
       "repository": {
         "Http": {
-          "sha256": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
-          "url": "https://static.crates.io/crates/serde_json/1.0.151/download"
+          "sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+          "url": "https://static.crates.io/crates/serde_json/1.0.157/download"
         }
       },
       "targets": [
@@ -3559,7 +3559,7 @@
           }
         }
       ],
-      "version": "1.0.151"
+      "version": "1.0.157"
     },
     "serde_path_to_error 0.1.20": {
       "common_attrs": {
@@ -4946,7 +4946,7 @@
     "pyo3 0.29.3",
     "safetensors 0.6.2",
     "serde 1.0.229",
-    "serde_json 1.0.151",
+    "serde_json 1.0.157",
     "serde_path_to_error 0.1.20",
     "sha2 0.10.9",
     "tempfile 3.27.0",

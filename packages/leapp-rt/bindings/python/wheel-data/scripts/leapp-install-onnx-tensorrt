@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+usage() {
+    echo "Usage: leapp-install-onnx-tensorrt [--prefix PATH]"
+    echo "Install the conda-forge CUDA 13 ONNX Runtime TensorRT provider for native LEAPP."
+    echo "Targets an active pip virtualenv or Pixi environment on Linux x86-64 or ARM64."
+}
+fail() { echo "leapp-install-onnx-tensorrt: $*" >&2; exit 1; }
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit; fi
+prefix=$(dirname "$(dirname "$(realpath "$0")")")
+if [[ ! -f "$prefix/pyvenv.cfg" && ! -d "$prefix/conda-meta" ]]; then
+    prefix=${VIRTUAL_ENV:-${CONDA_PREFIX:-$prefix}}
+fi
+if [[ ${1:-} == --prefix ]]; then
+    [[ -n ${2:-} ]] || { usage >&2; exit 2; }
+    prefix=$2
+    shift 2
+fi
+if (( $# )); then usage >&2; exit 2; fi
+[[ -f "$prefix/pyvenv.cfg" || -d "$prefix/conda-meta" ]] ||
+    fail "Activate a pip virtualenv or Pixi environment, or specify --prefix PATH."
+[[ $(uname -s) == Linux ]] || fail "Requires Linux with glibc and an NVIDIA CUDA 13 driver."
+case $(uname -m) in
+    aarch64)
+        subdir=linux-aarch64
+        provider_build=py312h9232452_200_cuda134
+        provider_sha=59de4a86c2ed64824b88a070bd2677464e13b90fd8e3fdeab6f70dce5f0bb21b
+        pixi_sha=64022dc6abbdf64d7b4d1ab76b922d62b96ff46596348c3c29df7421e20bb5e3 ;;
+    x86_64)
+        subdir=linux-64
+        provider_build=py312h615c5ee_200_cuda134
+        provider_sha=e0d8dfc1f464bcaffdb688359a7d66ddf3115c24e677786fea5c1dc713cc99a4
+        pixi_sha=f09fcce2b8a2a11d2db5a63863a19ce6c52822083262ea6769c2d6464588b743 ;;
+    *) fail "Unsupported architecture: $(uname -m)" ;;
+esac
+
+# Conda packages can contain absolute prefixes. Install the SDK in its final
+# location, then publish a symlink only after extraction and validation succeed.
+prefix=$(realpath "$prefix")
+root="$prefix/share/leapp/onnx-tensorrt"
+release=ort-1.32.0-200-cuda134-v2
+project="$root/$release"
+sdk="$project/.pixi/envs/default"
+provider=libonnxruntime_providers_tensorrt.so
+mkdir -p "$root"
+exec 9<"$root"
+flock 9
+verify() {
+    local deps line name
+    [[ -f "$sdk/lib/libonnxruntime.so.1.32.0" && -f "$sdk/lib/libonnxruntime.so" &&
+       -f "$sdk/lib/libcudart.so.13" ]] || fail "Incomplete native ORT/CUDA SDK at $sdk"
+    # ORT loads the standard plugins with dlopen, so ldd cannot check for them.
+    [[ -f "$sdk/lib/libnvinfer_plugin.so.11" ]] || fail "Missing TensorRT standard plugins at $sdk"
+    deps=$(env -u LD_LIBRARY_PATH -u LD_PRELOAD ldd "$1") || fail "Cannot inspect the TensorRT provider"
+    [[ $deps != *'not found'* ]] || fail "Unresolved TensorRT provider dependency: $deps"
+    for name in libnvinfer.so.11 libnvonnxparser.so.11; do
+        line=$(grep -F "$name => " <<<"$deps") || fail "Missing provider dependency: $name"
+        [[ $line == *" => $sdk/"* ]] || fail "$name was resolved outside the installed SDK"
+    done
+}
+work=$(mktemp -d "$root/.setup-XXXXXXXX")
+added=()
+upgraded=()
+added_aliases=()
+complete=false
+created_project=false
+cleanup() {
+    if [[ $complete == false ]]; then
+        for path in "${upgraded[@]}"; do
+            if [[ "$path" -ef "$work/${path##*/}" ]]; then
+                mv -Tf -- "$work/${path##*/}.previous" "$path"
+            fi
+        done
+        for path in "${added[@]}"; do
+            if [[ "$path" -ef "$work/${path##*/}" ]]; then rm -f -- "$path"; fi
+        done
+        for path in "${added_aliases[@]}"; do
+            if [[ $(readlink "$path" || :) == "${path##*/leapp-ort-}" ]]; then rm -f -- "$path"; fi
+        done
+        if [[ $created_project == true && $(readlink "$root/current" || :) != "$release/.pixi/envs/default" ]]; then
+            rm -rf -- "$project"
+        fi
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Publish prefix-local hooks without replacing files owned by another installer.
+# They become active when the SDK's "current" link is published.
+install_hook() {
+    local dir=$1 name=$2 checksum previous
+    shift 2
+    [[ $(realpath -m "$dir") == "$prefix/"* ]] || fail "Hook directory is outside the environment: $dir"
+    mkdir -p "$dir"
+    cat > "$work/$name"
+    chmod 644 "$work/$name"
+    if [[ -e "$dir/$name" || -L "$dir/$name" ]]; then
+        if [[ ! -L "$dir/$name" && -f "$dir/$name" ]]; then
+            cmp -s "$work/$name" "$dir/$name" && return 0
+            checksum=$(sha256sum < "$dir/$name")
+            for previous in "$@"; do
+                [[ $checksum == "$previous  -" ]] || continue
+                # Upgrade only an exact copy of a previously generated hook.
+                ln -T "$dir/$name" "$work/$name.previous"
+                ln -T "$work/$name" "$work/$name.next"
+                upgraded+=("$dir/$name")
+                mv -Tf -- "$work/$name.next" "$dir/$name"
+                return 0
+            done
+        fi
+        fail "Existing startup file has different contents: $dir/$name"
+    else
+        added+=("$dir/$name")
+        ln -T "$work/$name" "$dir/$name"
+    fi
+}
+configure_startup() {
+    local site library alias
+    if [[ -f "$prefix/pyvenv.cfg" ]]; then
+        site=$("$prefix/bin/python" -I -B -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+        install_hook "$site" _leapp_ort_cxx.py <<'PY'
+"""Select this virtual environment's ORT-compatible C++ runtime at startup."""
+def load():
+    import os
+    import sys
+
+    directory = os.path.join(sys.prefix, "share/leapp/onnx-tensorrt/current/leapp-cxx-runtime")
+    if os.path.isdir(directory):
+        import ctypes
+
+        for name in ("libgcc_s.so.1", "libstdc++.so.6"):
+            ctypes.CDLL(os.path.join(directory, name), mode=ctypes.RTLD_GLOBAL)
+PY
+        # Python 3.15+ uses .start instead of executing the matching .pth.
+        install_hook "$site" 00_leapp_ort_cxx.start <<'START'
+_leapp_ort_cxx:load
+START
+        install_hook "$site" 00_leapp_ort_cxx.pth <<'PTH'
+import _leapp_ort_cxx; _leapp_ort_cxx.load()
+PTH
+    else
+        # Distinct preload names also work in prefixes containing spaces. They
+        # prevent an executable's inherited DT_RPATH from choosing an older
+        # environment/system libstdc++ ahead of the managed directory.
+        for library in libgcc_s.so.1 libstdc++.so.6; do
+            alias="$sdk/leapp-cxx-runtime/leapp-ort-$library"
+            if [[ ! -e "$alias" && ! -L "$alias" ]]; then
+                added_aliases+=("$alias")
+                ln -s "$library" "$alias"
+            fi
+            [[ "$alias" -ef "$sdk/lib/$library" ]] || fail "Wrong launch library: $alias"
+        done
+        install_hook "$prefix/etc/conda/deactivate.d" leapp-ort-cxx-deactivate.sh \
+            95b0f9a3c1f94e319e492a81a0464ac0126536d464420bd33bece781dfab411d \
+            69d11ec02f468a0e20e3320b186cf477450f0de36288ba8ffb220bafae56907c <<'SH'
+_leapp_dir="$CONDA_PREFIX/share/leapp/onnx-tensorrt/current/leapp-cxx-runtime"
+_leapp_libs="leapp-ort-libgcc_s.so.1:leapp-ort-libstdc++.so.6"
+if [ -n "${_LEAPP_ORT_CXX_ADDED:-}" ] && [ "${_LEAPP_ORT_CXX_ADDED%%:*}" = "$_leapp_dir" ]; then
+    # Remove one occurrence even if another activation prepended entries later.
+    _leapp_remove() {
+        _leapp_list=":$1:"
+        case "$_leapp_list" in
+            *[:\;]"$2"[:\;]*)
+                # glibc accepts either separator in LD_LIBRARY_PATH. Splice out
+                # the first exact entry, preserving the remaining list verbatim.
+                _leapp_tail=${_leapp_list#*[:\;]"$2"[:\;]}
+                _leapp_head=${_leapp_list%"$_leapp_tail"}
+                _leapp_list=${_leapp_head%"$2"?}$_leapp_tail
+                ;;
+        esac
+        _leapp_list=${_leapp_list#:}
+        printf '%s' "${_leapp_list%[:\;]}"
+    }
+    case "${LD_PRELOAD-}" in
+        "$_leapp_libs") unset LD_PRELOAD ;;
+        "$_leapp_libs":*) LD_PRELOAD=${LD_PRELOAD#"$_leapp_libs:"} ;;
+        *)
+            # glibc accepts spaces and colons. Another activation may have
+            # prepended or reordered entries since setup.
+            LD_PRELOAD=$(
+                _leapp_rest=${LD_PRELOAD-}
+                _leapp_gcc=1 _leapp_cxx=1 _leapp_separator=''
+                while [ -n "$_leapp_rest" ]; do
+                    _leapp_item=${_leapp_rest%%[\ :]*}
+                    _leapp_rest=${_leapp_rest#"$_leapp_item"}
+                    _leapp_rest=${_leapp_rest#?}
+                    case "$_leapp_item" in
+                        leapp-ort-libgcc_s.so.1) if [ "$_leapp_gcc" = 1 ]; then _leapp_gcc=0; continue; fi ;;
+                        leapp-ort-libstdc++.so.6) if [ "$_leapp_cxx" = 1 ]; then _leapp_cxx=0; continue; fi ;;
+                    esac
+                    if [ -n "$_leapp_item" ]; then
+                        printf '%s' "$_leapp_separator$_leapp_item"
+                        _leapp_separator=:
+                    fi
+                done
+            )
+            ;;
+    esac
+    LD_LIBRARY_PATH=$(_leapp_remove "${LD_LIBRARY_PATH-}" "$_leapp_dir")
+    _LEAPP_ORT_CXX_ADDED=$(_leapp_remove "$_LEAPP_ORT_CXX_ADDED" "$_leapp_dir")
+    [ -n "$LD_LIBRARY_PATH" ] || unset LD_LIBRARY_PATH
+    [ -n "${LD_PRELOAD:-}" ] || unset LD_PRELOAD
+    [ -n "$_LEAPP_ORT_CXX_ADDED" ] || unset _LEAPP_ORT_CXX_ADDED
+    unset -f _leapp_remove
+fi
+unset _leapp_dir _leapp_libs
+SH
+        install_hook "$prefix/etc/conda/activate.d" leapp-ort-cxx.sh <<'SH'
+_leapp_dir="$CONDA_PREFIX/share/leapp/onnx-tensorrt/current/leapp-cxx-runtime"
+if [ -d "$_leapp_dir" ] && { [ -z "${_LEAPP_ORT_CXX_ADDED:-}" ] || [ "${_LEAPP_ORT_CXX_ADDED%%:*}" != "$_leapp_dir" ]; }; then
+    export LD_LIBRARY_PATH="$_leapp_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_PRELOAD="leapp-ort-libgcc_s.so.1:leapp-ort-libstdc++.so.6${LD_PRELOAD:+:$LD_PRELOAD}"
+    export _LEAPP_ORT_CXX_ADDED="$_leapp_dir${_LEAPP_ORT_CXX_ADDED:+:$_LEAPP_ORT_CXX_ADDED}"
+fi
+unset _leapp_dir
+SH
+    fi
+}
+refresh_activation() {
+    # Pixi can cache the activation from the run that installed the helper.
+    # Invalidate just this environment's entry after the SDK is visible.
+    local pixi_dir name
+    if [[ -n ${PIXI_PROJECT_ROOT:-} && -n ${PIXI_ENVIRONMENT_NAME:-} && "$prefix" -ef "${CONDA_PREFIX:-}" ]]; then
+        pixi_dir="$PIXI_PROJECT_ROOT/.pixi"
+        name=$PIXI_ENVIRONMENT_NAME
+    elif [[ $prefix == */.pixi/envs/* ]]; then
+        pixi_dir="${prefix%/envs/*}"
+        name="${prefix##*/}"
+    else
+        return 0
+    fi
+    if [[ $name != */* && -f "$pixi_dir/activation-env-v0/activation_$name.json" ]]; then
+        rm -f -- "$pixi_dir/activation-env-v0/activation_$name.json"
+    fi
+}
+if [[ -L "$root/current" && $(readlink "$root/current") == "$release/.pixi/envs/default" ]]; then
+    (cd "$sdk/lib" && sha256sum --check --status "$project/provider.sha256") ||
+        fail "Changed or missing managed provider. Remove $project and its current link, then rerun."
+    for library in libstdc++.so.6 libgcc_s.so.1; do
+        [[ "$sdk/leapp-cxx-runtime/$library" -ef "$sdk/lib/$library" ]] || fail "Missing or changed launch library: $library"
+    done
+    verify "$sdk/lib/$provider"
+    configure_startup
+    complete=true
+    refresh_activation
+    echo "ORT TensorRT is already installed in $sdk"
+    exit
+fi
+[[ ! -e "$root/current" || -L "$root/current" ]] || fail "Existing unmanaged path: $root/current"
+[[ ! -e "$project" && ! -L "$project" ]] || fail "Existing installation directory: $project"
+mkdir "$project"
+created_project=true
+mkdir "$work/tmp"
+export TMPDIR="$work/tmp" PIXI_CACHE_DIR="$work/cache" RATTLER_CACHE_DIR="$work/cache"
+export PIXI_HOME="$work/pixi-home" XDG_CACHE_HOME="$work/cache" PIXI_NO_TELEMETRY=1
+download() {
+    curl --fail --location --silent --show-error --retry 2 --proto '=https' --proto-redir '=https' "$1" -o "$2"
+    printf '%s  %s\n' "$3" "$2" | sha256sum --check --status || fail "Checksum mismatch for $1"
+}
+if pixi=$(command -v pixi); then
+    :
+else
+    url="https://github.com/prefix-dev/pixi/releases/download/v0.84.0/pixi-$(uname -m)-unknown-linux-musl.tar.gz"
+    download "$url" "$work/pixi.tar.gz" "$pixi_sha"
+    tar -xOzf "$work/pixi.tar.gz" pixi > "$work/pixi"
+    chmod 755 "$work/pixi"
+    pixi="$work/pixi"
+fi
+glibc=$(getconf GNU_LIBC_VERSION)
+cat > "$project/pixi.toml" <<EOF
+[workspace]
+name = "leapp-native-ort"
+channels = ["conda-forge"]
+requires-pixi = ">=0.84.0"
+platforms = [{ name = "gpu", platform = "$subdir", cuda = { driver = "13.0", arch = "7.5" }, glibc = "${glibc##* }" }]
+
+[dependencies]
+onnxruntime-cpp = { version = "==1.32.0", build = "*_200_cuda134" }
+libnvinfer = "==11.5.0.63"
+libnvinfer-plugin = "==11.5.0.63"
+libnvonnxparser = "==11.5.0.63"
+patchelf = "*"
+unzip = "*"
+zstd = "*"
+EOF
+"$pixi" install --no-config --platform gpu --manifest-path "$project/pixi.toml"
+archive="onnxruntime-ep-tensorrt-1.32.0-$provider_build"
+download "https://conda.anaconda.org/conda-forge/$subdir/$archive.conda" "$work/provider.conda" "$provider_sha"
+# The Python package also contains metadata. Extract just the native provider
+# and retain the upstream license alongside the installed SDK.
+for member in pkg info; do
+    "$sdk/bin/unzip" -p "$work/provider.conda" "$member-$archive.tar.zst" |
+        "$sdk/bin/zstd" -dc > "$work/$member.tar"
+done
+tar -xOf "$work/pkg.tar" "lib/python3.12/site-packages/onnxruntime/capi/$provider" > "$sdk/lib/$provider"
+tar -xf "$work/info.tar" -C "$project" info/licenses
+"$sdk/bin/patchelf" --force-rpath --set-rpath '$ORIGIN/' "$sdk/lib/$provider"
+verify "$sdk/lib/$provider"
+(cd "$sdk/lib" && sha256sum "$provider") > "$project/provider.sha256"
+mkdir "$sdk/leapp-cxx-runtime"
+for library in libstdc++.so.6 libgcc_s.so.1; do
+    [[ -f "$sdk/lib/$library" ]] || fail "Missing native C++ runtime: $library"
+    ln -s "../lib/$library" "$sdk/leapp-cxx-runtime/$library"
+done
+configure_startup
+ln -s "$release/.pixi/envs/default" "$work/current"
+mv -Tf -- "$work/current" "$root/current"
+complete=true
+refresh_activation
+echo "Installed ORT 1.32.0 with its TensorRT 11.5 provider in $sdk"

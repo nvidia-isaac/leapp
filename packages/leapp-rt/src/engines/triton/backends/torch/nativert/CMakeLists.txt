@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Build NativeRT separately when the PyTorch wheel omits it. This target uses
+# Build NativeRT separately when LibTorch omits it (PyTorch wheels and conda-forge). This target uses
 # the supplied source tree without changing it or installing dependencies.
 cmake_minimum_required(VERSION 3.24)
 project(leapp_nativert LANGUAGES CXX)
 
 find_package(Threads REQUIRED)
 
-set(PYTORCH_SOURCE "" CACHE PATH "PyTorch v2.12.1 source with its submodules")
+set(PYTORCH_SOURCE "" CACHE PATH "PyTorch source with its submodules, matching LibTorch")
 set(TORCH_ROOT "" CACHE PATH "Matching torch package or LibTorch SDK root")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,15 +29,8 @@ foreach(required IN ITEMS
     message(FATAL_ERROR "Missing NativeRT dependency: ${required}")
   endif()
 endforeach()
-file(READ "${PYTORCH_SOURCE}/version.txt" source_version)
-string(STRIP "${source_version}" source_version)
-file(READ "${TORCH_ROOT}/include/torch/headeronly/version.h" torch_version)
-if(NOT source_version MATCHES "^2\\.12\\.1(a0)?$" OR
-   NOT torch_version MATCHES "#define TORCH_VERSION_MAJOR 2\n" OR
-   NOT torch_version MATCHES "#define TORCH_VERSION_MINOR 12\n" OR
-   NOT torch_version MATCHES "#define TORCH_VERSION_PATCH 1\n")
-  message(FATAL_ERROR "Use PyTorch v2.12.1 source and LibTorch 2.12.1 together")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/torch_version.cmake")
+leapp_check_nativert_torch_version("${PYTORCH_SOURCE}" "${TORCH_ROOT}")
 
 file(GLOB_RECURSE nativert_sources CONFIGURE_DEPENDS
   "${PYTORCH_SOURCE}/torch/nativert/*.cpp")

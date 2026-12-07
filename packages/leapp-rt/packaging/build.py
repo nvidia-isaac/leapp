@@ -37,12 +37,10 @@ def required(variable):
     return Path(value).resolve()
 
 
-def select_sdk(backends, engines, cuda=False, warp=False, onnx_tensorrt=False):
+def select_sdk(backends, engines, cuda=False, warp=False):
     """Require only SDKs needed by the selected binary payloads."""
     triton = required("TRITON_ROOT") if "triton" in engines else None
-    needs_cuda = bool(
-        cuda or warp or onnx_tensorrt or triton or set(backends) - {"onnx"}
-    )
+    needs_cuda = bool(cuda or warp or triton or set(backends) - {"onnx"})
     onnx = None
     if "onnx" in backends:
         onnx = (
@@ -52,6 +50,10 @@ def select_sdk(backends, engines, cuda=False, warp=False, onnx_tensorrt=False):
         )
         if not onnx.is_file():
             raise RuntimeError(f"Missing ONNX Runtime library: {onnx}")
+        if triton and cuda:
+            provider = onnx.parent / "libonnxruntime_providers_tensorrt.so"
+            if not provider.is_file():
+                raise RuntimeError(f"Missing Triton ONNX TensorRT provider: {provider}")
     return {
         "triton": str(triton) if triton else None,
         "cuda": str(required("CUDA_ROOT")) if needs_cuda else None,
@@ -59,9 +61,7 @@ def select_sdk(backends, engines, cuda=False, warp=False, onnx_tensorrt=False):
         "torch": str(required("TORCH_ROOT"))
         if set(backends) & {"torchscript", "nativert"}
         else None,
-        "tensorrt": str(required("TENSORRT_ROOT"))
-        if "tensorrt" in backends or onnx_tensorrt
-        else None,
+        "tensorrt": str(required("TENSORRT_ROOT")) if "tensorrt" in backends else None,
     }
 
 
@@ -122,7 +122,9 @@ def main():
         "--engines", nargs="+", choices=["native", "triton"], default=["native"]
     )
     parser.add_argument(
-        "--cuda", action="store_true", help="Include ONNX CUDA providers"
+        "--cuda",
+        action="store_true",
+        help="Include ONNX CUDA and Triton's TensorRT provider",
     )
     parser.add_argument(
         "--bindings",
@@ -134,16 +136,11 @@ def main():
     parser.add_argument(
         "--warp", type=Path, help="Directory containing built Warp ONNX/PT2 adapters"
     )
-    parser.add_argument("--onnx-tensorrt", action="store_true")
     parser.add_argument(
         "--sdk-origin",
         help="Immutable SDK image digest or artifact URL and SHA256",
     )
     args = parser.parse_args()
-    if args.onnx_tensorrt and "onnx" not in args.backends:
-        parser.error("--onnx-tensorrt requires --backends onnx")
-    if args.onnx_tensorrt and not args.cuda:
-        parser.error("--onnx-tensorrt requires --cuda")
     if args.warp and not set(args.backends) & {"onnx", "nativert"}:
         parser.error("--warp requires an ONNX or NativeRT backend")
     target = native_platform()
@@ -153,15 +150,15 @@ def main():
         parser.error("The native Linux build requires glibc")
     if os.environ.get("LEAPP_ANALYSIS_ONLY"):
         parser.error("LEAPP_ANALYSIS_ONLY cannot produce deployment binaries")
-    sdk = select_sdk(
-        args.backends, args.engines, args.cuda, args.warp, args.onnx_tensorrt
-    )
+    sdk = select_sdk(args.backends, args.engines, args.cuda, args.warp)
     if any(sdk.values()) and not args.sdk_origin:
         parser.error("--sdk-origin is required when packaging SDK libraries")
     triton = Path(sdk["triton"]) if sdk["triton"] else None
     cuda = Path(sdk["cuda"]) if sdk["cuda"] else None
     torch = Path(sdk["torch"]) if sdk["torch"] else None
     pytorch = required("PYTORCH_SOURCE") if "nativert" in args.backends else None
+    if pytorch:
+        sdk["pytorch_source"] = str(pytorch)
     versions = inspect_sdk(sdk, args.backends)
     if "python" in args.bindings:
         versions["python"] = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -198,7 +195,6 @@ def main():
         "backends": args.backends,
         "engines": sorted(set(args.engines)),
         "onnx_cuda": args.cuda,
-        "onnx_tensorrt": args.onnx_tensorrt,
         "host": platform.platform(),
         "tools": {},
     }
@@ -281,7 +277,11 @@ def main():
         native = prefix / "lib/leapp/native-backends"
         if backend == "onnx":
             if "native" in args.engines:
-                prefix.mkdir(parents=True)
+                (prefix / "bin").mkdir(parents=True)
+                shutil.copy2(
+                    ROOT / "scripts/leapp-install-onnx-tensorrt",
+                    prefix / "bin/leapp-install-onnx-tensorrt-native",
+                )
             if not triton:
                 continue
             destination = triton_prefix / "lib/leapp/triton-backends/onnxruntime"

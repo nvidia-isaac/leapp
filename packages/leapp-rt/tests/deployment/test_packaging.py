@@ -1,22 +1,26 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Packaging checks without model SDKs or a GPU; ELF tests need Linux and cc."""
+"""Exercise packaging boundaries without downloading deployment SDKs."""
 
+import base64
 import contextlib
-import io
+import hashlib
+import importlib.metadata
 import importlib.util
-import os
-from types import SimpleNamespace
+import io
 import json
-from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import tarfile
+import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from email import message_from_bytes
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packaging"))
@@ -24,187 +28,521 @@ import check_release
 import consumer
 import sdk
 
+LINUX_CC = sys.platform == "linux" and shutil.which("cc")
+INSTALLER = check_release.ROOT / "scripts/leapp-install-onnx-tensorrt"
+
+
+def write(path, text=""):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def compile_shared(path, source="int value(void) { return 1; }", *flags):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "cc",
+            "-shared",
+            "-fPIC",
+            "-x",
+            "c",
+            "-",
+            "-o",
+            path,
+            f"-Wl,-soname,{path.name}",
+            *flags,
+        ],
+        input=source,
+        text=True,
+        check=True,
+    )
+
+
+def write_build(root, paths, **settings):
+    metadata = {
+        "version": "0.1.0",
+        "source_sha256": "test",
+        "glibc": "2.39",
+        "l4t": None,
+        "tools": {},
+        "onnx_cuda": False,
+        **settings,
+    }
+    write(root / "build.json", json.dumps(metadata))
+    write(root / "sdk.json", json.dumps(paths))
+
+
+def bundle(backend):
+    return SimpleNamespace(
+        model_names=lambda: ["node"], model_parameters=lambda _: {"backend": backend}
+    )
+
 
 class PackagingTests(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux cc")
-    def test_backend_wheels_keep_cuda_optional_and_resolve_sonames(self):
-        from wheels import build_wheels
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
-        with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
-            sdk_root = work / "sdk"
-            (sdk_root / "lib").mkdir(parents=True)
-            (sdk_root / "LICENSE").write_text("SDK test license")
-            (work / "stage/leapp-backend-onnx").mkdir(parents=True)
-
-            def library(name, code, *link):
-                subprocess.run(
-                    [
-                        "cc",
-                        "-shared",
-                        "-fPIC",
-                        "-x",
-                        "c",
-                        "-",
-                        "-o",
-                        str(sdk_root / "lib" / name),
-                        f"-Wl,-soname,{name}",
-                        *link,
-                    ],
-                    input=code,
-                    text=True,
-                    check=True,
-                )
-
-            library("libcudart.so.13", "int cuda_value(void) { return 42; }")
-            (sdk_root / "lib/libcudart.so").symlink_to("libcudart.so.13")
-            library("libonnxruntime.so", "int ort_value(void) { return 1; }")
-            library(
-                "libonnxruntime_providers_shared.so",
-                "int shared_value(void) { return 2; }",
-            )
-            library(
-                "libonnxruntime_providers_cuda.so",
-                "int cuda_value(void); int provider(void) { return cuda_value(); }",
-                f"-L{sdk_root / 'lib'}",
-                "-l:libcudart.so.13",
-                f"-Wl,-rpath,{sdk_root / 'lib'}",
-            )
-            target = sdk.native_platform()
-            info = {
-                "version": "0.1.0",
-                "runtime_release": True,
-                "platform": target,
-                "glibc": "2.28",
-                "l4t": None,
-                "engines": ["native"],
-                "backends": ["onnx"],
-                "onnx_cuda": True,
-                "onnx_tensorrt": False,
-                "versions": {"cuda": "13.0", "onnxruntime": "1.24.0"},
-                "tools": {},
-                "source_sha256": "test",
-            }
-            (work / "build.json").write_text(json.dumps(info))
-            (work / "sdk.json").write_text(
-                json.dumps(
-                    {
-                        "onnx": str(sdk_root / "lib/libonnxruntime.so"),
-                        "cuda": str(sdk_root),
-                        "torch": None,
-                        "triton": None,
-                        "tensorrt": None,
-                    }
-                )
-            )
-            with patch("payloads.inspect_sdk", return_value=info["versions"]):
-                report = build_wheels(work, work / "wheels")
-            packages = report["packages"]
-            self.assertEqual(
-                packages["leapp-rt-onnx"]["dependencies"],
-                ["leapp-rt==0.1.0", "leapp-rt-libs-onnx==0.1.0"],
-            )
-            self.assertIn(
-                "leapp-rt-libs-cudart-cuda13==0.1.0",
-                packages["leapp-rt-onnx-cuda13"]["dependencies"],
-            )
-            for package in packages.values():
-                with ZipFile(work / "wheels" / package["archive"]) as archive:
-                    names = archive.namelist()
-                    self.assertFalse(any(name.endswith(".sh") for name in names))
-                    self.assertTrue(
-                        any(".dist-info/licenses/" in name for name in names)
-                    )
-                    if "libs_cudart" in package["archive"]:
-                        self.assertIn("_leapp_rt_backends/lib/libcudart.so.13", names)
-                        self.assertEqual(
-                            archive.read("_leapp_rt_backends/lib/libcudart.so"),
-                            archive.read("_leapp_rt_backends/lib/libcudart.so.13"),
-                        )
-                    for name in names:
-                        if name.endswith(".so.13") or name.endswith(".so"):
-                            elf_path = work / "check.so"
-                            elf_path.write_bytes(archive.read(name))
-                            dynamic = subprocess.check_output(
-                                ["readelf", "-d", elf_path], text=True
-                            )
-                            self.assertNotIn(str(sdk_root), dynamic)
-
-    def test_pip_discovery_preserves_overrides_and_rejects_mixed_builds(self):
+    def isolate_discovery(self):
+        """Load Python discovery without an installed LEAPP or ambient SDKs."""
         path = check_release.ROOT / "bindings/python/python/lrt/_backends.py"
         spec = importlib.util.spec_from_file_location("pip_backends", path)
         backends = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(backends)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "lib").mkdir()
-            (root / "metadata").mkdir()
-            (root / "lib/libonnxruntime.so.1").touch()
-            item = {
-                "package": "leapp-rt-libs-onnx",
-                "version": "0.1.0",
-                "build": "one",
-                "glibc": "2.28",
-                "l4t": None,
-                "platform": sdk.native_platform(),
-            }
-            (root / "metadata/onnx.json").write_text(json.dumps(item))
-            with (
-                patch.object(
-                    backends,
-                    "find_spec",
-                    return_value=SimpleNamespace(
-                        submodule_search_locations=[str(root)]
-                    ),
-                ),
-                patch.object(backends, "version", return_value="0.1.0"),
-                patch.object(
-                    backends.platform, "libc_ver", return_value=("glibc", "2.39")
-                ),
-                patch.dict(os.environ, {}, clear=True),
-            ):
-                backends.configure()
-                self.assertEqual(
-                    os.environ["ORT_DYLIB_PATH"], str(root / "lib/libonnxruntime.so.1")
-                )
-                backends.configure.cache_clear()
-                os.environ["LEAPP_NATIVE_BACKENDS"] = "/explicit"
-                os.environ.pop("ORT_DYLIB_PATH")
-                backends.configure()
-                self.assertNotIn("ORT_DYLIB_PATH", os.environ)
-                os.environ.pop("LEAPP_NATIVE_BACKENDS")
-                backends.configure.cache_clear()
-                (root / "metadata/cuda.json").write_text(
-                    json.dumps({**item, "build": "two"})
-                )
-                with self.assertRaisesRegex(RuntimeError, "incompatible SDK builds"):
-                    backends.configure()
-                self.assertNotIn("ORT_DYLIB_PATH", os.environ)
+        self.enterContext(patch.dict(os.environ, clear=True))
+        self.enterContext(patch.object(sys, "prefix", str(self.root)))
 
-    def test_release_version_drift(self):
+        def find_fixture(name):
+            directory = self.root / name
+            if directory.is_dir():
+                return SimpleNamespace(submodule_search_locations=[str(directory)])
+            return None
+
+        self.enterContext(patch.object(backends, "find_spec", side_effect=find_fixture))
+        return backends
+
+    @unittest.skipUnless(LINUX_CC, "Linux cc")
+    def test_wheel_set_rejects_unmapped_dependencies_and_abi_drift(self):
+        from wheels import build_wheels
+
+        root = self.root
+        torch = root / "torch"
+        write(torch / "LICENSE", "Torch notice")
+        write(torch / "third_party/llvm-openmp/LICENSE.txt", "LLVM notice")
+        versions = {"cuda": "13.0", "tensorrt": "11.5.0.63", "torch": "2.15.0"}
+        write_build(
+            root,
+            {"torch": str(torch)},
+            versions=versions,
+            platform=sdk.native_platform(),
+            glibc="2.28",
+            l4t="38.4",
+            runtime_release=True,
+            engines=["native"],
+            backends=["torchscript", "tensorrt"],
+        )
+        plugins = root / "stage"
+        compile_shared(
+            plugins
+            / "leapp-backend-torchscript/lib/leapp/native-backends/torchscript/libleapp_torchscript.so"
+        )
+        plugin = (
+            plugins
+            / "leapp-backend-tensorrt/lib/leapp/native-backends/tensorrt/libleapp_tensorrt_backend.so"
+        )
+        source = "int value(void); int load(void) { return value(); }"
+        compile_shared(root / "libnvinfer.so.11")
+        compile_shared(plugin, source, f"-L{root}", "-l:libnvinfer.so.11")
+
+        self.enterContext(patch("wheels.inspect_sdk", return_value=versions))
+        output = root / "wheels"
+        packages = build_wheels(root, output)["packages"]
+        package = packages["leapp-rt-tensorrt-cuda13"]
+        self.assertEqual(
+            package["dependencies"],
+            ["leapp-rt==0.1.0", "tensorrt-cu13-libs>=11.5.0.63,<12"],
+        )
+        machine = {"linux-64": "x86_64", "linux-aarch64": "aarch64"}[
+            sdk.native_platform()
+        ]
+        self.assertTrue(
+            package["archive"].endswith(f"-py3-none-manylinux_2_28_{machine}.whl")
+        )
+        for backend, expected_notices in (
+            ("tensorrt", []),
+            ("torchscript", ["Torch notice", "LLVM notice"]),
+        ):
+            package = packages[f"leapp-rt-{backend}-cuda13"]
+            with (
+                self.subTest(backend=backend),
+                ZipFile(output / package["archive"]) as wheel,
+            ):
+                metadata = next(
+                    name for name in wheel.namelist() if name.endswith("/METADATA")
+                )
+                manifest = f"_leapp_rt_backends/metadata/leapp-rt-{backend}-cuda13.json"
+                self.assertIsNone(json.loads(wheel.read(manifest))["l4t"])
+                dist = metadata.removesuffix("METADATA")
+                notices = message_from_bytes(wheel.read(metadata)).get_all(
+                    "License-File"
+                )
+                self.assertIn("LEAPP-LICENSE", notices)
+                self.assertCountEqual(
+                    [
+                        wheel.read(dist + "licenses/" + name).decode()
+                        for name in notices
+                        if name != "LEAPP-LICENSE"
+                    ],
+                    expected_notices,
+                )
+                binaries = [
+                    name
+                    for name in wheel.namelist()
+                    if name.endswith(".so") or ".so." in name
+                ]
+                self.assertEqual(len(binaries), 1)
+                self.assertTrue(
+                    binaries[0].startswith(f"_leapp_rt_backends/backends/{backend}/")
+                )
+
+        symbols = write(root / "symbols.ver", "GLIBCXX_3.4.29 { global: value; };")
+        compile_shared(root / "libunmapped.so.1")
+        compile_shared(
+            root / "libstdc++.so.6",
+            "int value(void) { return 1; }",
+            f"-Wl,--version-script={symbols}",
+        )
+        for library, error in (
+            ("libunmapped.so.1", "none of its required PyPI packages provide"),
+            ("libstdc++.so.6", "GLIBCXX_3.4.29"),
+        ):
+            with self.subTest(library=library):
+                compile_shared(plugin, source, f"-L{root}", f"-l:{library}")
+                rejected = root / "rejected"
+                with self.assertRaisesRegex(RuntimeError, error):
+                    build_wheels(root, rejected)
+                # TorchScript builds first. A later failure can leave no partial set.
+                self.assertEqual(list(rejected.iterdir()), [])
+
+    @unittest.skipUnless(LINUX_CC, "Linux cc")
+    def test_wheel_dependencies_from_another_prefix(self):
+        vendor = self.root / "vendor"
+        relative = "tensorrt_libs/libnvinfer.so.11"
+        library = vendor / relative
+        compile_shared(library)
+        site = self.root / "app"
+        namespace = site / "_leapp_rt_backends"
+        plugin = namespace / "backends/tensorrt/libleapp_tensorrt_backend.so"
+        compile_shared(
+            plugin,
+            "int value(void); int load(void) { return value(); }",
+            f"-L{library.parent}",
+            "-l:libnvinfer.so.11",
+        )
+        write(
+            site / "leapp_rt-0.1.0.dist-info/METADATA",
+            "Name: leapp-rt\nVersion: 0.1.0\n",
+        )
+        write(
+            vendor / "tensorrt_cu13_libs-11.5.0.dist-info/METADATA",
+            "Name: tensorrt-cu13-libs\nVersion: 11.5.0\n",
+        )
+        write(
+            namespace / "metadata/tensorrt.json",
+            json.dumps(
+                {
+                    "package": "leapp-rt-tensorrt-cuda13",
+                    "version": "0.1.0",
+                    "platform": sdk.native_platform(),
+                    "glibc": "2.28",
+                    "build": "test",
+                    "external_libraries": {relative: "tensorrt-cu13-libs"},
+                }
+            ),
+        )
+        # Exercise the discovery path used by Session.open in a fresh process.
+        script = """
+import ctypes
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+sys.path[:0] = sys.argv[1:]
+import _backends
+
+bundle = SimpleNamespace(
+    model_names=lambda: ["node"], model_parameters=lambda _: {"backend": "trt"}
+)
+_backends.configure(bundle, cuda=True)
+path = Path(os.environ["LEAPP_NATIVE_BACKENDS"]) / "tensorrt/libleapp_tensorrt_backend.so"
+assert ctypes.CDLL(str(path)).load() == 1
+"""
+        bindings = check_release.ROOT / "bindings/python/python/lrt"
+        subprocess.run(
+            [sys.executable, "-I", "-c", script, site, vendor, bindings],
+            env={},
+            check=True,
+        )
+
+    def test_pip_discovery_rejects_overwritten_onnxruntime(self):
+        backends = self.isolate_discovery()
+        site = self.root
+        library = "onnxruntime/capi/libonnxruntime.so.1.32.0"
+        nvidia = site / "nvidia"
+        runtime = write(nvidia / "cu13/lib/libcudart.so.13")
+        load = self.enterContext(patch.object(backends.ctypes, "CDLL"))
+        distributions = {}
+        for name, contents in (("onnxruntime", "cpu"), ("onnxruntime-gpu", "gpu")):
+            dist = site / (name.replace("-", "_") + "-1.32.0.dist-info")
+            write(dist / "METADATA", f"Name: {name}\nVersion: 1.32.0\n")
+            digest = (
+                base64.urlsafe_b64encode(hashlib.sha256(contents.encode()).digest())
+                .decode()
+                .rstrip("=")
+            )
+            record = f"{library},sha256={digest},3\n"
+            if name.endswith("-gpu"):
+                write(site / backends.CUDA_PROVIDER)
+                record += f"{backends.CUDA_PROVIDER},,0\n"
+            write(dist / "RECORD", record)
+            distributions[name] = importlib.metadata.PathDistribution(dist)
+
+        self.enterContext(
+            patch.object(
+                backends, "distribution", side_effect=distributions.__getitem__
+            )
+        )
+        packages = {"onnxruntime": list(distributions)}
+        self.enterContext(
+            patch.object(backends, "packages_distributions", return_value=packages)
+        )
+        for contents, error in (
+            ("gpu", ""),
+            ("cpu", "replaced the CUDA build"),
+            ("mix", "files are now mixed"),
+        ):
+            with self.subTest(contents=contents):
+                write(site / library, contents)
+                backends._discover.cache_clear()
+                os.environ.pop("ORT_DYLIB_PATH", None)
+                if error:
+                    backends.configure(bundle("jit"))
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        backends.configure(bundle("onnx"))
+                else:
+                    backends.configure(bundle("onnx"))
+                    self.assertEqual(os.environ["ORT_DYLIB_PATH"], str(site / library))
+                    load.assert_not_called()
+                    backends.configure(bundle("onnx"), cuda=True)
+                    load.assert_called_once_with(str(runtime))
+        packages["onnxruntime"] = ["onnxruntime-gpu"]
+        (site / library).unlink()
+        backends._discover.cache_clear()
+        with self.assertRaisesRegex(RuntimeError, "libraries are missing"):
+            backends.configure(bundle("onnx"))
+
+    def test_backend_discovery_scopes_cpu_torch_and_rejects_mixed_builds(self):
+        backends = self.isolate_discovery()
+        root = self.root / "_leapp_rt_backends"
+        item = {
+            "package": "leapp-rt-torchscript-cuda13",
+            "version": "0.1.0",
+            "build": "one",
+            "platform": "linux-64",
+            "glibc": "2.28",
+        }
+        write(root / "metadata/torchscript.json", json.dumps(item))
+        self.enterContext(
+            patch.object(
+                backends,
+                "version",
+                side_effect={"leapp-rt": "0.1.0", "torch": "2.15.0+cpu"}.__getitem__,
+            )
+        )
+        self.enterContext(
+            patch.object(backends.platform, "machine", return_value="x86_64")
+        )
+        self.enterContext(
+            patch.object(backends.platform, "libc_ver", return_value=("glibc", "2.39"))
+        )
+        self.enterContext(
+            patch.object(backends, "packages_distributions", return_value={})
+        )
+
+        backends.configure(bundle("onnx"))
+        with self.assertRaisesRegex(RuntimeError, "CPU-only.*torch==2.15.0") as caught:
+            backends.configure(bundle("jit"))
+        self.assertNotIn("--no-deps", str(caught.exception))
+
+        write(self.root / "torch/lib/libtorch_cuda.so")
+        other_prefix = self.root / "vendor"
+        (other_prefix / "nvidia").mkdir(parents=True)
+        os.environ.clear()
+        backends._discover.cache_clear()
+        with (
+            patch.object(sys, "path", [str(self.root), str(other_prefix)]),
+            patch.object(backends, "import_module") as imported,
+        ):
+            backends.configure(bundle("onnx"))
+            imported.assert_not_called()
+            backends.configure(bundle("jit"))
+            backends.configure(bundle("jit"))
+            imported.assert_called_once_with("torch")
+
+        os.environ.clear()
+        write(root / "metadata/nativert.json", json.dumps({**item, "build": "two"}))
+        backends._discover.cache_clear()
+        with self.assertRaisesRegex(RuntimeError, "different builds"):
+            backends.configure(bundle("onnx"))
+
+    def test_managed_onnx_sdk_discovery(self):
+        backends = self.isolate_discovery()
+        prefix = self.root
+        alias = prefix / "linked prefix"
+        alias.symlink_to(prefix)
+        self.enterContext(patch.object(sys, "prefix", str(alias)))
+        plugins = prefix / "lib/leapp/native-backends"
+        sdk = prefix / "share/leapp/onnx-tensorrt/current"
+        plugins.mkdir(parents=True)
+        sdk.mkdir(parents=True)
+        ort = str(sdk / "lib/libonnxruntime.so")
+        for overrides, expected in (
+            (
+                {},
+                {
+                    "LEAPP_NATIVE_BACKENDS": str(plugins),
+                    "ORT_DYLIB_PATH": ort,
+                    "CUDA_ROOT": str(sdk),
+                },
+            ),
+            (
+                {
+                    "LEAPP_NATIVE_BACKENDS": str(alias / plugins.relative_to(prefix)),
+                    "CUDA_ROOT": "/explicit/cuda",
+                },
+                {"ORT_DYLIB_PATH": ort},
+            ),
+            ({"LEAPP_NATIVE_BACKENDS": "/explicit/plugins"}, {}),
+            ({"ORT_DYLIB_PATH": "/explicit/ort"}, {}),
+        ):
+            with (
+                self.subTest(overrides=overrides),
+                patch.dict(os.environ, overrides, clear=True),
+            ):
+                backends._discover.cache_clear()
+                backends.configure(bundle("onnx"), cuda=True)
+                self.assertEqual(dict(os.environ), {**expected, **overrides})
+
+    def test_conda_json_notice_comes_from_owning_package(self):
+        from payloads import triton_json_notices
+
+        prefix = self.root / "site-packages"
+        config = write(prefix / "share/cmake/nlohmann_json/nlohmann_jsonConfig.cmake")
+        write(
+            prefix / "cmake.dist-info/licenses/LICENSE", "Unrelated CMake tool notice"
+        )
+        cache = write(
+            self.root / "CMakeCache.txt", f"nlohmann_json_DIR:PATH={config.parent}\n"
+        )
+        extracted = self.root / "extracted"
+        write(
+            prefix / "conda-meta/nlohmann_json.json",
+            json.dumps(
+                {
+                    "files": [str(config.relative_to(prefix))],
+                    "link": {"source": str(extracted)},
+                }
+            ),
+        )
+        with patch.dict(os.environ, NLOHMANN_JSON_LICENSE=""):
+            with self.assertRaisesRegex(RuntimeError, "NLOHMANN_JSON_LICENSE"):
+                triton_json_notices(cache)
+            notice = write(
+                extracted / "info/licenses/LICENSE.MIT", "Owning package notice"
+            )
+            self.assertEqual(triton_json_notices(cache), [notice])
+        override = write(self.root / "override.LICENSE", "Explicit notice")
+        with patch.dict(os.environ, NLOHMANN_JSON_LICENSE=str(override)):
+            self.assertEqual(triton_json_notices(cache), [override])
+
+    def test_conda_nativert_packages_the_matching_source_notices(self):
+        import channel
+        import yaml
+
+        root = self.root
+        source = root / "pytorch"
+        version = write(source / "version.txt", "2.15.0a0\n")
+        notices = [
+            write(source / name, name)
+            for name in (
+                "LICENSE",
+                "third_party/llvm-openmp/LICENSE.txt",
+                "third_party/nlohmann/LICENSE.MIT",
+                "third_party/fmt/LICENSE",
+                "third_party/concurrentqueue/moodycamel/LICENSE.md",
+            )
+        ]
+        name = "leapp-libs-nativert"
+        (root / "stage" / name).mkdir(parents=True)
+        versions = {"torch": "2.15.0"}
+        write_build(
+            root,
+            {"torch": str(root / "libtorch"), "pytorch_source": str(source)},
+            versions=versions,
+            backends=["nativert"],
+            platform="linux-aarch64",
+        )
+        self.enterContext(patch("payloads.inspect_sdk", return_value=versions))
+        self.enterContext(
+            patch.object(sys, "argv", ["channel", "--input", str(root), "--stage-only"])
+        )
+        channel.main()
+        recipes = root / "recipes"
+        recipe = yaml.safe_load((recipes / f"{name}.yaml").read_text())
+        self.assertIn("MIT AND (BSD-2-Clause OR BSL-1.0)", recipe["context"]["license"])
+        with tarfile.open(recipes / f"{name}.tar") as archive:
+            contents = [
+                archive.extractfile(entry).read().decode()
+                for entry in archive
+                if entry.isfile()
+                and entry.name.startswith(f"share/licenses/{name}/")
+                and not entry.name.endswith("/LEAPP-LICENSE")
+            ]
+        self.assertCountEqual(contents, [path.read_text() for path in notices])
+        notices[-1].unlink()
+        with self.assertRaisesRegex(
+            RuntimeError, "Missing .*nativert notice .*moodycamel"
+        ):
+            channel.main()
+        version.write_text("2.12.1\n")
+        with self.assertRaisesRegex(RuntimeError, "Missing .*nativert notice LICENSE"):
+            channel.main()
+
+    def test_release_rejects_version_drift(self):
         version = check_release.check_versions()
         with self.assertRaisesRegex(RuntimeError, "Release tag"):
-            check_release.check_versions(tag="runtime-v9.9.9")
-        files = [
-            *check_release.MANIFESTS,
-            "bindings/python/pyproject.toml",
-            "bindings/cxx/CMakeLists.txt",
-            "Cargo.lock",
+            check_release.check_versions(tag="runtime-v999.0.0")
+
+        consumers = [
+            ("bindings/python/pyproject.toml", "Python project must be"),
+            ("bindings/cxx/CMakeLists.txt", "CMake project must be"),
+            ("Cargo.lock", "Cargo.lock: leapp-rt must be"),
         ]
-        for changed in files:
-            with (
-                self.subTest(changed=changed),
-                tempfile.TemporaryDirectory() as directory,
-            ):
-                root = Path(directory)
-                for name in files:
-                    destination = root / name
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(check_release.ROOT / name, destination)
-                manifest = root / changed
-                manifest.write_text(manifest.read_text().replace(version, "9.9.9"))
-                with self.assertRaises(RuntimeError):
-                    check_release.check_versions(root)
+        for name in [*check_release.MANIFESTS, *(name for name, _ in consumers)]:
+            path = check_release.ROOT / name
+            write(self.root / name, path.read_text())
+        for name, error in consumers:
+            with self.subTest(manifest=name):
+                path = self.root / name
+                original = path.read_text()
+                path.write_text(original.replace(version, "999.0.0"))
+                try:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        check_release.check_versions(self.root)
+                finally:
+                    path.write_text(original)
+
+    def test_loaded_libraries_in_prefix_with_spaces(self):
+        from check_packages import loaded_libraries
+
+        prefix = Path("/opt/LEAPP application")
+        paths = [str(prefix / "lib/libtorch.so"), "/usr/lib/libm.so.6"]
+        header = "00001000-00002000 r-xp 00000000 08:01 123"
+        maps = "\n".join(
+            f"{header}   {path}" for path in [*paths, paths[0], "[heap]", ""]
+        )
+        with patch.object(Path, "read_text", return_value=maps):
+            self.assertEqual(loaded_libraries(prefix), sorted(paths))
+        with (
+            patch.object(
+                Path,
+                "read_text",
+                return_value=maps + f"\n{header}   /host SDK/libtorch.so",
+            ),
+            self.assertRaisesRegex(AssertionError, "/host SDK/libtorch.so"),
+        ):
+            loaded_libraries(prefix)
 
     def test_crate_payload_limits(self):
         for name, size, valid in (
@@ -237,6 +575,7 @@ class PackagingTests(unittest.TestCase):
         for problem, message in (
             ("notices", "Missing or stale wheel license"),
             ("bundled", "Unexpected wheel binaries"),
+            ("helper", "non-executable ORT TensorRT helper"),
             ("linked", "Unexpected wheel shared-library dependencies"),
         ):
             with (
@@ -258,6 +597,13 @@ class PackagingTests(unittest.TestCase):
                                 check_release.ROOT / "bindings/python" / name
                             ).read_bytes(),
                         )
+                    if problem != "helper":
+                        helper = (
+                            check_release.ROOT / "scripts/leapp-install-onnx-tensorrt"
+                        )
+                        archive.write(
+                            helper, f"leapp_rt-0.1.0.data/scripts/{helper.name}"
+                        )
                     if problem == "bundled":
                         archive.writestr("leapp_rt.libs/backend.bin", b"\x7fELF")
                 with (
@@ -270,46 +616,28 @@ class PackagingTests(unittest.TestCase):
                 ):
                     check_release.check_wheel(wheel, root / "reports")
 
-    @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Linux cc")
-    def test_relocation(self):
+    @unittest.skipUnless(LINUX_CC, "Linux cc")
+    def test_relocation_removes_legacy_and_modern_search_paths(self):
         from payloads import relocate
 
-        for tag in ("rpath", "runpath"):
-            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                library = root / "libanswer.so"
-                subprocess.run(
-                    [
-                        "cc",
-                        "-x",
-                        "c",
-                        "-shared",
-                        "-fPIC",
-                        "-Wl,-soname,libanswer.so",
-                        "-o",
-                        str(library),
-                        "-",
-                    ],
-                    input="int answer(void) { return 42; }",
-                    text=True,
-                    check=True,
-                )
-                program = root / "program"
+        root = self.root
+        library = root / "libanswer.so"
+        compile_shared(library, "int answer(void) { return 42; }")
+        for new_dtags in ("--disable-new-dtags", "--enable-new-dtags"):
+            with self.subTest(linker_flag=new_dtags):
+                program = root / new_dtags / "program"
+                program.parent.mkdir()
                 subprocess.run(
                     [
                         "cc",
                         "-x",
                         "c",
                         "-",
-                        "-L",
-                        str(root),
+                        f"-L{root}",
                         "-lanswer",
-                        f"-Wl,-rpath,{root}",
-                        "-Wl,--disable-new-dtags"
-                        if tag == "rpath"
-                        else "-Wl,--enable-new-dtags",
+                        f"-Wl,-rpath,{root},{new_dtags}",
                         "-o",
-                        str(program),
+                        program,
                     ],
                     input="int answer(void); int main(void) { return answer() != 42; }",
                     text=True,
@@ -317,18 +645,17 @@ class PackagingTests(unittest.TestCase):
                 )
                 mode = program.stat().st_mode
                 relocate(program, "$ORIGIN/vendor")
+                self.assertEqual(program.stat().st_mode, mode)
                 dynamic = subprocess.check_output(["readelf", "-d", program], text=True)
                 self.assertIn("(RUNPATH)", dynamic)
                 self.assertNotIn("(RPATH)", dynamic)
                 self.assertNotIn(str(root), dynamic)
-                moved = root / "moved"
-                (moved / "vendor").mkdir(parents=True)
-                library.rename(moved / "vendor" / library.name)
-                program = program.rename(moved / program.name)
-                self.assertEqual(program.stat().st_mode, mode)
-                subprocess.run([program], check=True)
+                vendor = program.parent / "vendor"
+                vendor.mkdir()
+                shutil.copy2(library, vendor)
+                subprocess.run([program], env={}, check=True)
 
-    def test_native_target(self):
+    def test_native_target_and_binary_baseline(self):
         with patch.object(sys, "platform", "linux"):
             for machine, target in (
                 ("x86_64", "linux-64"),
@@ -340,48 +667,19 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Build natively"):
                 sdk.native_platform()
 
-    def test_binary_architecture_and_glibc_baseline(self):
-        with tempfile.TemporaryDirectory() as directory:
-            library = Path(directory) / "test.so"
-            header = bytearray(20)
-            header[:6] = b"\x7fELF\x02\x01"
-            header[18:20] = (183).to_bytes(2, "little")
-            library.write_bytes(header)
-            with patch.object(
-                sdk.subprocess, "check_output", return_value="Name: GLIBC_2.38"
-            ):
-                sdk.verify_binary(library, "linux-aarch64", "2.39")
-                with self.assertRaisesRegex(RuntimeError, "above declared baseline"):
-                    sdk.verify_binary(library, "linux-aarch64", "2.37")
-                with self.assertRaisesRegex(RuntimeError, "not a 64-bit linux-64"):
-                    sdk.verify_binary(library, "linux-64", "2.39")
-
-    def test_sdk_reads_versions_without_unselected_backends(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "lib").mkdir()
-            (root / "lib/libcudart.so").touch()
-            (root / "TRITON_VERSION").write_text("2.69.0\n")
-            paths = {
-                "cuda": str(root),
-                "triton": str(root),
-                "torch": None,
-                "tensorrt": None,
-            }
-            cuda = Mock()
-
-            def version(result):
-                result._obj.value = 13020
-                return 0
-
-            cuda.cudaRuntimeGetVersion.side_effect = version
-            with patch.object(sdk.ctypes, "CDLL", return_value=cuda) as load:
-                versions = sdk.inspect_sdk(paths, [])
-                self.assertEqual(versions, {"triton": "2.69.0", "cuda": "13.2"})
-                load.assert_called_once_with(str(root / "lib/libcudart.so"))
-            (root / "TRITON_VERSION").write_text("0.0.0\n")
-            with self.assertRaisesRegex(RuntimeError, "requires Triton"):
-                sdk.inspect_sdk(paths, [])
+        library = self.root / "test.so"
+        header = bytearray(20)
+        header[:6] = b"\x7fELF\x02\x01"
+        header[18:20] = (183).to_bytes(2, "little")
+        library.write_bytes(header)
+        with patch.object(
+            sdk.subprocess, "check_output", return_value="Name: GLIBC_2.38"
+        ):
+            sdk.verify_binary(library, "linux-aarch64", "2.39")
+            with self.assertRaisesRegex(RuntimeError, "above declared baseline"):
+                sdk.verify_binary(library, "linux-aarch64", "2.37")
+            with self.assertRaisesRegex(RuntimeError, "not a 64-bit linux-64"):
+                sdk.verify_binary(library, "linux-64", "2.39")
 
     def test_jetson_release_and_consumer_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -428,6 +726,284 @@ class PackagingTests(unittest.TestCase):
                 manifest = (output / "pixi.toml").read_text()
                 self.assertIn('platform = "linux-aarch64", glibc = "2.39"', manifest)
                 self.assertIn('build = "habc_0"', manifest)
+
+    @unittest.skipUnless(LINUX_CC, "Linux cc")
+    def test_sdk_versions_with_unselected_backends(self):
+        root = self.root
+        compile_shared(
+            root / "lib/libcudart.so",
+            "int cudaRuntimeGetVersion(int *version) { *version = 13020; return 0; }",
+        )
+        supported = write(root / "TRITON_VERSION", "2.69.0\n")
+        paths = {
+            "triton": str(root),
+            "cuda": str(root),
+            "torch": None,
+            "tensorrt": None,
+        }
+        self.assertEqual(
+            sdk.inspect_sdk(paths, []), {"triton": "2.69.0", "cuda": "13.2"}
+        )
+        supported.write_text("0.0.0\n")
+        with self.assertRaisesRegex(RuntimeError, "requires Triton"):
+            sdk.inspect_sdk(paths, [])
+
+    @unittest.skipUnless(LINUX_CC, "Linux cc")
+    def test_installer_startup_and_deactivation(self):
+        prefix = self.root / "app with spaces"
+        subprocess.run(
+            [sys.executable, "-m", "venv", "--without-pip", prefix], check=True
+        )
+        (site,) = prefix.glob("lib/python*/site-packages")
+        project = prefix / "share/leapp/onnx-tensorrt/ort-1.32.0-200-cuda134-v2"
+        sdk = project / ".pixi/envs/default"
+        lib = sdk / "lib"
+        provider = "libonnxruntime_providers_tensorrt.so"
+        for library in (
+            "libonnxruntime.so.1.32.0",
+            "libonnxruntime.so",
+            "libcudart.so.13",
+            "libnvinfer_plugin.so.11",
+            provider,
+        ):
+            write(lib / library)
+        (project.parent / "current").symlink_to(sdk.relative_to(project.parent))
+        write(
+            project / "provider.sha256",
+            f"{hashlib.sha256(b'').hexdigest()}  {provider}\n",
+        )
+        cxx = sdk / "leapp-cxx-runtime"
+        cxx.mkdir()
+        for name in ("libgcc_s.so.1", "libstdc++.so.6"):
+            compile_shared(lib / name)
+            (cxx / name).symlink_to("../lib/" + name)
+        write(
+            self.root / "ldd",
+            """#!/bin/sh
+for name in libnvinfer.so.11 libnvonnxparser.so.11; do
+    echo "$name => $FIXTURE_LIB/$name"
+done
+""",
+        ).chmod(0o755)
+        env = {"PATH": f"{self.root}:{os.environ['PATH']}", "FIXTURE_LIB": str(lib)}
+        command = [INSTALLER, "--prefix", prefix]
+
+        def reject(message):
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+
+        plugin = lib / "libnvinfer_plugin.so.11"
+        plugin.unlink()
+        reject("Missing TensorRT standard plugins")
+        plugin.touch()
+
+        pth = write(site / "00_leapp_ort_cxx.pth", "# caller-owned\n")
+        reject("different contents")
+        self.assertEqual(pth.read_text(), "# caller-owned\n")
+        for name in ("_leapp_ort_cxx.py", "00_leapp_ort_cxx.start"):
+            self.assertFalse((site / name).exists())
+        pth.unlink()
+        subprocess.run(command, env=env, check=True)
+        stamp = pth.stat().st_mtime_ns
+        subprocess.run(command, env=env, check=True)
+        self.assertEqual(pth.stat().st_mtime_ns, stamp)
+        maps = subprocess.check_output(
+            [prefix / "bin/python", "-IBc", "print(open('/proc/self/maps').read())"],
+            env=env,
+            text=True,
+        )
+        for name in ("libgcc_s.so.1", "libstdc++.so.6"):
+            self.assertIn(str(lib / name), maps)
+
+        # Reuse the checked SDK to exercise the Pixi path without a download.
+        (prefix / "pyvenv.cfg").unlink()
+        (prefix / "conda-meta").mkdir()
+        cache = write(self.root / ".pixi/activation-env-v0/activation_default.json")
+        env.update(
+            CONDA_PREFIX=str(prefix),
+            PIXI_PROJECT_ROOT=str(self.root),
+            PIXI_ENVIRONMENT_NAME="default",
+        )
+        activation = write(
+            prefix / "etc/conda/activate.d/leapp-ort-cxx.sh", "# caller-owned\n"
+        )
+        reject("different contents")
+        self.assertEqual(activation.read_text(), "# caller-owned\n")
+        self.assertFalse(list(cxx.glob("leapp-ort-*")))
+        self.assertTrue(cache.exists())
+        activation.unlink()
+        subprocess.run(command, env=env, check=True)
+        self.assertFalse(cache.exists())
+        deactivation = prefix / "etc/conda/deactivate.d/leapp-ort-cxx-deactivate.sh"
+        for shell in ("bash", "zsh", "dash"):
+            with self.subTest(shell=shell):
+                executable = shutil.which(shell)
+                if not executable:
+                    self.skipTest(f"{shell} unavailable")
+                subprocess.run(
+                    [
+                        executable,
+                        "-euc",
+                        """
+                    LD_LIBRARY_PATH='/two dirs;/original::/last;'
+                    LD_PRELOAD=leapp-ort-libstdc++.so.6:libm.so.6
+                    . "$1"
+                    first=$LD_PRELOAD
+                    . "$1"
+                    test "$LD_PRELOAD" = "$first"
+                    case "$first" in leapp-ort-libgcc_s.so.1:*) ;; *) exit 1 ;; esac
+                    LD_LIBRARY_PATH="/later;$LD_LIBRARY_PATH"
+                    LD_PRELOAD="libdl.so.2 $LD_PRELOAD::libm.so.6"
+                    . "$2"
+                    test "$LD_LIBRARY_PATH" = '/later;/two dirs;/original::/last;'
+                    test "$LD_PRELOAD" = libdl.so.2:leapp-ort-libstdc++.so.6:libm.so.6:libm.so.6
+                    test -z "${_LEAPP_ORT_CXX_ADDED+x}"
+
+                    . "$1"
+                    managed=${LD_LIBRARY_PATH%%:*}
+                    LD_LIBRARY_PATH=":;$managed;/other:$managed"
+                    . "$2"
+                    test "$LD_LIBRARY_PATH" = ":;/other:$managed"
+
+                    unset LD_PRELOAD LD_LIBRARY_PATH
+                    . "$1"
+                    . "$2"
+                    test -z "${LD_PRELOAD+x}${LD_LIBRARY_PATH+x}"
+                    """,
+                        "test",
+                        activation,
+                        deactivation,
+                    ],
+                    env=env,
+                    check=True,
+                )
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("bash"), "Linux bash")
+    def test_installer_rolls_back_failed_setup(self):
+        prefix = self.root / "app"
+        sdk = prefix / "share/leapp/onnx-tensorrt"
+        old = sdk / "old-sdk"
+        old.mkdir(parents=True)
+        (sdk / "current").symlink_to(old.name)
+        existing = write(prefix / "lib/libonnxruntime.so", "existing ORT")
+        pixi = write(self.root / "pixi", '#!/bin/bash\nexit "$SOLVER_STATUS"\n')
+        curl = write(self.root / "curl", '#!/bin/bash\necho invalid > "${!#}"\n')
+        for command in (pixi, curl):
+            command.chmod(0o755)
+        env = {"PATH": f"{self.root}:{os.environ['PATH']}"}
+        venv = write(prefix / "pyvenv.cfg")
+        installed = prefix / "bin" / INSTALLER.name
+        installed.parent.mkdir()
+        shutil.copy2(INSTALLER, installed)
+        for command, outer, status in (
+            (INSTALLER, prefix, "1"),
+            (installed, self.root, "0"),
+        ):
+            with self.subTest(command=command):
+                if command == installed:
+                    venv.unlink()
+                    (prefix / "conda-meta").mkdir()
+                result = subprocess.run(
+                    [command],
+                    env={**env, "VIRTUAL_ENV": str(outer), "SOLVER_STATUS": status},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                if status == "0":
+                    self.assertIn("Checksum mismatch", result.stderr)
+                self.assertEqual(existing.read_text(), "existing ORT")
+                self.assertEqual((sdk / "current").resolve(), old)
+                self.assertCountEqual(sdk.iterdir(), [old, sdk / "current"])
+
+    @unittest.skipUnless(LINUX_CC, "Linux cc")
+    def test_conda_onnx_packages_require_tensorrt_builder_libraries(self):
+        from payloads import prepare_payloads
+
+        root = self.root
+        lib = root / "sdk"
+        ort = lib / "libonnxruntime.so"
+        provider = lib / "libonnxruntime_providers_tensorrt.so"
+        adapter = lib / "libtriton_onnxruntime.so"
+        write(lib / "LICENSE", "SDK notice\n")
+        for library in (
+            ort,
+            adapter,
+            lib / "libonnxruntime_providers_shared.so",
+            lib / "libonnxruntime_providers_cuda.so",
+            lib / "libnvinfer.so.10",
+            lib / "libnvonnxparser.so.10",
+        ):
+            compile_shared(library)
+        compile_shared(
+            provider,
+            "int value(void); int load(void) { return value(); }",
+            f"-L{lib}",
+            "-Wl,--no-as-needed",
+            "-l:libnvinfer.so.10",
+            "-l:libnvonnxparser.so.10",
+        )
+
+        stage = root / "stage"
+        cpu, gpu = "leapp-triton-onnx", "leapp-triton-onnx-cuda"
+        dest = stage / cpu / "lib/leapp/triton-backends/onnxruntime"
+        dest.mkdir(parents=True)
+        shutil.copy2(adapter, dest)
+        helper = stage / "leapp-backend-onnx/bin/leapp-install-onnx-tensorrt-native"
+        helper.parents[1].mkdir()
+        versions = {"cuda": "13.2"}
+        write_build(
+            root,
+            {"onnx": str(ort), "tensorrt": str(lib)},
+            platform=sdk.native_platform(),
+            versions=versions,
+            backends=["onnx"],
+            onnx_cuda=True,
+        )
+        with (
+            patch("payloads.inspect_sdk", return_value=versions),
+            patch.dict(os.environ, LD_LIBRARY_PATH=str(lib)),
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "Missing TensorRT plugin library"
+            ):
+                prepare_payloads(root)
+            compile_shared(lib / "libplugin_support.so")
+            compile_shared(
+                lib / "libnvinfer_plugin.so.10",
+                "int value(void); int load(void) { return value(); }",
+                f"-L{lib}",
+                "-l:libplugin_support.so",
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "Missing TensorRT builder resources"
+            ):
+                prepare_payloads(root)
+            kernel = lib / "libnvinfer_builder_resource_test.so.10.1"
+            compile_shared(kernel)
+            soname = lib / "libnvinfer_builder_resource_test.so.10"
+            soname.symlink_to(kernel.name)
+            info, staged, dependencies, _ = prepare_payloads(root)
+            packaged_helper = staged / helper.relative_to(stage)
+            self.assertEqual(packaged_helper.read_bytes(), INSTALLER.read_bytes())
+            write(helper, "# updated installer\n")
+            updated, *_ = prepare_payloads(root)
+            self.assertNotEqual(info["build"], updated["build"])
+            self.assertEqual(packaged_helper.read_bytes(), helper.read_bytes())
+
+        builder = "leapp-libs-tensorrt-builder"
+        location = Path("lib/leapp/vendor")
+        self.assertTrue(
+            {builder, "leapp-libs-tensorrt", "leapp-libs-tensorrt-parser"}
+            <= dependencies[gpu]
+        )
+        self.assertIn("leapp-libs-system", dependencies["leapp-libs-tensorrt"])
+        self.assertNotIn(builder, dependencies[cpu])
+        self.assertTrue((staged / gpu / location / provider.name).is_file())
+        self.assertFalse((staged / cpu / location / provider.name).exists())
+        kernels = staged / builder / location
+        self.assertTrue((kernels / soname.name).samefile(kernels / kernel.name))
 
 
 if __name__ == "__main__":
