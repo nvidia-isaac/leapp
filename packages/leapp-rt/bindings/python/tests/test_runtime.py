@@ -6,6 +6,7 @@
 import gc
 import json
 import os
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
@@ -144,6 +145,25 @@ def test_unknown_engine_is_rejected():
         open_session(engine="unknown")
 
 
+def test_cuda_stream_option_validation():
+    class Stream:
+        def __init__(self, version, handle):
+            self.description = (version, handle)
+
+        def __cuda_stream__(self):
+            return self.description
+
+    for streams, error, message in [
+        ({0: 123}, TypeError, "__cuda_stream__"),
+        ({0: Stream(1, 0)}, ValueError, "protocol version 1"),
+        ({0: Stream(0, -1)}, OverflowError, None),
+        ({-1: Stream(0, 0)}, OverflowError, None),
+        ({0: Stream(0, 2)}, lr.RuntimeError, "cudaStreamPerThread"),
+    ]:
+        with pytest.raises(error, match=message):
+            open_session(engine="native", cuda_streams=streams)
+
+
 def test_default_engine():
     assert lr.SessionOptions().engine in ("native", "triton")
     bundle = lr.Bundle.open(FIXTURES / "feedback.yaml")
@@ -227,8 +247,16 @@ def test_serialization_and_concurrent_sessions():
 def test_cuda_streams_and_output_placement(output_device):
     cp = pytest.importorskip("cupy")
     torch = pytest.importorskip("torch")
-    with open_session(device="cuda:0", output_device=output_device) as rt:
+    execution_stream = torch.cuda.Stream()
+    owner = weakref.ref(execution_stream)
+    with open_session(
+        device="cuda:0", output_device=output_device, cuda_streams={0: execution_stream}
+    ) as rt:
         session = rt.new_session()
+        rt.close()
+        del execution_stream
+        if ENGINE == "native":
+            assert owner() is not None
         stream = cp.cuda.Stream(non_blocking=True)
         with stream:
             obs = cp.arange(4, dtype=cp.float32)
@@ -276,6 +304,8 @@ def test_cuda_streams_and_output_placement(output_device):
             )
             assert len(supplied) == 0
             np.testing.assert_array_equal(cp.asnumpy(target), [2, 4, 6, 8])
+        session.close()
+        assert owner() is None
 
 
 @pytest.mark.parametrize("output_device", ["cpu", "pinned", "cuda:0"])

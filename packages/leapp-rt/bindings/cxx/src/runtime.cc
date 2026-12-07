@@ -4,6 +4,7 @@
 #include "leapp/runtime.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -413,13 +414,18 @@ Status Session::Open(const Bundle& bundle, const SessionOptions& options,
   for (const auto& node : options.cuda_graph_replay) {
     cuda_graph_replay.push_back({OwnedBytes(node)});
   }
+  std::vector<wire::DeviceStream> cuda_streams;
+  for (const auto& [device, stream] : options.cuda_streams) {
+    cuda_streams.push_back({device, reinterpret_cast<std::uintptr_t>(stream)});
+  }
   auto data = std::make_unique<Data>();
   auto status = Convert(wire::session_open(
       *bundle.data_->handle, engine, Location(location),
       Location(options.output_location), {overrides.data(), overrides.size()},
       {defaults.data(), defaults.size()},
       {node_options.data(), node_options.size()},
-      {cuda_graph_replay.data(), cuda_graph_replay.size()}, *data->handle));
+      {cuda_graph_replay.data(), cuda_graph_replay.size()},
+      {cuda_streams.data(), cuda_streams.size()}, *data->handle));
   if (!status.ok()) {
     return status;
   }

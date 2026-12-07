@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import IntEnum
+from typing import Protocol
 
 from ._native import (
+    _DEFAULT_ENGINE,
     Bundle,
     BundleError,
     DLPackOutput,
@@ -18,7 +20,6 @@ from ._native import (
     RunResult,
     RuntimeError,
     Session,
-    _DEFAULT_ENGINE,
 )
 
 
@@ -31,6 +32,10 @@ class ErrorCode(IntEnum):
     INTERNAL = 5
 
 
+class _CudaStream(Protocol):
+    def __cuda_stream__(self) -> tuple[int, int]: ...
+
+
 @dataclass(frozen=True)
 class SessionOptions:
     """Construction-time engine and device placement.
@@ -38,7 +43,8 @@ class SessionOptions:
     options holds defaults for every node: each node takes the keys its backend
     defines. node_options maps node names to options interpreted by each node's
     backend, replacing defaults with the same key. cuda_graph_replay names nodes
-    that replay a captured CUDA graph. See documentation for supported options.
+    that replay a captured CUDA graph. cuda_streams maps device IDs to CUDA
+    Stream Protocol objects. Each open native session retains its streams.
     """
 
     device: str = "cpu"
@@ -48,6 +54,7 @@ class SessionOptions:
     options: dict[str, str] = field(default_factory=dict)
     node_options: dict[str, dict[str, str]] = field(default_factory=dict)
     cuda_graph_replay: set[str] = field(default_factory=set)
+    cuda_streams: dict[int, _CudaStream] = field(default_factory=dict)
 
 
 __all__ = [
@@ -60,6 +67,6 @@ __all__ = [
     "PortSpec",
     "RunResult",
     "RuntimeError",
-    "SessionOptions",
     "Session",
+    "SessionOptions",
 ]

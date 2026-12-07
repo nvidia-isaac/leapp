@@ -17,6 +17,8 @@
 #include "leapp/status.h"
 #include "leapp/dlpack.h"
 
+struct CUstream_st;  // Opaque CUDA stream, also used by cudaStream_t and CUstream.
+
 namespace lrt {
 
 enum class EngineKind { kTriton, kNative };
@@ -50,6 +52,9 @@ struct SessionOptions {
   // Node names whose backend replays a captured CUDA graph with fixed CUDA
   // buffers. See documentation for requirements.
   std::vector<std::string> cuda_graph_replay;
+  // Borrowed native streams by CUDA device ID. Keep each stream and its primary
+  // context alive until this session and all its peers are closed or destroyed.
+  std::unordered_map<uint32_t, CUstream_st*> cuda_streams;
 };
 
 /// @brief Retained outputs; copies share allocations.
