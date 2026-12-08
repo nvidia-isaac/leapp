@@ -79,7 +79,13 @@ class SimplifiedONNXProgram:
             onnx_model_contains_warp_runner,
         )
 
+        from leapp.leapp_graph.custom_operator_registry import tokenizer_operator
+
         model = onnx.load(model_path, load_external_data=False)
+        if tokenizer_operator.onnx_graph_uses_tokenizer(model.graph):
+            from leapp.text_runtime import resolve_library
+
+            session_options.register_custom_ops_library(str(resolve_library("onnx")))
         if not onnx_model_contains_warp_runner(model):
             return
 

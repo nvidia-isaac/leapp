@@ -133,6 +133,7 @@ def stop():
         )
 
     ExportManager.set_interpret_graph(False)
+    manager._string_annotations.restore_strings()
     manager.release_buffer_trackers()
 
     # Remove patches to restore original function behavior.

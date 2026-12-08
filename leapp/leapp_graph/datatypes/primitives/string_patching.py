@@ -1,0 +1,415 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Intercept string operations during capture and record their tensor lowerings.
+
+Only ordinary descriptors are replaced. Operators need traced value methods;
+changing a type dictionary does not update CPython's special-method slots.
+"""
+
+from enum import Enum, IntEnum, IntFlag
+import ctypes
+import functools
+import gc
+import json
+import operator
+import re
+import sys
+import threading
+import types
+
+import numpy as np
+import torch
+
+from leapp.leapp_graph.custom_operator_registry import tokenizer_operator
+from leapp.leapp_graph.datatypes import TracedData, as_traced
+from leapp.leapp_graph.datatypes._attribute_patching import AttributePatchRegistry
+from leapp.leapp_graph.datatypes.patching import _create_user_patch
+from leapp.utils.logging import _get_logger
+
+from .traced_string import ACTIVE, BUSY, StringCaptureError, TracedString
+from .utf8 import TextOperations, unsupported
+
+
+def plain(value):
+    return TracedData._map_structure(
+        value,
+        lambda item: (
+            item.data
+            if isinstance(item, TracedData)
+            else plain(item._value)
+            if isinstance(item, UnloweredValue)
+            else item
+        ),
+    )
+
+
+class UnloweredValue:
+    """Retain unsupported results until pruning; reject Python control/conversions."""
+
+    def __init__(self, value, capture, proxy):
+        self._value, self.capture, self.proxy = value, capture, proxy
+        self.capture_token = capture.token
+
+    _control = TracedString._control
+    __bool__ = __len__ = __iter__ = __contains__ = _control
+    __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = _control
+    __int__ = __float__ = __index__ = __str__ = __repr__ = __format__ = _control
+    __hash__ = __getattr__ = _control
+
+    def __getitem__(self, key):
+        capture = self.capture
+        if ACTIVE.get() is not capture:
+            raise StringCaptureError("Declare a new input before reusing captured text")
+        proxy = reference(capture, self)
+        return wrap(
+            capture,
+            self._value[plain(key)],
+            record(
+                capture.node,
+                "call_function",
+                operator.getitem,
+                (proxy, arguments(capture, key)),
+                {},
+            ),
+        )
+
+
+def reference(capture, value):
+    if isinstance(value, (TracedString, UnloweredValue)):
+        if value.capture is not capture or value.capture_token is not capture.token:
+            raise StringCaptureError("Text belongs to another capture")
+        return value.proxy
+    node = capture.node
+    if (
+        isinstance(value, TracedData)
+        and value.context_obj is node
+        and node.is_tracing
+        and value.proxy is not None
+    ):
+        return value.proxy
+    return None
+
+
+def observes(capture, value):
+    found = False
+
+    def visit(item):
+        nonlocal found
+        found |= reference(capture, item) is not None
+        return item
+
+    TracedData._map_structure(value, visit)
+    return found
+
+
+def arguments(capture, value):
+    def convert(item):
+        proxy = reference(capture, item)
+        if proxy is not None:
+            return proxy
+        if isinstance(item, (IntEnum, IntFlag)):
+            return int(item)
+        if isinstance(item, str) and isinstance(item, Enum):
+            return str.__str__(item)
+        if type(item) in (str, int, bool, type(None)):
+            return item
+        raise StringCaptureError(
+            f"Untraced value in string capture: {type(item).__name__}"
+        )
+
+    return TracedData._map_structure(value, convert)
+
+
+def record(node, operation, target, args, kwargs, factory=None):
+    proxy = node.tracer.create_proxy(operation, target, args, kwargs)
+    if factory is not None:
+        proxy.node.meta["leapp_deferred_module"] = factory
+        if node.is_tracing and not hasattr(node.tracer.root, target):
+            # Resources and callbacks are initialized only after output pruning.
+            node.tracer.root.add_module(target, torch.nn.Module())
+    return proxy
+
+
+def wrap(capture, value, proxy):
+    node = capture.node
+    if type(value) is str:
+        return TracedString(value, capture, proxy)
+    if isinstance(value, dict) or hasattr(value, "items"):
+        return {
+            key: wrap(
+                capture,
+                item,
+                record(node, "call_function", operator.getitem, (proxy, key), {}),
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, (torch.Tensor, np.ndarray)):
+        value = as_traced(
+            value, proxy.node.name, node, proxy if node.is_tracing else None
+        )
+        value._data_dependent_shape = True
+        return value
+    return UnloweredValue(value, capture, proxy)
+
+
+def capture_method(capture, name, implementation, args, kwargs):
+    supported = name in {
+        "add",
+        "join",
+        "lower",
+        "upper",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "replace",
+    }
+    return capture_call(
+        capture,
+        name,
+        implementation,
+        args,
+        kwargs,
+        factory=(TextOperations, ()) if supported else None,
+        prefix=(name,) if supported else (),
+    )
+
+
+def capture_call(
+    capture, name, implementation, args, kwargs, *, factory=None, prefix=()
+):
+    node = capture.node
+    positional, keywords = arguments(capture, (args, kwargs))
+    if factory is None:
+        _get_logger().error(f"String call {name!r} has no tensor lowering")
+        dependencies = []
+        TracedData._map_structure(
+            (positional, keywords),
+            lambda item: (
+                dependencies.append(item) if isinstance(item, torch.fx.Proxy) else item
+            ),
+        )
+        target, positional, keywords = unsupported, (name, *dependencies), {}
+    else:
+        target = "_leapp_text" if prefix else f"_leapp_text_{len(node.graph.nodes)}"
+        positional = (*prefix, *positional)
+    result = implementation(*plain(args), **plain(kwargs))
+    proxy = record(
+        node,
+        "call_module" if factory else "call_function",
+        target,
+        positional,
+        keywords,
+        factory,
+    )
+    if factory is None:
+        proxy.node.meta["leapp_capture_error"] = (
+            f"unsupported call: {name} has no tensor lowering"
+        )
+    return wrap(capture, result, proxy)
+
+
+def intercept(original, lower):
+    def wrapped(*args, **kwargs):
+        capture = ACTIVE.get()
+        if capture is None or BUSY.get():
+            return original(*args, **kwargs)
+        token = BUSY.set(True)
+        try:
+            if not observes(capture, (args, kwargs)):
+                return original(*args, **kwargs)
+            return lower(capture, args, kwargs)
+        finally:
+            BUSY.reset(token)
+
+    return wrapped
+
+
+_CAPTURE_LOCK = threading.Lock()
+# Code shared by every user FunctionPatch wrapper.
+_USER_PATCH_CODE = _create_user_patch(None, None).__code__
+
+
+class _Registry(AttributePatchRegistry):
+    @staticmethod
+    def _set(owner, name, value):
+        if owner not in (str, re.Pattern):
+            return setattr(owner, name, value)
+        # CPython exposes the dictionary through a read-only mappingproxy.
+        # Avoid casting PyTypeObject: its layout changes between versions.
+        dictionaries = gc.get_referents(owner.__dict__)
+        if len(dictionaries) != 1 or type(dictionaries[0]) is not dict:
+            raise RuntimeError("Cannot access CPython's type dictionary")
+        dictionaries[0][name] = value
+        ctypes.pythonapi.PyType_Modified(ctypes.py_object(owner))
+
+
+class Patches:
+    def __init__(self):
+        self._registry = _Registry()
+        self._owns_lock = False
+        self._active_token = None
+
+    def activate(self, capture):
+        if self._active_token is not None:
+            raise StringCaptureError("Finish the active string capture first")
+        if self._owns_lock:
+            try:
+                self._refresh_tokenizers()
+            except BaseException:
+                self.restore()
+                raise
+        else:
+            self.install()
+        self._active_token = ACTIVE.set(capture)
+
+    def deactivate(self, capture=None):
+        if self._active_token is not None and (
+            capture is None or ACTIVE.get() is capture
+        ):
+            ACTIVE.reset(self._active_token)
+            self._active_token = None
+
+    def _replace(self, owner, name, wrapper):
+        self._registry.install(owner, name, vars(owner)[name], wrapper)
+
+    def install(self):
+        if sys.implementation.name != "cpython":
+            raise RuntimeError("String method patching requires CPython")
+        if not _CAPTURE_LOCK.acquire(blocking=False):
+            raise RuntimeError("Concurrent string capture sessions are unsupported")
+        self._owns_lock = True
+        try:
+            for name, original in tuple(str.__dict__.items()):
+                if not name.startswith("_") and isinstance(
+                    original, types.MethodDescriptorType
+                ):
+                    self._replace(str, name, self._method(name, original))
+            self._replace(re, "sub", self._function(re.sub, "re.sub"))
+            # Patching the compiled methods also covers saved re module functions.
+            for name in (
+                "sub",
+                "subn",
+                "match",
+                "fullmatch",
+                "search",
+                "split",
+                "findall",
+                "finditer",
+            ):
+                original = getattr(re.Pattern, name)
+                self._replace(
+                    re.Pattern,
+                    name,
+                    self._function(original, f"re.Pattern.{name}", bound=True),
+                )
+            # Hook the encoder, so saved json.dumps references also reach us.
+            self._replace(
+                json.JSONEncoder,
+                "encode",
+                self._function(
+                    json.JSONEncoder.encode,
+                    "json.encoder.JSONEncoder.encode",
+                    bound=True,
+                ),
+            )
+            self._refresh_tokenizers()
+        except BaseException:
+            self.restore()
+            raise
+
+    def _refresh_tokenizers(self):
+        try:
+            from transformers.tokenization_utils_base import PreTrainedTokenizerBase
+        except ModuleNotFoundError as error:
+            if error.name != "transformers":
+                raise
+        else:
+            # Intercept loaded overrides too: an unsupported wrapper must
+            # not bypass discovery and publish constant capture-time IDs.
+            pending, seen = [PreTrainedTokenizerBase], set()
+            while pending:
+                owner = pending.pop()
+                if owner in seen:
+                    continue
+                seen.add(owner)
+                pending.extend(owner.__subclasses__())
+                if "__call__" in owner.__dict__ and not self._registry.contains(
+                    owner, "__call__"
+                ):
+                    self._replace(owner, "__call__", self._tokenizer(owner.__call__))
+
+    def _method(self, name, original):
+        return intercept(
+            original,
+            lambda capture, args, kwargs: capture_method(
+                capture, name, original, args, kwargs
+            ),
+        )
+
+    def _function(self, original, binding, *, bound=False):
+        if getattr(original, "__code__", None) is _USER_PATCH_CODE:
+
+            @functools.wraps(original)
+            def checked(*args, **kwargs):
+                # Validate string ownership before ordinary FunctionPatch dispatch.
+                capture = ACTIVE.get()
+                if capture is not None and not BUSY.get():
+                    observes(capture, (args, kwargs))
+                return original(*args, **kwargs)
+
+            return checked
+
+        def lower(capture, args, kwargs):
+            if binding in (
+                "re.Pattern.match",
+                "re.Pattern.fullmatch",
+                "re.Pattern.search",
+            ):
+                # A match result can be tested with "is None" without calling a
+                # Python method on the result. Reject at the call boundary.
+                capture.error = (
+                    f"Input-dependent string control is unsupported: {binding}"
+                )
+                raise StringCaptureError(capture.error)
+            call = original
+            if bound:
+                call, args = functools.partial(original, args[0]), args[1:]
+            return capture_call(capture, binding, call, args, kwargs)
+
+        return intercept(original, lower)
+
+    def _tokenizer(self, original):
+        def lower(capture, args, kwargs):
+            node = capture.node
+            receiver, args = args[0], args[1:]
+            tokenizer_operator.validate_tokenizer(receiver)
+            positional, keywords = arguments(capture, (args, kwargs))
+            result = tokenizer_operator.call_stock(
+                original, receiver, plain(args), plain(kwargs)
+            )
+            # HF has already applied per-call padding/truncation to its backend.
+            # Freeze that exact configuration before a later call changes it.
+            proxy = record(
+                node,
+                "call_module",
+                f"_leapp_text_{len(node.graph.nodes)}",
+                positional,
+                keywords,
+                (
+                    tokenizer_operator.TokenizerCall,
+                    (receiver.backend_tokenizer.to_str(), tuple(result), keywords),
+                ),
+            )
+            return wrap(capture, result, proxy)
+
+        wrapped = functools.wraps(original)(intercept(original, lower))
+        wrapped._leapp_tokenizer_original = original
+        return wrapped
+
+    def restore(self):
+        self.deactivate()
+        self._registry.restore()
+        if self._owns_lock:
+            self._owns_lock = False
+            _CAPTURE_LOCK.release()

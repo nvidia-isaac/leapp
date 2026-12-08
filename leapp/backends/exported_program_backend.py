@@ -10,6 +10,7 @@ import torch
 from torch.export.passes import move_to_device_pass
 
 from leapp.backends.export_backend import ExportBackend, prepare_tensors_for_export
+from leapp.leapp_graph.custom_operator_registry import tokenizer_operator
 from leapp.utils.logging import _get_logger
 from leapp.warp_runtime import resolve_warp_runtime_library
 
@@ -29,6 +30,8 @@ class ExportedProgramExportBackend(ExportBackend):
             module_contains_warp_runner,
         )
 
+        if tokenizer_operator.module_uses_tokenizer(exported_program.graph_module):
+            tokenizer_operator.load_runtime()
         if not module_contains_warp_runner(exported_program.graph_module):
             return
 
@@ -86,6 +89,7 @@ class ExportedProgramExportBackend(ExportBackend):
                 error_type=ValueError,
             )
 
+        tokenizer_operator.register_operator()
         self.exported_program = torch.export.load(model_path)
         self._load_warp_runtime(self.exported_program)
         self.runtime_device = self._select_runtime_device()

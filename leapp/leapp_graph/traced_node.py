@@ -850,6 +850,15 @@ class TracedTensorNode(LeappNode):
                     error_type=NotImplementedError,
                 )
 
+        # Instantiate deferred modules only after discovering the live graph.
+        prepared = set()
+        for node in used_nodes:
+            factory = node.meta.pop("leapp_deferred_module", None)
+            if factory is not None and node.target not in prepared:
+                constructor, args = factory
+                self.tracer.root.add_module(node.target, constructor(*args))
+                prepared.add(node.target)
+
         # Remove unused nodes (both placeholders and call_function nodes)
         nodes_to_remove = []
         for node in self.graph.nodes:

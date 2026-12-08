@@ -8,6 +8,8 @@ PyPI
 PyTorch
 TorchScript
 TorchDynamo
+tokenizer
+tokenizers
 ONNX
 GRU
 LSTM
@@ -288,3 +290,5 @@ TopK
 functionalization
 writeback
 strided
+tokenization
+endian

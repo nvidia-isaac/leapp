@@ -44,7 +44,8 @@ Running With Your Own Values
 
 ``manager.inputs`` lists the external input keys that ``run_policy()`` expects,
 using ``node_name/input_name`` format. Build an input dictionary with those keys
-and ``torch.Tensor`` values that match the generated config shapes and dtypes:
+and ``torch.Tensor`` values that match the generated config shapes and dtypes.
+See :ref:`runtime-string-inputs` for string ports.
 
 .. code-block:: python
 
@@ -105,6 +106,19 @@ feedback inputs from ``pipeline.initial_values``:
 ``value_dict`` exposes values at LEAPP node boundaries; it does not expose
 intermediate operations inside a compiled TorchScript, ONNX, ``pt2``,
 ExecuTorch, or TensorRT model.
+
+.. _runtime-string-inputs:
+
+String Inputs
+=============
+
+Pass Python strings to ``run_policy()`` for the string inputs of a
+:ref:`string model <string-capture>`. The manager packs them into their ``uint8``
+ports and rejects inputs longer than their declared UTF-8 capacity. Outputs are
+tensors.
+``set_input_value`` also accepts strings. For string ports,
+``get_mock_input()`` returns packed tensors representing empty strings.
+``reset()`` clears string input buffers.
 
 Feedback State
 ==============

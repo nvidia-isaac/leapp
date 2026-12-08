@@ -133,7 +133,7 @@ def export_shape_program(node, module=None) -> torch.export.ExportedProgram:
     return program
 
 
-def _infer_output_bounds(node, program):
+def _infer_output_bounds(node, program, *, value_dependent=False):
     """Use the exporter's SymPy expressions and range evaluator; persist only domains."""
     by_name = {n.name: n for n in program.graph.nodes}
     inputs = [
@@ -191,6 +191,24 @@ def _infer_output_bounds(node, program):
                 shape.append(int(dimension))
                 continue
             expr = dimension.node.expr
+            if value_dependent and (
+                not expr.free_symbols <= ranges.keys()
+                or not bound_sympy(expr, ranges).upper.is_Integer
+            ):
+                # A text-dependent size uses the port's declared bounds.
+                axes = getattr(desc.semantics, "axes", None) or []
+                if index >= len(axes) or not getattr(axes[index], "is_variable", 0):
+                    raise ValueError(
+                        f"{node.name}/{desc.name}: dimension {index} depends on "
+                        "the input text; declare its sizes with TensorSemantics, "
+                        "for example axes=[None, leapp.Axis(size=(1, 512))], or "
+                        "Axis(size=(n, n)) for a fixed padded width"
+                    )
+                declared = build_declared_shape_contract(desc, node.name)
+                shape.append(declared["shape"][index])
+                if isinstance(shape[-1], str):
+                    domains[shape[-1]] = declared["dimension_ranges"][shape[-1]]
+                continue
             if not expr.free_symbols <= ranges.keys():
                 raise ValueError(
                     f"{node.name}/{desc.name}: cannot derive output bounds for a data-dependent dimension"
@@ -256,7 +274,7 @@ def _infer_output_bounds(node, program):
             )
 
 
-def prepare_shape_contracts(node):
+def prepare_shape_contracts(node, *, value_dependent=False):
     """Build the node's input contracts and, if any is variable, infer its outputs."""
     output_requested = any(
         axis is not None
@@ -265,7 +283,7 @@ def prepare_shape_contracts(node):
         for desc in node.outputs
         for axis in (getattr(desc.semantics, "axes", None) or [])
     )
-    if not has_variable_inputs(node) and not output_requested:
+    if not (has_variable_inputs(node) or output_requested or value_dependent):
         return
     for desc in node.inputs:
         if desc.has_source and desc.source_node.node_index < node.node_index:
@@ -284,10 +302,14 @@ def prepare_shape_contracts(node):
         for desc in node.outputs:
             desc.shape_contract = build_declared_shape_contract(desc, node.name)
         return
-    if output_requested or any(
-        isinstance(size, str)
-        for d in node.inputs
-        for size in get_shape_contract(d)["shape"]
+    if (
+        value_dependent
+        or output_requested
+        or any(
+            isinstance(size, str)
+            for d in node.inputs
+            for size in get_shape_contract(d)["shape"]
+        )
     ):
         if not node.export_backend.supports_variable_shapes:
             _get_logger().fatal(
@@ -321,7 +343,7 @@ def prepare_shape_contracts(node):
                 )
         _reject_dimensions_fixed_by_writes(node)
         node.shape_program = export_shape_program(node)
-        _infer_output_bounds(node, node.shape_program)
+        _infer_output_bounds(node, node.shape_program, value_dependent=value_dependent)
 
 
 def validate_feedback_shape_contracts(nodes):

@@ -23,6 +23,7 @@ import torch
 from leapp.utils.logging import _get_logger
 from leapp.leapp_graph.leapp_node import LeappNode
 from leapp.leapp_graph.traced_node import TracedTensorNode
+from leapp.leapp_graph.string_annotations import StringAnnotations
 from leapp.leapp_graph.datatypes import (
     TracedTensor,
     is_traced_type,
@@ -83,6 +84,7 @@ class ExportManager:
             self.dry_run = False
             self.non_traced = set()
             self.patcher = TracingPatcher()
+            self._string_annotations = StringAnnotations(self)
 
             # tracetime variables
             self.nodes = {}
@@ -134,6 +136,7 @@ class ExportManager:
         self._max_cached_io = max_cached_io - 1
 
     def reset_nodes(self):
+        self._string_annotations.reset()
         self.nodes = {}
         self.release_buffer_trackers()
         self._next_completed_node_index = 0
@@ -304,6 +307,9 @@ class ExportManager:
         if not ExportManager._interpret_graph:
             return self._passthrough_dict_values(tensors)
 
+        if self._string_annotations.uses_strings(tensors):
+            return self._string_annotations.open(node_name, tensors, metadata)
+
         # create the node if it doesn't exist
         if node_name in self.nodes:
             traced_tensors_node = self.nodes[node_name]
@@ -406,6 +412,24 @@ class ExportManager:
         # force the warp segment to close if any.
         if self.patcher.warp is not None:
             self.patcher.warp.close_warp_segment()
+
+        if node_name in self._string_annotations:
+            return self._string_annotations.publish(
+                node_name, tensors, metadata, static_outputs, kwargs
+            )
+        return self._publish_outputs(
+            traced_tensors_node, node_name, tensors, metadata, static_outputs, kwargs
+        )
+
+    def _publish_outputs(
+        self,
+        traced_tensors_node,
+        node_name,
+        tensors,
+        metadata,
+        static_outputs,
+        kwargs,
+    ):
         # process outputs
         flattened_tensors = flatten_io_structure(tensors, "")
 
@@ -921,7 +945,9 @@ class ExportManager:
 
         for node_context in sorted(self.nodes.values(), key=lambda n: n.node_index):
             _get_logger().section(f"Compiling {node_context.name}")
-            prepare_shape_contracts(node_context)
+            prepare_shape_contracts(
+                node_context, **self._string_annotations.shape_options(node_context)
+            )
             node_context.compile_model()
             _get_logger().info("Success\n")
         validate_feedback_shape_contracts(self.nodes.values())

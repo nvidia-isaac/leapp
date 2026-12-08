@@ -63,8 +63,9 @@ Parameters
   samples per node, including the initial trace. Repeated calls can record
   consecutive stateful transitions, including state inputs and updates.
   Defaults to ``5``.
-* ``global_patching`` (bool, optional): Enable all process-global patches,
-  including user-defined replacements. Defaults to ``True``.
+* ``global_patching`` (bool, optional): Enable the Torch, NumPy, Warp, and
+  user-defined patches. Defaults to ``True``. String annotations install
+  their own patches lazily when the first string capture begins.
 * ``patching`` (sequence[FunctionPatch] | None, optional): User-defined
   replacements for module-level functions that LEAPP cannot otherwise trace.
   Defaults to ``None``.
@@ -103,7 +104,7 @@ replacement:
        ],
    )
 
-During the tracing session, calls containing active traced data use the
+During tracing, calls containing active traced data (including strings) use the
 replacement. Calls containing only ordinary values, or traced values from a
 finished node, use the original function. Positional arguments, keyword
 arguments, and nested lists, tuples, and dictionaries are searched. User
@@ -154,6 +155,29 @@ Notes
   ``annotate.input_tensors()`` begins tracing.
 * All traced nodes and outputs are saved under
   ``{save_path}/{name}/``.
+
+.. _api-string:
+
+``leapp.string()``
+------------------
+
+``leapp.string(name, value=None, *, max_bytes=4096)``
+returns a named string input declaration. The optional
+``max_bytes`` bounds the UTF-8 byte length and must be a positive integer.
+Empty strings are accepted. See :ref:`string-capture`.
+
+.. code-block:: python
+
+   prompt = leapp.annotate.input_tensors(
+       "tokenizer",
+       leapp.string("prompt", "Pick up the red cup!", max_bytes=256),
+   )
+
+Omit the value when declaring the port ahead of capture with
+``annotate.set_semantics(..., allow_unregistered_ports=True)``.
+
+See :doc:`../guides/regex_patching` for ``leapp.regex_sub_patch()`` and
+``leapp.Utf8Text``.
 
 ``leapp.stop()``
 ----------------
@@ -350,7 +374,9 @@ Semantic metadata
                    *, axes=None, is_setpoint=None, reference=None,
                    expressed_in=None)
 
-* ``name`` supplies the port name; ``ref`` supplies the tensor value.
+* ``name`` supplies the port name. For inline annotations, ``ref`` supplies
+  the value. String inputs accept a Python string and an optional byte
+  capacity declared with :ref:`leapp.string() <api-string>`.
 * ``kind`` accepts ``Kind``, ``InputKindEnum``, ``OutputKindEnum``,
   custom strings, or ``None``. The legacy input/output enums are deprecated
   and emit ``FutureWarning`` when used in an annotation.
@@ -428,9 +454,10 @@ Annotations
    traced_tensors = annotate.input_tensors(node_name: str, tensors)
 
 * Creates or reuses the named node during an active session.
-* ``tensors`` accepts a dict of named raw tensors, a ``TensorSemantics``, or a
-  homogeneous list/tuple of descriptors. Bare tensors and unnamed collections
-  are unsupported.
+* ``tensors`` accepts a dict of named raw tensors or strings, a
+  ``TensorSemantics``, or a homogeneous list/tuple of descriptors. Bare tensors
+  and unnamed collections are unsupported. See :ref:`string-capture` for
+  string inputs.
 * Returns one traced value for one input, otherwise a tuple in declaration order.
 * Records operations across helper functions. Do not mix traced values from
   different node contexts in one operation.

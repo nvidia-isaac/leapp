@@ -189,9 +189,11 @@ class TensorSemantics:
         """error checking, auto conditioning"""
         existing_period_ms = self.temporal_period_ms
         self.temporal_period_ms = None
-        if self.ref is not None and not is_tracable_tensor_type(
-            self.ref
-        ):  # this checks for both base types and traced types
+        if (
+            self.ref is not None
+            and not isinstance(self.ref, str)
+            and not is_tracable_tensor_type(self.ref)
+        ):
             _get_logger().fatal(
                 f"TensorSemantics 'ref' must be a traceable tensor type "
                 f"accepted types are: {TRACABLE_BASE_TYPES}"
@@ -266,7 +268,7 @@ class TensorSemantics:
                     raise TypeError("axes entries must be Axis or None")
             if sum(a is not None and a.kind == AxisKind.TIME for a in self.axes) > 1:
                 raise ValueError("A tensor may contain at most one time axis")
-            if self.ref is not None:
+            if self.ref is not None and not isinstance(self.ref, str):
                 _, shape = value_to_name_and_shape(
                     self.ref.tensor if isinstance(self.ref, TracedData) else self.ref
                 )

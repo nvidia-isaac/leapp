@@ -45,6 +45,19 @@ class NodeManager:
         self.model = backend.compiled_model
 
         self.device = backend.runtime_device
+        # The bundle records packed UTF-8 ports as kind: string.
+        self.text_inputs = {d["name"] for d in inputs if d.get("kind") == "string"}
+
+    def prepare_input(self, name, value):
+        """Pack a Python string for a text port; other values pass through."""
+        if not isinstance(value, str):
+            return value
+        if name not in self.text_inputs:
+            raise ValueError(f"{self.name}/{name} does not accept strings")
+        from leapp.leapp_graph.datatypes.primitives.utf8 import pack
+
+        desc = self.input_description(name)
+        return torch.from_numpy(pack(value, get_max_shape(desc)[1] - 8)).to(self.device)
 
     @property
     def input_names(self):
@@ -446,7 +459,7 @@ class InferenceManager:
                     error_type=ValueError,
                 )
 
-    def run_policy(self, inputs: dict[str, torch.Tensor]):
+    def run_policy(self, inputs: dict[str, torch.Tensor | str]):
         provided = {}
         for key, input_value in inputs.items():
             try:
@@ -461,6 +474,9 @@ class InferenceManager:
         # Validate external inputs before changing stored inputs.
         for (node_name, input_name), input_value in provided.items():
             node = self.nodes[node_name]
+            if isinstance(input_value, str):
+                input_value = node.prepare_input(input_name, input_value)
+                provided[node_name, input_name] = input_value
             if node.has_variable_shapes:
                 self._validate_tensor(
                     node_name, node.input_description(input_name), input_value
@@ -551,8 +567,11 @@ class InferenceManager:
         except ValueError as error:
             _get_logger().fatal(str(error), error_type=ValueError)
 
-    def set_input_value(self, node_name: str, input_name: str, value: torch.Tensor):
+    def set_input_value(
+        self, node_name: str, input_name: str, value: torch.Tensor | str
+    ):
         node = self.nodes[node_name]
+        value = node.prepare_input(input_name, value)
         if node.has_variable_shapes:
             self._validate_tensor(node_name, node.input_description(input_name), value)
             # The stored size may differ, so replace rather than copy into it.
@@ -578,6 +597,11 @@ class InferenceManager:
 
             for input_name in input_names:
                 desc = input_descs[input_name]
+                if input_name in node.text_inputs:
+                    mock_inputs[f"{node_name}/{input_name}"] = node.prepare_input(
+                        input_name, ""
+                    )
+                    continue
                 shape = get_max_shape(desc)
                 dtype = map_to_torch_dtype(desc["dtype"])
                 device = node.device
@@ -606,5 +630,5 @@ class InferenceManager:
 
         self._prepopulate_feedback_inputs()
 
-    def __call__(self, inputs: dict[str, torch.Tensor]):
+    def __call__(self, inputs: dict[str, torch.Tensor | str]):
         return self.run_policy(inputs)
