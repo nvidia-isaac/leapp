@@ -53,6 +53,7 @@ The comments group the steps covered in :doc:`bundle`,
 
          # Session: load the models with default CPU execution options.
          session = lrt.Session.open(bundle, lrt.SessionOptions())
+         session.warmup()
 
          # Execution: borrow the input arrays until this call returns.
          result = session.run(inputs)
@@ -84,6 +85,7 @@ The comments group the steps covered in :doc:`bundle`,
            lrt::Session session;
            status = lrt::Session::Open(bundle, lrt::SessionOptions{}, &session);
            if (!status.ok()) return 1;
+           if (!session.Warmup().ok()) return 1;
 
            // Input memory: these arrays own the float32 data.
            std::array<float, 6> pos{}, vel{};
@@ -135,6 +137,7 @@ The comments group the steps covered in :doc:`bundle`,
 
              // Session: load the models with default CPU execution options.
              let mut session = Session::open(&bundle, SessionOptions::default())?;
+             session.warmup()?;
 
              // Input memory: these arrays own the float32 data.
              let pos = [0.0_f32; 6];
@@ -262,6 +265,7 @@ targets.
            node_options={"control": {"execution_provider": "tensorrt"}},
        )
        with lrt.Session.open(bundle, options) as session:
+           session.warmup()
            result = session.run(gpu_inputs)
            print(np.from_dlpack(result["control/joint_targets"]))
 
