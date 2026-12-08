@@ -295,6 +295,8 @@ def prepare_shape_contracts(node):
                 "export backend",
                 error_type=ValueError,
             )
+        # Functionalization drops this marker, which is safe: torch.export
+        # re-traces the size reads as symbolic sizes the legacy exporter keeps.
         if node.backend == "onnx-torchscript" and any(
             n.meta.get("leapp_numpy_size") for n in node.m.graph.nodes
         ):

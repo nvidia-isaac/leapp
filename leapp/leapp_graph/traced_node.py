@@ -37,6 +37,9 @@ from leapp.utils.tensor_description import (
 # Importing registers the ``leapp::warp_runner`` custom op (import side effect)
 # and exposes ``get_op``/``QUALIFIED_NAME`` used when emitting segment nodes.
 from leapp.leapp_graph.custom_operator_registry import warp_operator
+from leapp.leapp_graph.custom_operator_registry.warp_operator.bundle import (
+    iter_warp_runner_nodes,
+)
 import collections
 from leapp.utils.shape_contracts import has_variable_inputs, merge_alias_axis_lengths
 
@@ -773,7 +776,7 @@ class TracedTensorNode(LeappNode):
         )
 
         # After pruning, record which Warp-segment outputs survived (are actually
-        # used) as a binary mask on the segment marker node's metadata.
+        # used) as a binary mask in each runner's runtime_metadata argument.
         self._stamp_warp_used_output_masks()
 
         # Check if graph already has an output node
@@ -894,10 +897,7 @@ class TracedTensorNode(LeappNode):
         runner's serialized output specs and positional getitems remain its
         contract, so derive masks from those rather than stale segment proxies.
         """
-        op = warp_operator.get_op()
-        for node in self.graph.nodes:
-            if node.op != "call_function" or node.target not in (op, op.default):
-                continue
+        for node in iter_warp_runner_nodes(self.graph):
             metadata = warp_operator.decode_runtime_metadata(node.args[1])
             outputs = metadata["outputs"]
             used = set()

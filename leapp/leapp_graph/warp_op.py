@@ -215,11 +215,8 @@ else:
 
         segment.marker_proxy = warp_runner
         segment.proxy_name = str(warp_runner.node.name)
-        warp_runner.node.meta["leapp_warp_segment"] = segment
 
         for ref, proxy in zip(output_refs, output_proxies):
-            proxy.node.meta["leapp_warp_segment"] = segment
-            proxy.node.meta["leapp_warp_output_ref"] = ref
             _update_output_ref_proxy(node_ref, ref, proxy)
 
         segment.status = "closed"
