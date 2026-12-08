@@ -227,3 +227,187 @@ def test_tensorrt_input_checks_and_pointer_binding(trt_engine, monkeypatch):
     context.set_tensor_address.return_value = False
     with pytest.raises(RuntimeError, match="Could not bind"):
         program(x)
+
+
+@pytest.mark.parametrize(
+    "requirements,message",
+    [
+        (None, "must be a mapping"),
+        ([], "must be a mapping"),
+        ({"unknown runtime": "1"}, "unknown hard requirement"),
+        ({"warp version": None}, "version string"),
+        ({"warp version": 1.2}, "version string"),
+        ({"executorch delegates": "cuda"}, "nonempty list"),
+        ({"executorch delegates": []}, "nonempty list"),
+        ({"executorch delegates": [{}]}, "nonempty list"),
+        ({"executorch delegates": ["unknown"]}, "nonempty list"),
+        ({"executorch delegates": ["cuda"]}, "requires an executorch version"),
+        ({"cuda available": False}, "expected true"),
+    ],
+)
+def test_invalid_hard_requirements_prevent_model_loading(
+    tmp_path, description, requirements, message
+):
+    description["system information"]["hard requirements"] = requirements
+    path = tmp_path / "graph.yaml"
+    path.write_text(yaml.safe_dump(description))
+    with mock.patch.object(InferenceManager, "_create_nodes") as load:
+        with pytest.raises((ValueError, RuntimeError), match=message):
+            InferenceManager(str(path))
+    load.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure", [None, ImportError("missing runtime"), OSError("native ABI mismatch")]
+)
+def test_runtime_requirements_report_all_failures(failure):
+    from leapp.utils import runtime_requirements as checks
+
+    def runtime_import(module):
+        if failure is not None:
+            raise failure
+        return SimpleNamespace(__version__="1.19.0")
+
+    with (
+        mock.patch.object(checks.importlib, "import_module", runtime_import),
+        mock.patch.object(checks, "version", return_value="1.5.0"),
+        mock.patch.object(torch.cuda, "is_available", return_value=False),
+        pytest.raises(RuntimeError) as error,
+    ):
+        checks.validate_system_requirements(
+            {
+                "hard requirements": {
+                    "warp version": "1.20.0",
+                    "executorch version": "1.6.0",
+                    "torch tensorrt runtime version": "0.2.1",
+                    "cuda available": True,
+                }
+            }
+        )
+    message = str(error.value)
+    for name in (
+        "warp version",
+        "executorch version",
+        "torch tensorrt runtime version",
+        "cuda available",
+    ):
+        assert name in message
+    assert 'pip install "warp-lang==1.20.0"' in message
+    assert str(failure) in message if failure else "found '1.19.0'" in message
+
+
+@pytest.mark.parametrize("missing", [None, "CudaBackend", "TensorRTBackend"])
+def test_runtime_requirements_check_delegates_after_registration(missing):
+    from leapp.utils import runtime_requirements as checks
+
+    registered = set()
+    registry = SimpleNamespace(is_available=lambda name: name in registered)
+    runtime = SimpleNamespace(
+        Runtime=SimpleNamespace(get=lambda: SimpleNamespace(backend_registry=registry))
+    )
+
+    def runtime_import(module):
+        if module == "executorch.runtime":
+            registered.update({"XnnpackBackend", "CudaBackend"} - {missing})
+            return runtime
+        assert module == "torch_tensorrt_executorch_runtime"
+        registered.update({"TensorRTBackend"} - {missing})
+        return SimpleNamespace()
+
+    with (
+        mock.patch.object(checks.importlib, "import_module", runtime_import),
+        mock.patch.object(
+            checks,
+            "version",
+            side_effect=lambda name: "1.6.0" if name == "executorch" else "0.2.1",
+        ),
+    ):
+        # Reversed ordering must not query delegates before importing the runtimes.
+        info = {
+            "hard requirements": {
+                "executorch delegates": ["xnnpack", "cuda", "tensorrt"],
+                "executorch version": "1.6.0",
+                "torch tensorrt runtime version": "0.2.1",
+            }
+        }
+        if missing:
+            with pytest.raises(RuntimeError, match="delegate unavailable"):
+                checks.validate_system_requirements(info)
+        else:
+            checks.validate_system_requirements(info)
+
+
+@pytest.mark.parametrize(
+    "backend,warp_segments,exports_model",
+    [
+        ("onnx", False, True),
+        ("onnx", True, True),
+        ("onnx", True, False),
+        ("pte", False, True),
+        ("tensorrt", False, True),
+    ],
+)
+def test_export_requirements_only_include_used_runtimes(
+    backend, warp_segments, exports_model
+):
+    from leapp.utils import utils
+
+    graph = torch.fx.Graph()
+    if warp_segments:
+        inputs = graph.placeholder("inputs")
+        bundle = graph.placeholder("bundle")
+        call = graph.call_function(
+            torch.ops.leapp.warp_runner.default, args=([inputs], "metadata", bundle)
+        )
+        call.meta["leapp_warp_segment"] = object()
+    node = SimpleNamespace(
+        exports_model=exports_model,
+        graph=graph,
+        get_backend=lambda: "pte" if backend in ("pte", "tensorrt") else backend,
+        export_backend=SimpleNamespace(
+            delegate="tensorrt" if backend == "tensorrt" else "xnnpack"
+        ),
+    )
+    versions = {
+        "executorch": "1.6.0",
+        "torch_tensorrt": "2.15.0",
+        "torch-tensorrt-executorch-runtime": "0.2.1",
+    }
+    with (
+        mock.patch.object(utils, "_get_warp_version", return_value="1.20.0"),
+        mock.patch.object(utils, "version", side_effect=versions.__getitem__),
+    ):
+        info = utils.get_system_info(iter([node]))["system information"]
+    expected = {}
+    if warp_segments and exports_model:
+        expected["warp version"] = "1.20.0"
+    if backend in ("pte", "tensorrt"):
+        expected.update(
+            {"executorch version": "1.6.0", "executorch delegates": ["xnnpack"]}
+        )
+    if backend == "tensorrt":
+        expected.update(
+            {
+                "executorch delegates": ["cuda", "tensorrt"],
+                "cuda available": True,
+                "torch tensorrt runtime version": "0.2.1",
+            }
+        )
+    assert info["hard requirements"] == expected
+
+
+def test_matching_warp_requirement_and_unused_optional_runtimes():
+    from leapp.utils import runtime_requirements as checks
+
+    with mock.patch.object(
+        checks.importlib,
+        "import_module",
+        return_value=SimpleNamespace(__version__="1.20.0"),
+    ) as imports:
+        checks.validate_system_requirements(
+            {"hard requirements": {"warp version": "1.20.0"}}
+        )
+    imports.assert_called_once_with("warp")
+    with mock.patch.object(checks.importlib, "import_module") as imports:
+        checks.validate_system_requirements({})
+    imports.assert_not_called()

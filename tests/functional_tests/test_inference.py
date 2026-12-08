@@ -16,6 +16,7 @@
 #
 
 import unittest
+from unittest import mock
 
 from tests.functional_tests.base import LEAPPFunctionalTestBase
 from leapp import InferenceManager
@@ -43,6 +44,53 @@ class TestInferenceManagerRobustness(LEAPPFunctionalTestBase):
         leapp.stop()
         leapp.compile_graph(visualize=False)
         return os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
+
+    def test_system_requirements_before_model_loading(self):
+        """One exported artifact proves hard failures precede loading, while soft
+        differences and legacy YAML still execute changed inputs correctly."""
+        yaml_path = self._export_simple_model()
+        with open(yaml_path) as stream:
+            bundle = yaml.safe_load(stream)
+        info = bundle["system information"]
+        self.assertEqual(info["hard requirements"], {})
+        info["hard requirements"] = {"warp version": "0.0.0"}
+        with open(yaml_path, "w") as stream:
+            yaml.safe_dump(bundle, stream)
+        with (
+            mock.patch.object(InferenceManager, "_create_nodes") as load,
+            self.assertRaisesRegex(RuntimeError, "warp version.*0.0.0"),
+        ):
+            InferenceManager(yaml_path)
+        load.assert_not_called()
+
+        info["hard requirements"] = {}
+        info["os"] = "different deployment OS"
+        info["python version"] = "0.0.0"
+        with open(yaml_path, "w") as stream:
+            yaml.safe_dump(bundle, stream)
+        with self.assertWarnsRegex(RuntimeWarning, "soft requirements") as warning:
+            manager = InferenceManager(yaml_path)
+        self.assertIn("python version", str(warning.warning))
+        self.assertIn("current", str(warning.warning))
+        (input_key,) = manager.inputs
+        (output_key,) = manager.outputs
+        for values in ([4.0, -1.0, 0.5], [-2.0, 3.0, 8.0]):
+            fresh = torch.tensor(values)
+            torch.testing.assert_close(
+                manager({input_key: fresh})[output_key].cpu(), fresh * 2
+            )
+
+        # Descriptive Warp provenance must not become an implicit hard requirement.
+        info.pop("hard requirements")
+        info["warp version"] = "0.0.0"
+        info.pop("os")
+        info.pop("python version")
+        with open(yaml_path, "w") as stream:
+            yaml.safe_dump(bundle, stream)
+        manager = InferenceManager(yaml_path)
+        torch.testing.assert_close(
+            manager({input_key: fresh})[output_key].cpu(), fresh * 2
+        )
 
     def test_sha256_mismatch_raises(self):
         """Corrupting the model file after export raises ValueError on load."""

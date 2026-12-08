@@ -21,6 +21,7 @@ from leapp.utils.tensor_description import (
     validate_connection_compatibility,
 )
 from leapp.utils.logging import _get_logger
+from leapp.utils.runtime_requirements import validate_system_requirements
 
 
 class NodeManager:
@@ -185,6 +186,7 @@ class InferenceManager:
         self.model_path = model_path
 
         self._load_description()
+        validate_system_requirements(self.system_info)
 
         self.nodes = self._create_nodes()
 

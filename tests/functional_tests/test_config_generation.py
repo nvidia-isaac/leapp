@@ -451,6 +451,9 @@ class TestConfigGeneration(LEAPPFunctionalTestBase):
                 "torch tensorrt version",
             }.isdisjoint(system_info)
         )
+        self.assertEqual(system_info["hard requirements"], {})
+        self.assertIn("cpu architecture", system_info)
+        self.assertIn("gpu models", system_info)
         self.assertIn("warp version", system_info)
         self.assertEqual(system_info["warp version"], utils._get_warp_version())
         warp_version = system_info["warp version"]

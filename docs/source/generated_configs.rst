@@ -311,24 +311,84 @@ be returned or published.
 ``system information``
 ----------------------
 
-Export provenance. Use this for debugging compatibility, support reports, and
-reproducibility. The fields describe the export environment and can support
-compatibility checks for LEAPP, PyTorch, Python, CUDA, or OS versions.
+System information separates descriptive export information from explicit runtime
+requirements. ``os``, ``python version``, ``cpu architecture``, ``processor``,
+``gpu models``, ``torch version``, and ``cuda version`` are soft requirements.
+``InferenceManager`` warns when recorded values differ and continues loading.
+Missing or null descriptive fields are not compared.
 
-ExecuTorch bundles also record these shared fields:
+``leapp version``, ``leapp config version``, and optional runtime build versions
+are provenance. They are not automatically enforced as exact runtime pins.
+
+ExecuTorch bundles retain these descriptive and loading fields:
 
 * ``executorch version``: the ExecuTorch build version.
-* ``executorch delegates``: a sorted list of required delegates, such as
+* ``executorch delegates``: a sorted list across the bundle, such as
   ``[tensorrt, xnnpack]``. GPU delegates use the first visible GPU.
-* ``torch tensorrt version``: the Torch-TensorRT build version, present only
-  when a model uses the TensorRT delegate. Install
-  ``torch_tensorrt[executorch]`` at this version on the deployment machine.
-  Omit local build suffixes such as ``+cu132`` from pip requirements.
+* ``torch tensorrt version``: the compiler build version, present when a model
+  uses TensorRT. The compiler is not required for inference.
 
-``InferenceManager`` uses these fields to load the required ExecuTorch runtime.
-The compiled ``.pte`` determines each model's actual execution. Older bundles
-with node-level ``delegate`` and version fields remain loadable. Version
-mismatch policies are not enforced here.
+``system information.hard requirements``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An optional mapping of constraints checked before any model is loaded. For
+example, a bundle containing Warp segments and TensorRT-backed ExecuTorch models
+can declare:
+
+.. code-block:: yaml
+
+   system information:
+     os: Ubuntu 24.04
+     python version: 3.12.11
+     cpu architecture: aarch64
+     processor: null
+     gpu models: [NVIDIA Thor]
+     # Existing export provenance and loading fields also appear here.
+     hard requirements:
+       warp version: 1.20.0
+       executorch version: 1.6.0
+       executorch delegates: [cuda, tensorrt]
+       torch tensorrt runtime version: 0.2.1
+       cuda available: true
+
+Supported constraints:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Field
+     - Required match
+   * - ``warp version``
+     - Warp imports successfully and its version matches exactly.
+   * - ``executorch version``
+     - ``executorch.runtime`` imports successfully and the installed ExecuTorch
+       distribution version matches exactly.
+   * - ``torch tensorrt runtime version``
+     - The separate ``torch_tensorrt_executorch_runtime`` package imports and its
+       distribution version matches exactly. This import registers the delegate.
+   * - ``executorch delegates``
+     - Each named delegate is registered: ``xnnpack``, ``cuda``, or ``tensorrt``.
+       Requires an ``executorch version`` constraint.
+   * - ``cuda available``
+     - Must be ``true``. PyTorch can access a CUDA GPU.
+
+Export adds Warp constraints only for exported nodes containing Warp segments.
+It adds ExecuTorch constraints only for ``.pte`` nodes. TensorRT also requires
+CUDA fallback and its separate runtime package. Unused installed packages do
+not become hard requirements. Other backends retain their loader checks.
+
+All unmet hard constraints are collected into one ``RuntimeError`` with expected
+and detected values or the original import error. Unknown names and malformed
+constraints also block loading. Version strings are exact matches, including
+build suffixes; this is a conservative draft policy, not a complete ABI check.
+Passing these checks does not guarantee GPU engine or custom-library compatibility.
+
+The existing export-version fields remain distinct from hard constraints.
+Editing descriptive versions does not change hard requirements. The compiled
+``.pte`` determines each model's execution. Bundles without ``hard requirements``
+retain their existing backend loading behavior, including older node-level
+delegate and version metadata.
 
 Semantic Fields
 ===============

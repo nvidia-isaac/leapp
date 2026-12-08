@@ -28,6 +28,9 @@ import textwrap
 import torch
 
 from leapp.utils.logging import _get_logger
+from leapp.leapp_graph.custom_operator_registry.warp_operator.bundle import (
+    iter_warp_segments_from_graph,
+)
 from leapp.leapp_graph.datatypes import (  # noqa: F401
     is_tracable_tensor_type,
     is_traced_type,
@@ -242,6 +245,7 @@ def get_system_info(nodes=()):
     # lazy import to avoid circular import
     import leapp
 
+    nodes = tuple(nodes)
     metadata = {"system information": {}}
     metadata["system information"]["leapp version"] = leapp.__version__
     metadata["system information"]["leapp config version"] = leapp.__config_version__
@@ -253,15 +257,40 @@ def get_system_info(nodes=()):
     metadata["system information"]["warp version"] = _get_warp_version()
     metadata["system information"]["os"] = _get_os_description()
 
+    metadata["system information"]["cpu architecture"] = platform.machine()
+    metadata["system information"]["processor"] = platform.processor() or None
+    metadata["system information"]["gpu models"] = [
+        torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())
+    ]
+    requirements = {}
+    if any(
+        node.exports_model
+        and hasattr(node, "graph")
+        and iter_warp_segments_from_graph(node.graph)
+        for node in nodes
+    ):
+        requirements["warp version"] = metadata["system information"]["warp version"]
+
     delegates = sorted(
         {node.export_backend.delegate for node in nodes if node.get_backend() == "pte"}
     )
     if delegates:
         metadata["system information"]["executorch version"] = version("executorch")
         metadata["system information"]["executorch delegates"] = delegates
+        requirements["executorch version"] = version("executorch")
+        # TensorRT regions may fall back to ExecuTorch CUDA kernels.
+        requirements["executorch delegates"] = sorted(
+            set(delegates) | ({"cuda"} if "tensorrt" in delegates else set())
+        )
+        if set(delegates) & {"cuda", "tensorrt"}:
+            requirements["cuda available"] = True
         if "tensorrt" in delegates:
             metadata["system information"]["torch tensorrt version"] = version(
                 "torch_tensorrt"
             )
+            requirements["torch tensorrt runtime version"] = version(
+                "torch-tensorrt-executorch-runtime"
+            )
 
+    metadata["system information"]["hard requirements"] = requirements
     return metadata
