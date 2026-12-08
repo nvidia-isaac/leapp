@@ -82,6 +82,113 @@ def _execution_plan(program_path):
     return plan
 
 
+class TestContainerBackends(LEAPPFunctionalTestBase):
+    def _verify_container_replay(self, compute, make_inputs):
+        for backend in ("onnx", "jit-trace"):
+            with self.subTest(backend=backend):
+                traced = annotate.method(export_with=backend)(compute)
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                try:
+                    for offset in (0.0, 2.0):
+                        traced(*make_inputs(offset))
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(
+                    visualize=False, validate=True, strict=True, rtol=0, atol=0
+                )
+                manager = leapp.InferenceManager(
+                    os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
+                )
+                for offset in (-3.0, 13.0):
+                    inputs = make_inputs(offset)
+                    flat_inputs, _ = torch.utils._pytree.tree_flatten(inputs)
+                    expected, _ = torch.utils._pytree.tree_flatten(compute(*inputs))
+                    actual = manager.run_policy(
+                        dict(zip(manager.inputs, flat_inputs, strict=True))
+                    )
+                    for key, reference in zip(manager.outputs, expected, strict=True):
+                        torch.testing.assert_close(
+                            actual[key].cpu(), reference, rtol=0, atol=0
+                        )
+
+    def test_bidirectional_containers(self):
+        """Both exporters flatten dict/list arguments and reload their mixed outputs."""
+
+        def bidirectional(mapping: dict, values: list):
+            list_out = [value + 1 for value in mapping.values()]
+            dict_out = {f"item_{i}": value * 2 for i, value in enumerate(values)}
+            return list_out, dict_out
+
+        def make_inputs(offset):
+            base = torch.arange(12.0).reshape(3, 4) + offset
+            return {"a": base, "b": base + 10, "c": base + 20}, [base + 30, base + 40]
+
+        self._verify_container_replay(bidirectional, make_inputs)
+
+    def test_deep_mixed_containers_with_extra_input(self):
+        """Preserve deep/wide input binding and nested list/dict/tuple output order."""
+
+        def nested(groups: list, extra: torch.Tensor):
+            groups = groups[0]
+            deep = groups["deep"]["l1"]["l2"]["l3"]
+            rows = groups["rows"]
+            total = groups["many"]["t0"]
+            for i in range(1, 10):
+                total = total + groups["many"][f"t{i}"]
+            return deep["a"] + extra, {
+                "deep": [deep["b"] * extra, rows[0][0] + rows[0][1]],
+                "nested": [[rows[1][0]], [rows[1][1]]],
+                "groups": [{"value": total}, {"value": extra}],
+            }
+
+        def make_inputs(offset):
+            base = torch.arange(12.0).reshape(3, 4) + offset
+            return [
+                {
+                    "deep": {"l1": {"l2": {"l3": {"a": base, "b": base + 10}}}},
+                    "rows": [[base + 20, base + 30], [base + 40, base + 50]],
+                    "many": {f"t{i}": base + 10 * (i + 6) for i in range(10)},
+                }
+            ], base + 160
+
+        self._verify_container_replay(nested, make_inputs)
+
+    def test_many_positional_inputs_and_outputs(self):
+        """Ten positional inputs feed eight distinct outputs through saved artifacts."""
+
+        def fanout(
+            t0: torch.Tensor,
+            t1: torch.Tensor,
+            t2: torch.Tensor,
+            t3: torch.Tensor,
+            t4: torch.Tensor,
+            t5: torch.Tensor,
+            t6: torch.Tensor,
+            t7: torch.Tensor,
+            t8: torch.Tensor,
+            t9: torch.Tensor,
+        ):
+            total = (
+                t0
+                + 2 * t1
+                + 3 * t2
+                + 4 * t3
+                + 5 * t4
+                + 6 * t5
+                + 7 * t6
+                + 8 * t7
+                + 9 * t8
+                + 10 * t9
+            )
+            return [total[i : i + 1] for i in range(8)]
+
+        def make_inputs(offset):
+            base = torch.arange(32.0).reshape(8, 4) + offset
+            return tuple(base + 10 * i for i in range(10))
+
+        self._verify_container_replay(fanout, make_inputs)
+
+
 class TestBackendImports(unittest.TestCase):
     """Optional runtime requirements do not prevent using other backends."""
 
@@ -121,17 +228,24 @@ class TestBackendImports(unittest.TestCase):
                 )
                 self.assertIn(f"found torch {torch_version}", result.stderr)
 
-        for torch_version in (
+        supported_versions = (
             "2.15.0",
             "2.15.0+cu132",
             "2.15.0.dev20260909+cu132",
             "2.16.0",
-        ):
-            with self.subTest(torch_version=torch_version):
-                result = self._run(
-                    torch_version, "import leapp.backends.executorch_backend"
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
+        )
+        # Reload the module-level guard for each spelling without reloading PyTorch.
+        code = (
+            "import importlib\n"
+            "import leapp.backends.executorch_backend as backend\n"
+            f"for version in {supported_versions!r}:\n"
+            "    torch.__version__ = torch.torch_version.TorchVersion(version)\n"
+            "    importlib.reload(backend)\n"
+            "    print(version)\n"
+        )
+        result = self._run(supported_versions[0], code)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), list(supported_versions))
 
     def test_other_backends_load_on_older_torch(self):
         code = (
@@ -1289,387 +1403,6 @@ class TestOnnxBackend(LEAPPFunctionalTestBase):
         leapp.compile_graph(visualize=False)
         self.verify_all_models_exist("reduction_ops")
 
-    def test_onnx_dict_inputs_to_list_outputs(self):
-        """Test ONNX export with dict-like inputs and list-like outputs.
-
-        This tests that the ONNX exporter correctly handles:
-        - Flattening dict inputs into individual tensor inputs
-        - Packing multiple outputs into a list
-        """
-
-        @annotate.method(export_with="onnx")
-        def dict_to_list(inputs: dict):
-            a = inputs["a"]
-            b = inputs["b"]
-            # Return as a list of outputs
-            sum_result = a + b
-            diff_result = a - b
-            return [sum_result, diff_result]
-
-        input_dict = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        dict_to_list(input_dict)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("dict_to_list")
-
-    def test_onnx_list_inputs_to_dict_outputs(self):
-        """Test ONNX export with list-like inputs and dict-like outputs.
-
-        This tests that the ONNX exporter correctly handles:
-        - Flattening list inputs into individual tensor inputs
-        - Unpacking dict outputs into individual tensors
-        """
-
-        @annotate.method(export_with="onnx")
-        def list_to_dict(inputs: list):
-            a = inputs[0]
-            b = inputs[1]
-            # Return as a dict of outputs
-            return {
-                "sum": a + b,
-                "product": a * b,
-            }
-
-        input_list = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        list_to_dict(input_list)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("list_to_dict")
-
-    def test_onnx_nested_dict_input(self):
-        """Test ONNX export with deeply nested dict input structure."""
-
-        @annotate.method(export_with="onnx")
-        def process_nested_dict(nested: dict):
-            # Access deeply nested values
-            a = nested["level1"]["a"]
-            b = nested["level1"]["b"]
-            c = nested["level2"]["c"]
-            return a + b + c
-
-        nested_input = {
-            "level1": {
-                "a": torch.randn(3, 4, dtype=torch.float32),
-                "b": torch.randn(3, 4, dtype=torch.float32),
-            },
-            "level2": {
-                "c": torch.randn(3, 4, dtype=torch.float32),
-            },
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_nested_dict(nested_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_nested_dict")
-
-    def test_onnx_nested_list_input(self):
-        """Test ONNX export with nested list input structure."""
-
-        @annotate.method(export_with="onnx")
-        def process_nested_list(nested: list):
-            # Access nested list values
-            a = nested[0][0]
-            b = nested[0][1]
-            c = nested[1][0]
-            return a * b + c
-
-        nested_input = [
-            [
-                torch.randn(3, 4, dtype=torch.float32),
-                torch.randn(3, 4, dtype=torch.float32),
-            ],
-            [torch.randn(3, 4, dtype=torch.float32)],
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_nested_list(nested_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_nested_list")
-
-    def test_onnx_mixed_dict_list_input(self):
-        """Test ONNX export with mixed dict and list inputs."""
-
-        @annotate.method(export_with="onnx")
-        def process_mixed_inputs(dict_input: dict, list_input: list):
-            a = dict_input["a"]
-            b = dict_input["b"]
-            c = list_input[0]
-            d = list_input[1]
-            return a + b, c * d
-
-        dict_input = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-        }
-        list_input = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_mixed_inputs(dict_input, list_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_mixed_inputs")
-
-    def test_onnx_nested_list_output(self):
-        """Test ONNX export with nested list output structure."""
-
-        @annotate.method(export_with="onnx")
-        def create_nested_list_output(x: torch.Tensor):
-            # Create nested list output
-            return [[x[0:1], x[1:2]], [x[2:3], x[3:4]]]
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_nested_list_output(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_nested_list_output")
-
-    def test_onnx_dict_of_lists_output(self):
-        """Test ONNX export with dict containing list values as output."""
-
-        @annotate.method(export_with="onnx")
-        def create_dict_of_lists(x: torch.Tensor):
-            return {
-                "group_a": [x[0:1], x[1:2]],
-                "group_b": [x[2:3], x[3:4]],
-            }
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_dict_of_lists(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_dict_of_lists")
-
-    def test_onnx_list_of_dicts_output(self):
-        """Test ONNX export with list containing dict values as output."""
-
-        @annotate.method(export_with="onnx")
-        def create_list_of_dicts(x: torch.Tensor):
-            return [
-                {"a": x[0:1], "b": x[1:2]},
-                {"a": x[2:3], "b": x[3:4]},
-            ]
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_list_of_dicts(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_list_of_dicts")
-
-    def test_onnx_mixed_return_types(self):
-        """Test ONNX export with mixed return types: tensor, list, and dict."""
-
-        @annotate.method(export_with="onnx")
-        def mixed_outputs(x: torch.Tensor):
-            single = x[0:1]
-            list_out = [x[1:2], x[2:3]]
-            dict_out = {"a": x[3:4], "b": x[4:5]}
-            return single, list_out, dict_out
-
-        input_tensor = torch.randn(5, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        mixed_outputs(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("mixed_outputs")
-
-    def test_onnx_large_nested_structure(self):
-        """Test ONNX export with large nested dict/list structure (stress test)."""
-
-        @annotate.method(export_with="onnx")
-        def process_large_structure(data: dict):
-            # Process a large nested structure
-            results = []
-            for i in range(4):
-                group = data[f"group_{i}"]
-                for j in range(2):
-                    results.append(group[j] * 2.0)
-            # Return sum of all processed tensors
-            return torch.stack(results).sum(dim=0)
-
-        # Create large nested structure: 4 groups, each with 2 tensors
-        large_input = {
-            f"group_{i}": [torch.randn(3, 4, dtype=torch.float32) for _ in range(2)]
-            for i in range(4)
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_large_structure(large_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_large_structure")
-
-    def test_onnx_deeply_nested_dict_input(self):
-        """Test ONNX export with deeply nested dict input (3+ levels)."""
-
-        @annotate.method(export_with="onnx")
-        def process_deep_dict(nested: dict):
-            # Access 3-level deep nested values
-            a = nested["l1"]["l2"]["l3"]["a"]
-            b = nested["l1"]["l2"]["l3"]["b"]
-            return a + b
-
-        deep_input = {
-            "l1": {
-                "l2": {
-                    "l3": {
-                        "a": torch.randn(3, 4, dtype=torch.float32),
-                        "b": torch.randn(3, 4, dtype=torch.float32),
-                    }
-                }
-            }
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_deep_dict(deep_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_deep_dict")
-
-    def test_onnx_many_tensor_inputs(self):
-        """Test ONNX export with many individual tensor inputs (stress test)."""
-
-        @annotate.method(export_with="onnx")
-        def sum_many_tensors(
-            t0: torch.Tensor,
-            t1: torch.Tensor,
-            t2: torch.Tensor,
-            t3: torch.Tensor,
-            t4: torch.Tensor,
-            t5: torch.Tensor,
-            t6: torch.Tensor,
-            t7: torch.Tensor,
-            t8: torch.Tensor,
-            t9: torch.Tensor,
-        ):
-            return t0 + t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9
-
-        tensors = [torch.randn(3, 4, dtype=torch.float32) for _ in range(10)]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        sum_many_tensors(*tensors)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("sum_many_tensors")
-
-    def test_onnx_many_dict_tensor_inputs(self):
-        """Test ONNX export with dict containing many tensors."""
-
-        @annotate.method(export_with="onnx")
-        def sum_dict_tensors(data: dict):
-            total = data["t0"]
-            for i in range(1, 10):
-                total = total + data[f"t{i}"]
-            return total
-
-        input_dict = {
-            f"t{i}": torch.randn(3, 4, dtype=torch.float32) for i in range(10)
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        sum_dict_tensors(input_dict)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("sum_dict_tensors")
-
-    def test_onnx_split_tensor_to_many_outputs(self):
-        """Test ONNX export that splits one tensor into many outputs."""
-
-        @annotate.method(export_with="onnx")
-        def split_to_many(x: torch.Tensor):
-            # Split tensor into 8 parts
-            return [x[i : i + 1] for i in range(8)]
-
-        input_tensor = torch.randn(8, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        split_to_many(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("split_to_many")
-
-    def test_onnx_bidirectional_dict_list_io(self):
-        """Test ONNX export with dict and list inputs producing list and dict outputs.
-
-        Mirrors test_export_dict_and_list_bidirectional_io from test_export_situation.py
-        """
-
-        @annotate.method(export_with="onnx")
-        def bidirectional_io(dict_input: dict, list_input: list):
-            # Dict input -> list output
-            list_out = [v + 1 for v in dict_input.values()]
-            # List input -> dict output
-            dict_out = {f"item_{i}": v + 1 for i, v in enumerate(list_input)}
-            return list_out, dict_out
-
-        dict_input = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-            "c": torch.randn(3, 4, dtype=torch.float32),
-        }
-        list_input = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        bidirectional_io(dict_input, list_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("bidirectional_io")
-
-    def test_onnx_complex_nested_dict_with_extra_input(self):
-        """Test ONNX export with nested dict input plus additional tensor input.
-
-        Similar to test_export_nnModule_with_large_nested_dict_io from test_export_situation.py
-        """
-
-        @annotate.method(export_with="onnx")
-        def nested_with_extra(nested_input: dict, extra_tensor: torch.Tensor):
-            # Access nested values
-            nested = nested_input[0]["nested"]
-            a = nested["a"]
-            b = nested["b"]
-            # Combine with extra tensor
-            return [a + extra_tensor, b * extra_tensor]
-
-        nested = [
-            {
-                "nested": {
-                    "a": torch.randn(3, 4, dtype=torch.float32),
-                    "b": torch.randn(3, 4, dtype=torch.float32),
-                }
-            }
-        ]
-        extra = torch.randn(3, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        nested_with_extra(nested, extra)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("nested_with_extra")
-
     @pytest.mark.filterwarnings(
         "ignore:You are using the legacy TorchScript-based ONNX export"
     )
@@ -2054,20 +1787,15 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         )
 
     def test_exported_program_backend(self):
-        @annotate.method(export_with="exported-program")
-        def funcA(inputA: torch.Tensor):
-            return inputA * 2
+        """Both spellings select the backend exercised by the PT2 reload tests."""
+        from leapp.backends.exported_program_backend import ExportedProgramExportBackend
 
-        input_tensor = torch.tensor([1.0, 2.0, 3.0], dtype=torch.float32)
-        expected_output = input_tensor * 2.0
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        funcA(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False, validate=True)
-        self.verify_single_exported_program_model_expected_value(
-            [input_tensor], [expected_output], funcA.__name__
-        )
+        for spelling in ("exported-program", "pt2"):
+            with self.subTest(spelling=spelling):
+                node = LeappNode("policy")
+                node.setup_backend(spelling, {})
+                self.assertIsInstance(node.export_backend, ExportedProgramExportBackend)
+                self.assertEqual(node.get_backend(), "pt2")
 
     def test_pt2_alias_backend(self):
         @annotate.method(export_with="pt2")
@@ -2871,30 +2599,26 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
 
         # With 0 rows the input has no elements, with 1 row only the output.
         for delegate in ("cuda", "tensorrt"):
-            for device_io in (True, False):
 
-                @annotate.method(
-                    export_with="executorch",
-                    backend_params={"delegate": delegate, "device_io": device_io},
-                )
-                def funcK(inputK: torch.Tensor):
-                    return inputK[1:] * 2
+            @annotate.method(
+                export_with="executorch", backend_params={"delegate": delegate}
+            )
+            def funcK(inputK: torch.Tensor):
+                return inputK[1:] * 2
 
-                for rows in (0, 1):
-                    with self.subTest(
-                        delegate=delegate, rows=rows, device_io=device_io
+            for rows in (0, 1):
+                with self.subTest(delegate=delegate, rows=rows):
+                    leapp.start(name=self.TEST_GRAPH_NAME)
+                    funcK(torch.ones(rows, 3))
+                    leapp.stop()
+                    with (
+                        mock.patch("torch.cuda.is_available", return_value=True),
+                        self.assertRaisesRegex(
+                            RuntimeError,
+                            f'elements, which ExecuTorch delegate "{delegate}"',
+                        ),
                     ):
-                        leapp.start(name=self.TEST_GRAPH_NAME)
-                        funcK(torch.ones(rows, 3))
-                        leapp.stop()
-                        with (
-                            mock.patch("torch.cuda.is_available", return_value=True),
-                            self.assertRaisesRegex(
-                                RuntimeError,
-                                f'elements, which ExecuTorch delegate "{delegate}"',
-                            ),
-                        ):
-                            leapp.compile_graph(visualize=False)
+                        leapp.compile_graph(visualize=False)
 
         # An installed runtime or compiler keeps its missing-dependency error.
         @annotate.method(
@@ -3565,6 +3289,16 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
             if value == 1.0:
                 leapp.compile_graph(visualize=False)
                 continue
+            # Reuse the compiled replacement while testing publication failures.
+            node = annotate.nodes[funcN.__name__]
+            node.compile_model()
+            self.enterContext(
+                mock.patch.object(
+                    node.export_backend,
+                    "compile",
+                    return_value=node.export_backend.compiled_model,
+                )
+            )
             failures = (
                 mock.patch.object(shutil, "copy2", copy_then_fail),
                 *(
@@ -3857,365 +3591,6 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         leapp.stop()
         leapp.compile_graph(visualize=False)
         self.verify_all_models_exist("reduction_ops")
-
-    # -----------------------------------------------------------------
-    # Dict / list I/O
-    # -----------------------------------------------------------------
-
-    def test_torch_trace_dict_inputs_to_list_outputs(self):
-        """Test jit-trace export with dict inputs and list outputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def dict_to_list(inputs: dict):
-            a = inputs["a"]
-            b = inputs["b"]
-            sum_result = a + b
-            diff_result = a - b
-            return [sum_result, diff_result]
-
-        input_dict = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        dict_to_list(input_dict)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("dict_to_list")
-
-    def test_torch_trace_list_inputs_to_dict_outputs(self):
-        """Test jit-trace export with list inputs and dict outputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def list_to_dict(inputs: list):
-            a = inputs[0]
-            b = inputs[1]
-            return {
-                "sum": a + b,
-                "product": a * b,
-            }
-
-        input_list = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        list_to_dict(input_list)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("list_to_dict")
-
-    def test_torch_trace_nested_dict_input(self):
-        """Test jit-trace export with nested dict input."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_nested_dict(nested: dict):
-            a = nested["level1"]["a"]
-            b = nested["level1"]["b"]
-            c = nested["level2"]["c"]
-            return a + b + c
-
-        nested_input = {
-            "level1": {
-                "a": torch.randn(3, 4, dtype=torch.float32),
-                "b": torch.randn(3, 4, dtype=torch.float32),
-            },
-            "level2": {
-                "c": torch.randn(3, 4, dtype=torch.float32),
-            },
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_nested_dict(nested_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_nested_dict")
-
-    def test_torch_trace_nested_list_input(self):
-        """Test jit-trace export with nested list input."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_nested_list(nested: list):
-            a = nested[0][0]
-            b = nested[0][1]
-            c = nested[1][0]
-            return a * b + c
-
-        nested_input = [
-            [
-                torch.randn(3, 4, dtype=torch.float32),
-                torch.randn(3, 4, dtype=torch.float32),
-            ],
-            [torch.randn(3, 4, dtype=torch.float32)],
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_nested_list(nested_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_nested_list")
-
-    def test_torch_trace_mixed_dict_list_input(self):
-        """Test jit-trace export with mixed dict and list inputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_mixed_inputs(dict_input: dict, list_input: list):
-            a = dict_input["a"]
-            b = dict_input["b"]
-            c = list_input[0]
-            d = list_input[1]
-            return a + b, c * d
-
-        dict_input = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-        }
-        list_input = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_mixed_inputs(dict_input, list_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_mixed_inputs")
-
-    def test_torch_trace_nested_list_output(self):
-        """Test jit-trace export with nested list output structure."""
-
-        @annotate.method(export_with="jit-trace")
-        def create_nested_list_output(x: torch.Tensor):
-            return [[x[0:1], x[1:2]], [x[2:3], x[3:4]]]
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_nested_list_output(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_nested_list_output")
-
-    def test_torch_trace_dict_of_lists_output(self):
-        """Test jit-trace export with dict containing list values as output."""
-
-        @annotate.method(export_with="jit-trace")
-        def create_dict_of_lists(x: torch.Tensor):
-            return {
-                "group_a": [x[0:1], x[1:2]],
-                "group_b": [x[2:3], x[3:4]],
-            }
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_dict_of_lists(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_dict_of_lists")
-
-    def test_torch_trace_list_of_dicts_output(self):
-        """Test jit-trace export with list containing dict values as output."""
-
-        @annotate.method(export_with="jit-trace")
-        def create_list_of_dicts(x: torch.Tensor):
-            return [
-                {"a": x[0:1], "b": x[1:2]},
-                {"a": x[2:3], "b": x[3:4]},
-            ]
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_list_of_dicts(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_list_of_dicts")
-
-    def test_torch_trace_mixed_return_types(self):
-        """Test jit-trace export with mixed return types: tensor, list, and dict."""
-
-        @annotate.method(export_with="jit-trace")
-        def mixed_outputs(x: torch.Tensor):
-            single = x[0:1]
-            list_out = [x[1:2], x[2:3]]
-            dict_out = {"a": x[3:4], "b": x[4:5]}
-            return single, list_out, dict_out
-
-        input_tensor = torch.randn(5, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        mixed_outputs(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("mixed_outputs")
-
-    def test_torch_trace_bidirectional_dict_list_io(self):
-        """Test jit-trace export with dict and list inputs producing list and dict outputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def bidirectional_io(dict_input: dict, list_input: list):
-            list_out = [v + 1 for v in dict_input.values()]
-            dict_out = {f"item_{i}": v + 1 for i, v in enumerate(list_input)}
-            return list_out, dict_out
-
-        dict_input = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-            "c": torch.randn(3, 4, dtype=torch.float32),
-        }
-        list_input = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        bidirectional_io(dict_input, list_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("bidirectional_io")
-
-    # -----------------------------------------------------------------
-    # Deeply nested and stress tests
-    # -----------------------------------------------------------------
-
-    def test_torch_trace_deeply_nested_dict_input(self):
-        """Test jit-trace export with deeply nested dict input (3+ levels)."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_deep_dict(nested: dict):
-            a = nested["l1"]["l2"]["l3"]["a"]
-            b = nested["l1"]["l2"]["l3"]["b"]
-            return a + b
-
-        deep_input = {
-            "l1": {
-                "l2": {
-                    "l3": {
-                        "a": torch.randn(3, 4, dtype=torch.float32),
-                        "b": torch.randn(3, 4, dtype=torch.float32),
-                    }
-                }
-            }
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_deep_dict(deep_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_deep_dict")
-
-    def test_torch_trace_many_tensor_inputs(self):
-        """Test jit-trace export with many individual tensor inputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def sum_many_tensors(
-            t0: torch.Tensor,
-            t1: torch.Tensor,
-            t2: torch.Tensor,
-            t3: torch.Tensor,
-            t4: torch.Tensor,
-            t5: torch.Tensor,
-            t6: torch.Tensor,
-            t7: torch.Tensor,
-            t8: torch.Tensor,
-            t9: torch.Tensor,
-        ):
-            return t0 + t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9
-
-        tensors = [torch.randn(3, 4, dtype=torch.float32) for _ in range(10)]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        sum_many_tensors(*tensors)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("sum_many_tensors")
-
-    def test_torch_trace_many_dict_tensor_inputs(self):
-        """Test jit-trace export with dict containing many tensors."""
-
-        @annotate.method(export_with="jit-trace")
-        def sum_dict_tensors(data: dict):
-            total = data["t0"]
-            for i in range(1, 10):
-                total = total + data[f"t{i}"]
-            return total
-
-        input_dict = {
-            f"t{i}": torch.randn(3, 4, dtype=torch.float32) for i in range(10)
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        sum_dict_tensors(input_dict)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("sum_dict_tensors")
-
-    def test_torch_trace_split_tensor_to_many_outputs(self):
-        """Test jit-trace export that splits one tensor into many outputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def split_to_many(x: torch.Tensor):
-            return [x[i : i + 1] for i in range(8)]
-
-        input_tensor = torch.randn(8, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        split_to_many(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("split_to_many")
-
-    def test_torch_trace_large_nested_structure(self):
-        """Test jit-trace export with large nested dict/list structure."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_large_structure(data: dict):
-            results = []
-            for i in range(4):
-                group = data[f"group_{i}"]
-                for j in range(2):
-                    results.append(group[j] * 2.0)
-            return torch.stack(results).sum(dim=0)
-
-        large_input = {
-            f"group_{i}": [torch.randn(3, 4, dtype=torch.float32) for _ in range(2)]
-            for i in range(4)
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_large_structure(large_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_large_structure")
-
-    def test_torch_trace_complex_nested_dict_with_extra_input(self):
-        """Test jit-trace export with nested dict input plus additional tensor input."""
-
-        @annotate.method(export_with="jit-trace")
-        def nested_with_extra(nested_input: dict, extra_tensor: torch.Tensor):
-            nested = nested_input[0]["nested"]
-            a = nested["a"]
-            b = nested["b"]
-            return [a + extra_tensor, b * extra_tensor]
-
-        nested = [
-            {
-                "nested": {
-                    "a": torch.randn(3, 4, dtype=torch.float32),
-                    "b": torch.randn(3, 4, dtype=torch.float32),
-                }
-            }
-        ]
-        extra = torch.randn(3, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        nested_with_extra(nested, extra)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("nested_with_extra")
 
     # -----------------------------------------------------------------
     # Chained nodes

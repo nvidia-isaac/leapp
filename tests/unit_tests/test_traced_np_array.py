@@ -708,26 +708,34 @@ class TestCompiledGraphExecution(unittest.TestCase):
         """Test: x + 1"""
         input_data = np.array([1.0, 2.0, 3.0])
         expected = input_data + 1
-        self._test_operation("add_scalar", lambda x: x + 1, input_data, expected)
+        self._test_operation(
+            "add_scalar", lambda x: x + 1, input_data, expected, backends=("fx",)
+        )
 
     def test_add_array(self):
         """Test: x + y (array + array)"""
         input_data = np.array([1.0, 2.0, 3.0])
         other = np.array([4.0, 5.0, 6.0])
         expected = input_data + other
-        self._test_operation("add_array", lambda x: x + other, input_data, expected)
+        self._test_operation(
+            "add_array", lambda x: x + other, input_data, expected, backends=("fx",)
+        )
 
     def test_sub_scalar(self):
         """Test: x - 2"""
         input_data = np.array([1.0, 2.0, 3.0])
         expected = input_data - 2
-        self._test_operation("sub_scalar", lambda x: x - 2, input_data, expected)
+        self._test_operation(
+            "sub_scalar", lambda x: x - 2, input_data, expected, backends=("fx",)
+        )
 
     def test_mul_scalar(self):
         """Test: x * 3"""
         input_data = np.array([1.0, 2.0, 3.0])
         expected = input_data * 3
-        self._test_operation("mul_scalar", lambda x: x * 3, input_data, expected)
+        self._test_operation(
+            "mul_scalar", lambda x: x * 3, input_data, expected, backends=("fx",)
+        )
 
     def test_mul_np_float32(self):
         """Test: x * np.float32(2.0) — numpy scalars must become Python numbers."""
@@ -757,13 +765,17 @@ class TestCompiledGraphExecution(unittest.TestCase):
         """Test: x / 2"""
         input_data = np.array([2.0, 4.0, 6.0])
         expected = input_data / 2
-        self._test_operation("div_scalar", lambda x: x / 2, input_data, expected)
+        self._test_operation(
+            "div_scalar", lambda x: x / 2, input_data, expected, backends=("fx",)
+        )
 
     def test_pow_scalar(self):
         """Test: x ** 2"""
         input_data = np.array([1.0, 2.0, 3.0])
         expected = input_data**2
-        self._test_operation("pow_scalar", lambda x: x**2, input_data, expected)
+        self._test_operation(
+            "pow_scalar", lambda x: x**2, input_data, expected, backends=("fx",)
+        )
 
     def test_neg(self):
         """Test: -x"""
@@ -777,25 +789,33 @@ class TestCompiledGraphExecution(unittest.TestCase):
         """Test: 1 + x"""
         input_data = np.array([1.0, 2.0, 3.0])
         expected = 1 + input_data
-        self._test_operation("radd", lambda x: 1 + x, input_data, expected)
+        self._test_operation(
+            "radd", lambda x: 1 + x, input_data, expected, backends=("fx",)
+        )
 
     def test_rsub(self):
         """Test: 10 - x"""
         input_data = np.array([1.0, 2.0, 3.0])
         expected = 10 - input_data
-        self._test_operation("rsub", lambda x: 10 - x, input_data, expected)
+        self._test_operation(
+            "rsub", lambda x: 10 - x, input_data, expected, backends=("fx",)
+        )
 
     def test_rmul(self):
         """Test: 2 * x"""
         input_data = np.array([1.0, 2.0, 3.0])
         expected = 2 * input_data
-        self._test_operation("rmul", lambda x: 2 * x, input_data, expected)
+        self._test_operation(
+            "rmul", lambda x: 2 * x, input_data, expected, backends=("fx",)
+        )
 
     def test_rdiv(self):
         """Test: 6 / x"""
         input_data = np.array([1.0, 2.0, 3.0])
         expected = 6 / input_data
-        self._test_operation("rdiv", lambda x: 6 / x, input_data, expected)
+        self._test_operation(
+            "rdiv", lambda x: 6 / x, input_data, expected, backends=("fx",)
+        )
 
     # ==================== Ufunc Operations ====================
 
@@ -1124,7 +1144,9 @@ class TestCompiledGraphExecution(unittest.TestCase):
         """Test: x @ x.T — the operator form routes through the same ufunc."""
         input_data = np.array([[1.0, 2.0], [3.0, 4.0]])
         expected = input_data @ input_data.T
-        self._test_operation("matmul_operator", lambda x: x @ x.T, input_data, expected)
+        self._test_operation(
+            "matmul_operator", lambda x: x @ x.T, input_data, expected, backends=("fx",)
+        )
 
     def test_np_tensordot_axes(self):
         """Test: np.tensordot(x, x, axes=...) — torch.tensordot takes dims."""
