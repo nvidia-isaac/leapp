@@ -404,13 +404,17 @@ impl BackendPlugin for Model {
         let prepared = self.prepared.as_mut().context("unprepared ONNX model")?;
         let api = prepared.api;
         for (position, descriptor) in outputs {
-            let addr = descriptor.data as usize + descriptor.byte_offset as usize;
+            let key = (
+                descriptor.data as usize + descriptor.byte_offset as usize,
+                descriptor.device.device_type,
+                descriptor.device.device_id,
+            );
             let hit = prepared.cached_outputs[*position]
                 .as_ref()
-                .is_some_and(|(cached_addr, _)| *cached_addr == addr);
+                .is_some_and(|(cached_key, _)| *cached_key == key);
             if !hit {
                 let value = unsafe { borrowed_value(descriptor) }?;
-                prepared.cached_outputs[*position] = Some((addr, value));
+                prepared.cached_outputs[*position] = Some((key, value));
             }
         }
         let output_values_guard = OutputValues {
@@ -706,7 +710,7 @@ struct Prepared {
     inputs: Vec<*const ort::sys::OrtValue>,
     outputs: Vec<*mut ort::sys::OrtValue>,
     cached_inputs: Vec<Option<(usize, *mut ort::sys::OrtValue)>>,
-    cached_outputs: Vec<Option<(usize, DynValue)>>,
+    cached_outputs: Vec<Option<((usize, i32, i32), DynValue)>>,
     api: &'static ort::sys::OrtApi,
 }
 
@@ -715,7 +719,8 @@ impl Drop for Prepared {
         for cached in self.cached_inputs.drain(..) {
             if let Some((_, ptr)) = cached {
                 // SAFETY: all cached OrtValues were created by CreateTensorWithDataAsOrtValue
-                // and are exclusively owned by this Prepared workspace.
+                // and are exclusively owned by this Prepared workspace. ReleaseValue frees only
+                // the OrtValue metadata wrapper and never dereferences the borrowed data pointer.
                 unsafe { (self.api.ReleaseValue)(ptr) };
             }
         }
