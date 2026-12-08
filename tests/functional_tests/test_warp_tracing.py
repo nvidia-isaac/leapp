@@ -276,6 +276,7 @@ class TestWarpOp(WarpTestCase, LEAPPFunctionalTestBase):
         self.verify_node_io(node, inputs=1, outputs=1)
         self.assertEqual(len(node.warp_segments), 1)
         self.verify_all_models_exist("node_a")
+        self._assert_exported_warp_segments("node_a", 1)
 
     def test_cuda_warp_to_torch_to_warp_in_one_node(self):
         node = self._run_warp_to_torch_to_warp_node(self.DEVICE)

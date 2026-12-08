@@ -31,7 +31,7 @@ from leapp.leapp_graph.datatypes import is_traced_type
 from leapp.backends.export_backend import NoneExportBackend
 from leapp.leapp_graph.custom_operator_registry import prepare_and_validate
 from leapp.leapp_graph.custom_operator_registry.warp_operator.bundle import (
-    iter_warp_segments_from_graph,
+    iter_warp_runner_nodes,
 )
 from leapp.utils.logging import _get_logger
 from leapp.utils.shape_contracts import (
@@ -183,7 +183,8 @@ class LeappNode:
             "md5sum": self.md5sum,
             "sha256sum": self.sha256sum,
             "backend": self.get_backend(),
-            "warp_segments": len(iter_warp_segments_from_graph(self.graph))
+            # Count by op target: functionalization drops LEAPP node metadata.
+            "warp_segments": len(iter_warp_runner_nodes(self.graph))
             if hasattr(self, "graph")
             else 0,
         }

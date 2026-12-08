@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 import warp as wp
+import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _WARP_BUILD_SCRIPT = _REPO_ROOT / "scripts" / "leapp-build-warp-runtime"
@@ -152,6 +153,20 @@ class WarpTestCase(unittest.TestCase):
             all(segment.apic_graph is not None for segment in node.warp_segments)
         )
         self.verify_all_models_exist(self.NODE_NAME)
+        self._assert_exported_warp_segments(self.NODE_NAME, expected_segments)
+
+    def _assert_exported_warp_segments(self, node_name, expected_segments):
+        """The YAML counts the runners embedded in the exported model.
+
+        Functionalization rebuilds the graph and drops LEAPP node metadata,
+        so a metadata-based count reported 0 for embedded segments.
+        """
+        yaml_path = Path(self.TEST_GRAPH_NAME) / f"{self.TEST_GRAPH_NAME}.yaml"
+        config = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            config["models"][node_name]["parameters"]["warp_segments"],
+            expected_segments,
+        )
 
     class kernels:
         @wp.kernel
