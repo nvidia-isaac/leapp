@@ -219,6 +219,9 @@ dimensions that has:
   see :ref:`export-variable-sizes`;
 * an ``executorch`` node that the delegate cannot export for its full size
   range. Use another delegate or backend for that node;
+* ``export_with="onnx-torchscript"`` and a NumPy function that reads a
+  variable size, such as ``np.sort`` along that dimension. This exporter fixes
+  the size to the captured value. Use ``onnx-dynamo`` or ``pt2``;
 * a Warp input or output when exporting a model. Variable-size Warp kernel
   export is not supported yet;
 * an indexed assignment (``y[:, 0] = value``, ``y[mask] = value``) or
