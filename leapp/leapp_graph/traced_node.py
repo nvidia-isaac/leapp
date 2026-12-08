@@ -776,7 +776,7 @@ class TracedTensorNode(LeappNode):
         )
 
         # After pruning, record which Warp-segment outputs survived (are actually
-        # used) as a binary mask on the segment marker node's metadata.
+        # used) as a binary mask in each runner's runtime_metadata argument.
         self._stamp_warp_used_output_masks()
 
         # Check if graph already has an output node

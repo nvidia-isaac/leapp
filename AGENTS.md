@@ -348,6 +348,19 @@ User-facing integration recipes belong here, not in this file.
   such as `wp.map` reach covered APIs without wrappers. Segment
   lifecycle stays in `warp/session.py`, `warp_op.py`, and
   `warp/warp_segment.py`.
+- When a node records an in-place write or autocast, `functionalize_graph`
+  rebuilds its FX graph in place from `torch.export`. Placeholders keep their
+  names; every other node is replaced and renamed, LEAPP `node.meta` keys are
+  dropped, and constants become `_leapp_lifted_N`. A common trigger is a Warp
+  input from `wp.from_torch`, whose runner output writes back into the Torch
+  tensor. Treat node metadata, saved `fx.Node`/`Proxy` references, node names
+  and constant names as trace-time handles only. Code that runs after
+  `build_graph_module` (pruning, export backends, validation, YAML) must
+  identify nodes by op target and arguments, as `iter_warp_runner_nodes` does,
+  and anything the exported model needs must be an op argument. A metadata
+  check after the rebuild sees nothing; confirm whether the rebuild also
+  removes the hazard (as for `leapp_numpy_size`) or the check must move.
+  Cover such changes with a node that triggers the rebuild.
 - Do not invent graph edges for data a node did not publish. Clearing
   `output_port` is the correct default after a transforming op.
 - Conventional commits (`feat`, `fix`, `docs`, `chore`, …). Do not bump
