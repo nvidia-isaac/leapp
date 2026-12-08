@@ -137,6 +137,15 @@ impl Model {
             .map_err(ort::Error::<()>::from)?
             .with_independent_thread_pool()
             .map_err(ort::Error::<()>::from)?;
+        if let Some(threads) = std::env::var("LEAPP_ORT_INTRA_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+        {
+            builder = builder
+                .with_intra_threads(threads)
+                .map_err(ort::Error::<()>::from)?;
+        }
         if let MemoryLocation::Cuda { device_id } = location {
             let mut providers = Vec::new();
             if let Some(parameters) = tensorrt {
@@ -365,6 +374,7 @@ impl BackendPlugin for Model {
                 .collect::<Result<Vec<_>>>()?;
             let run_options = ort::session::RunOptions::new()?;
             let count = inputs.len();
+            let output_count = outputs.len();
             let name_ptrs = names.iter().map(|n| n.as_ptr()).collect();
             let inputs: Vec<_> = values[..count].iter().map(|v| v.ptr()).collect();
             let outputs: Vec<_> = values[count..].iter_mut().map(|v| v.ptr_mut()).collect();
@@ -376,6 +386,9 @@ impl BackendPlugin for Model {
                 name_ptrs,
                 inputs,
                 outputs,
+                cached_inputs: vec![None; count],
+                cached_outputs: (0..output_count).map(|_| None).collect(),
+                api: ort::api(),
             })
         };
         self.prepared = Some(prepare()?);
@@ -389,54 +402,72 @@ impl BackendPlugin for Model {
         outputs: &[(usize, DLTensor)],
     ) -> Result<()> {
         let prepared = self.prepared.as_mut().context("unprepared ONNX model")?;
-        let api = ort::api();
-        let output_values = outputs
-            .iter()
-            .map(|output| unsafe { borrowed_value(&output.1) })
-            .collect::<Result<Vec<_>>>()?;
+        let api = prepared.api;
+        for (position, descriptor) in outputs {
+            let addr = descriptor.data as usize + descriptor.byte_offset as usize;
+            let hit = prepared.cached_outputs[*position]
+                .as_ref()
+                .is_some_and(|(cached_addr, _)| *cached_addr == addr);
+            if !hit {
+                let value = unsafe { borrowed_value(descriptor) }?;
+                prepared.cached_outputs[*position] = Some((addr, value));
+            }
+        }
         let output_values_guard = OutputValues {
             pointers: &mut prepared.outputs,
             owners: &prepared.values[prepared.inputs.len()..],
             bindings: outputs,
         };
-        for (output, value) in outputs.iter().zip(&output_values) {
-            output_values_guard.pointers[output.0] = value.ptr().cast_mut();
+        for &(position, _) in outputs {
+            let value = &prepared.cached_outputs[position].as_ref().unwrap().1;
+            output_values_guard.pointers[position] = value.ptr().cast_mut();
         }
-        // Reuse the pointer array, but release all caller-backed handles on return.
-        let mut values = InputValues {
+        // Reuse cached OrtValue wrappers when caller input addresses stay stable
+        // (e.g. coalesced slabs or pre-allocated RT tensors).
+        let values = InputValues {
             pointers: &mut prepared.inputs,
             owners: &prepared.values,
             routes,
-            initialized: 0,
-            api,
         };
-        // Drop this guard before the wrappers, including on failure or unwind.
+        // Drop this guard before restoring pointers, including on failure or unwind.
         let mut completion = Completion::new(self.loaded.location)?;
         for &InputRoute { position, boundary } in routes {
             let metadata = &prepared.input_metadata[position];
             let descriptor = inputs[boundary].1.descriptor();
-            let mut raw = ptr::null_mut();
-            // Boundary validation checked this run's shape, dtype, contiguous layout
-            // and device. Only immutable model metadata survives between calls.
-            unsafe {
-                ort::Error::result_from_status((api.CreateTensorWithDataAsOrtValue)(
-                    metadata.info.ptr(),
-                    descriptor
-                        .data
-                        .cast::<u8>()
-                        .wrapping_add(descriptor.byte_offset as usize)
-                        .cast(),
-                    metadata.bytes,
-                    metadata.shape.as_ptr(),
-                    metadata.shape.len(),
-                    metadata.dtype,
-                    &mut raw,
-                ))?;
-            }
-            values.pointers[position] = NonNull::new(raw)
-                .context("ORT returned null borrowed tensor")?
-                .as_ptr();
-            values.initialized += 1;
+            let addr = descriptor.data as usize + descriptor.byte_offset as usize;
+            let raw = match prepared.cached_inputs[position] {
+                Some((cached_addr, ptr)) if cached_addr == addr => ptr,
+                old => {
+                    if let Some((_, old_ptr)) = old {
+                        unsafe { (api.ReleaseValue)(old_ptr) };
+                        prepared.cached_inputs[position] = None;
+                    }
+                    let mut raw = ptr::null_mut();
+                    // Boundary validation checked this run's shape, dtype, contiguous layout
+                    // and device. Only immutable model metadata survives between calls.
+                    unsafe {
+                        ort::Error::result_from_status((api.CreateTensorWithDataAsOrtValue)(
+                            metadata.info.ptr(),
+                            descriptor
+                                .data
+                                .cast::<u8>()
+                                .wrapping_add(descriptor.byte_offset as usize)
+                                .cast(),
+                            metadata.bytes,
+                            metadata.shape.as_ptr(),
+                            metadata.shape.len(),
+                            metadata.dtype,
+                            &mut raw,
+                        ))?;
+                    }
+                    let ptr = NonNull::new(raw)
+                        .context("ORT returned null borrowed tensor")?
+                        .as_ptr();
+                    prepared.cached_inputs[position] = Some((addr, ptr));
+                    ptr
+                }
+            };
+            values.pointers[position] = raw;
         }
         // Same entry point and lifetime handling for CPU and CUDA tensors.
         let result = unsafe {
@@ -674,6 +705,21 @@ struct Prepared {
     name_ptrs: Vec<*const c_char>,
     inputs: Vec<*const ort::sys::OrtValue>,
     outputs: Vec<*mut ort::sys::OrtValue>,
+    cached_inputs: Vec<Option<(usize, *mut ort::sys::OrtValue)>>,
+    cached_outputs: Vec<Option<(usize, DynValue)>>,
+    api: &'static ort::sys::OrtApi,
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        for cached in self.cached_inputs.drain(..) {
+            if let Some((_, ptr)) = cached {
+                // SAFETY: all cached OrtValues were created by CreateTensorWithDataAsOrtValue
+                // and are exclusively owned by this Prepared workspace.
+                unsafe { (self.api.ReleaseValue)(ptr) };
+            }
+        }
+    }
 }
 
 struct InputMetadata {
@@ -699,16 +745,11 @@ struct InputValues<'a> {
     pointers: &'a mut [*const ort::sys::OrtValue],
     owners: &'a [DynValue],
     routes: &'a [InputRoute],
-    initialized: usize,
-    api: &'static ort::sys::OrtApi,
 }
 
 impl Drop for InputValues<'_> {
     fn drop(&mut self) {
-        for &InputRoute { position, .. } in &self.routes[..self.initialized] {
-            // SAFETY: only successfully created caller-backed wrappers are released;
-            // completion drained all work. Forwarded inputs keep their prepared wrappers.
-            unsafe { (self.api.ReleaseValue)(self.pointers[position].cast_mut()) };
+        for &InputRoute { position, .. } in self.routes {
             self.pointers[position] = self.owners[position].ptr();
         }
     }
