@@ -73,6 +73,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BundleError", m.py().get_type::<BundleError>())?;
     m.add("RuntimeError", m.py().get_type::<RuntimeError>())?;
     m.add_class::<bundle::PyBundle>()?;
+    let pack_string = wrap_pyfunction!(bundle::pack_string, m)?;
+    pack_string.setattr("__module__", "lrt")?;
+    m.add_function(pack_string)?;
     m.add_class::<bundle::PortRef>()?;
     m.add_class::<bundle::PortSpec>()?;
     m.add_class::<bundle::MetadataMapping>()?;

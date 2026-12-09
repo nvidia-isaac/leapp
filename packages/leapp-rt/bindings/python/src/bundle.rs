@@ -4,7 +4,7 @@
 use lrt::{Bundle, Metadata, MetadataValue};
 use pyo3::{
     prelude::*,
-    types::{PyDict, PyList},
+    types::{PyByteArray, PyDict, PyList},
 };
 use std::path::PathBuf;
 
@@ -117,6 +117,25 @@ fn spec(py: Python<'_>, v: Option<&lrt::PortSpec>) -> PyResult<Option<PortSpec>>
 #[pyclass(name = "Bundle", frozen, module = "lrt")]
 pub struct PyBundle {
     pub inner: Bundle,
+}
+
+/// Pack a string into an owned CPU uint8 array for a fixed public input port.
+#[pyfunction]
+pub fn pack_string<'py>(
+    py: Python<'py>,
+    bundle: &PyBundle,
+    port: &str,
+    text: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let packed = lrt::pack_string(&bundle.inner, port, text)
+        .map_err(|error| super::execution_error(py, error))?;
+    let bytes = PyByteArray::new_with(py, packed.as_bytes().len(), |buffer| {
+        buffer.copy_from_slice(packed.as_bytes());
+        Ok(())
+    })?;
+    py.import("numpy")?
+        .call_method1("frombuffer", (bytes, "uint8"))?
+        .call_method1("reshape", (1, -1))
 }
 
 #[pymethods]

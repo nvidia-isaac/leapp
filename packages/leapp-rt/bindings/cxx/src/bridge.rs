@@ -135,6 +135,13 @@ pub mod ffi {
 
         fn bundle_new() -> Box<BundleHandle>;
 
+        fn bundle_pack_string(
+            bundle: &BundleHandle,
+            port: &[u8],
+            text: &[u8],
+            bytes: &mut Vec<u8>,
+        ) -> StatusData;
+
         fn bundle_open(path: &[u8], output: &mut BundleHandle) -> StatusData;
 
         fn bundle_path(bundle: &BundleHandle) -> Vec<u8>;

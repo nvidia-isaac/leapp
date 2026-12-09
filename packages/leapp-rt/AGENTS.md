@@ -264,6 +264,7 @@ loads for GPU work, transfers, pinned allocations, or supplied streams.
 ## DLPack ABI maintenance
 
 See `src/dlpack.rs` and the wrapper methods for ownership contracts.
+Keep scalar string packing in `src/text.rs` and keep session execution tensor-only.
 Keep the pinned upstream v1.0 header at
 `src/dlpack/include/dlpack/dlpack.h` unmodified:
 https://github.com/dmlc/dlpack/blob/v1.0/include/dlpack/dlpack.h

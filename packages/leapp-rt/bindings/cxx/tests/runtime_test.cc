@@ -130,6 +130,17 @@ void Expect(const lrt::ManagedTensor& tensor, float value) {
   CHECK(Values(tensor) == std::vector<float>(4, value));
 }
 
+void StringPacking(const std::filesystem::path& fixtures) {
+  auto session = Open(fixtures, "text");
+  lrt::ManagedTensor packed;
+  Ok(lrt::PackString(session.bundle(), "text/input", "é", &packed));
+  lrt::RunResult result;
+  Ok(session.Run({{"text/input", &packed->dl_tensor}}, &result));
+  lrt::ManagedTensor output;
+  Ok(result.GetTensor("text/output", &output));
+  CHECK(std::memcmp(output->dl_tensor.data, packed->dl_tensor.data, 13) == 0);
+}
+
 void OutputBuffers(const std::filesystem::path& fixtures) {
   auto session = Open(fixtures, "feedback");
   auto first = Step(session);
@@ -434,6 +445,7 @@ int main(int argc, char** argv) {
   static_assert(!std::is_copy_constructible_v<lrt::ManagedTensor>);
   CHECK(argc == 3);
   const std::filesystem::path fixtures = argv[1];
+  StringPacking(fixtures);
   DefaultEngine(fixtures, false);
   OutputBuffers(fixtures);
   FeedbackAndLifetimes(fixtures);

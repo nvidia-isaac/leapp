@@ -659,3 +659,11 @@ def test_batch_waits_for_each_producer_stream_even_on_import_error(fail):
         assert all(event.query() for event in done[:count])
         gc.collect()
         assert released == [True] * count
+
+
+def test_pack_string():
+    with open_session("text") as session:
+        packed = lr.pack_string(session.bundle(), "text/input", "é")
+        assert packed.shape == (1, 13) and packed.dtype == np.uint8
+        output = session.run({"text/input": packed})["text/output"]
+        np.testing.assert_array_equal(np.from_dlpack(output), packed)

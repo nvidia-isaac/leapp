@@ -5,6 +5,9 @@ from os import PathLike
 from typing import Any, final
 from collections.abc import Mapping
 
+import numpy as np
+from numpy.typing import NDArray
+
 class BundleError(Exception):
     code: int
     phase: str
@@ -55,6 +58,8 @@ class Bundle:
     def model_metadata(self, node: str) -> dict[str, Any] | None: ...
     def input_info(self, node: str, port: str) -> PortSpec | None: ...
     def output_info(self, node: str, port: str) -> PortSpec | None: ...
+
+def pack_string(bundle: Bundle, port: str, text: str) -> NDArray[np.uint8]: ...
 
 @final
 class Session:

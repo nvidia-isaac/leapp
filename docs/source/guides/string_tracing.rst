@@ -75,6 +75,9 @@ than their declared UTF-8 capacity. Outputs are tensors.
 :ref:`native tokenizer operator <string-tokenizer-operator>` on the deployment
 machine.
 
+With ``leapp-rt``, use :ref:`pack_string <api-lrt-pack-string>` to prepare each
+scalar string input before passing its tensor to the session.
+
 .. _string-tokenizer-operator:
 
 Native tokenizer operator

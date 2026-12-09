@@ -1020,6 +1020,59 @@ outputs from their buffers. A successful call advances explicit feedback. If the
 call fails, explicit feedback is preserved and supplied buffer contents are
 unspecified.
 
+.. _api-lrt-pack-string:
+
+Pack a string input
+-------------------
+
+Give the packer an open bundle, a qualified input name, and the text. It reads
+the fixed width of the exported string port and returns an owned CPU
+``uint8`` tensor shaped ``[1, 8 + max_bytes]``. Empty strings are valid.
+Packing raises an error if the UTF-8 byte length exceeds ``max_bytes``.
+
+Pass the packed tensor alongside the other inputs in the tensor map. For native
+CUDA execution, copy it to the execution device before running the session.
+If the node uses CUDA graph replay, update the same device buffer in place
+between runs.
+
+.. tab-set::
+
+   .. tab-item:: Python
+      :sync: python
+
+      .. code-block:: python
+
+         port = "policy/instruction"
+         instruction = lrt.pack_string(bundle, port, "Open the lid")
+         result = session.run({"policy/image": image, port: instruction})
+
+   .. tab-item:: C++
+      :sync: cpp
+
+      .. code-block:: cpp
+
+         const auto port = "policy/instruction";
+         lrt::ManagedTensor instruction;
+         auto status = lrt::PackString(bundle, port, "Open the lid", &instruction);
+         if (!status.ok()) {
+           return status;
+         }
+         return session.Run({{"policy/image", &image},
+                             {port, &instruction->dl_tensor}}, &result);
+
+   .. tab-item:: Rust
+      :sync: rust
+
+      .. code-block:: rust
+
+         let port = "policy/instruction";
+         let instruction = lrt::pack_string(&bundle, port, "Open the lid")?;
+         let inputs = HashMap::from([
+             ("policy/image", image),
+             (port, instruction.as_tensor()),
+         ]);
+         let result = session.run(&inputs)?;
+
 .. _api-lrt-session-warmup:
 
 ``lrt.Session.warmup()``

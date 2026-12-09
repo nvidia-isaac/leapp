@@ -63,6 +63,23 @@ fn value(text: &str) -> Value {
 }
 
 #[test]
+fn pack_string_uses_the_exported_byte_capacity() {
+    let mut f = Fixture::new();
+    f.value["models"]["z_observation"]["inputs"][0] =
+        value("{name: prompt, dtype: uint8, shape: [1, 13], kind: string}");
+    f.value["pipeline"]["inputs"]["z_observation"] = value("[prompt]");
+    let bundle = f.open();
+    let pack = |text| lrt::pack_string(&bundle, "z_observation/prompt", text);
+    let packed = pack("é\0").unwrap();
+    assert_eq!(
+        packed.as_tensor().as_cpu_slice::<u8>().unwrap(),
+        [3, 0, 0, 0, 0, 0, 0, 0, 0xc3, 0xa9, 0, 0, 0]
+    );
+    assert_eq!(pack("").unwrap().as_bytes(), [0; 13]);
+    assert_eq!(pack("ééé").unwrap_err().code(), ErrorCode::InvalidArgument);
+}
+
+#[test]
 fn inspection_preserves_order_and_metadata() {
     let f = Fixture::new();
     let b = f.open();

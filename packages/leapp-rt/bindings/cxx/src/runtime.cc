@@ -332,6 +332,37 @@ const Metadata* Bundle::model_metadata(std::string_view node) const {
   return it == data_->models.end() ? nullptr : &it->second;
 }
 
+Status PackString(const Bundle& bundle, std::string_view port,
+                  std::string_view text, ManagedTensor* tensor) {
+  if (!bundle.data_ || tensor == nullptr) {
+    return Invalid("expected an open bundle and a DLPack destination");
+  }
+  struct Storage {
+    rust::Vec<uint8_t> bytes;
+    int64_t shape[2];
+    DLManagedTensorVersioned lease;
+  };
+  auto storage = std::make_unique<Storage>();
+  auto status = Convert(wire::bundle_pack_string(
+      *bundle.data_->handle, Bytes(port), Bytes(text), storage->bytes));
+  if (!status.ok()) {
+    return status;
+  }
+  storage->shape[0] = 1;
+  storage->shape[1] = static_cast<int64_t>(storage->bytes.size());
+  storage->lease = {
+      {1, 0}, storage.get(),
+      [](DLManagedTensorVersioned* lease) {
+        delete static_cast<Storage*>(lease->manager_ctx);
+      },
+      0,
+      {storage->bytes.data(), {kDLCPU, 0}, 2, {kDLUInt, 8, 1},
+       storage->shape, nullptr, 0},
+  };
+  tensor->reset(&storage.release()->lease);
+  return {};
+}
+
 const PortSpec* Bundle::input_info(std::string_view node,
                                    std::string_view port) const {
   return data_ ? data_->Port(node, port, true) : nullptr;
