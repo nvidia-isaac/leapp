@@ -153,12 +153,12 @@ safetensors 0.6.2: Apache-2.0
   https://docs.rs/crate/safetensors/0.6.2/source/Cargo.toml
 scratch 1.0.9: MIT OR Apache-2.0
   https://docs.rs/crate/scratch/1.0.9/source/Cargo.toml
-serde 1.0.229: MIT OR Apache-2.0
-  https://docs.rs/crate/serde/1.0.229/source/Cargo.toml
-serde_core 1.0.229: MIT OR Apache-2.0
-  https://docs.rs/crate/serde_core/1.0.229/source/Cargo.toml
-serde_derive 1.0.229: MIT OR Apache-2.0
-  https://docs.rs/crate/serde_derive/1.0.229/source/Cargo.toml
+serde 1.0.230: MIT OR Apache-2.0
+  https://docs.rs/crate/serde/1.0.230/source/Cargo.toml
+serde_core 1.0.230: MIT OR Apache-2.0
+  https://docs.rs/crate/serde_core/1.0.230/source/Cargo.toml
+serde_derive 1.0.230: MIT OR Apache-2.0
+  https://docs.rs/crate/serde_derive/1.0.230/source/Cargo.toml
 serde_json 1.0.157: MIT OR Apache-2.0
   https://docs.rs/crate/serde_json/1.0.157/source/Cargo.toml
 serde_path_to_error 0.1.20: MIT OR Apache-2.0
@@ -517,9 +517,9 @@ proc-macro2 1.0.107: LICENSE-APACHE
 quote 1.0.47: LICENSE-APACHE
 ryu 1.0.23: LICENSE-APACHE
 scratch 1.0.9: LICENSE-APACHE
-serde 1.0.229: LICENSE-APACHE
-serde_core 1.0.229: LICENSE-APACHE
-serde_derive 1.0.229: LICENSE-APACHE
+serde 1.0.230: LICENSE-APACHE
+serde_core 1.0.230: LICENSE-APACHE
+serde_derive 1.0.230: LICENSE-APACHE
 serde_json 1.0.157: LICENSE-APACHE
 serde_path_to_error 0.1.20: LICENSE-APACHE
 syn 2.0.119: LICENSE-APACHE
@@ -730,9 +730,9 @@ quote 1.0.47: LICENSE-MIT
 rustix 0.38.44: LICENSE-MIT
 rustix 1.1.5: LICENSE-MIT
 scratch 1.0.9: LICENSE-MIT
-serde 1.0.229: LICENSE-MIT
-serde_core 1.0.229: LICENSE-MIT
-serde_derive 1.0.229: LICENSE-MIT
+serde 1.0.230: LICENSE-MIT
+serde_core 1.0.230: LICENSE-MIT
+serde_derive 1.0.230: LICENSE-MIT
 serde_json 1.0.157: LICENSE-MIT
 serde_path_to_error 0.1.20: LICENSE-MIT
 syn 2.0.119: LICENSE-MIT
