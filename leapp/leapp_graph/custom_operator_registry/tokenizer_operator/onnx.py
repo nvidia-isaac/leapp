@@ -3,14 +3,10 @@
 
 """ONNX lowering for the native tokenizer custom operator."""
 
-from onnxscript import INT64, UINT8
-
-from . import ONNX_DOMAIN, ONNX_OP_TYPE
+from .schema import ONNX_DOMAIN, ONNX_OP_TYPE
 
 
-def onnx_translation(
-    data: UINT8, lengths: INT64, configuration: str, special: bool = True
-):
+def onnx_translation(data, lengths, configuration, special=True):
     from onnx.defs import OpSchema
     from onnxscript.values import Op, Opset
 

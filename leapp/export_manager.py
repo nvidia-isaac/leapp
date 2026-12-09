@@ -945,9 +945,7 @@ class ExportManager:
 
         for node_context in sorted(self.nodes.values(), key=lambda n: n.node_index):
             _get_logger().section(f"Compiling {node_context.name}")
-            prepare_shape_contracts(
-                node_context, **self._string_annotations.shape_options(node_context)
-            )
+            prepare_shape_contracts(node_context)
             node_context.compile_model()
             _get_logger().info("Success\n")
         validate_feedback_shape_contracts(self.nodes.values())

@@ -361,6 +361,10 @@ User-facing integration recipes belong here, not in this file.
   check after the rebuild sees nothing; confirm whether the rebuild also
   removes the hazard (as for `leapp_numpy_size`) or the check must move.
   Cover such changes with a node that triggers the rebuild.
+- Register each native custom operator (Warp, tokenizer) with
+  `custom_operator_registry/registry.py` at import: backend support, ONNX
+  lowering, and ONNX Runtime/Torch library loading. Backends call the
+  registry and contain no per-operator code.
 - Do not invent graph edges for data a node did not publish. Clearing
   `output_port` is the correct default after a transforming op.
 - Conventional commits (`feat`, `fix`, `docs`, `chore`, …). Do not bump

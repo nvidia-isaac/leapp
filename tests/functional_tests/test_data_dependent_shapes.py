@@ -15,7 +15,7 @@ returns a plain int in Python and cannot stay symbolic.
 import torch
 
 import leapp
-from leapp import InferenceManager, TensorSemantics
+from leapp import Axis, InferenceManager, TensorSemantics
 from leapp.leapp import _MANAGER as annotate
 from leapp.leapp_graph.datatypes import TracedInt
 from tests.functional_tests.base import LEAPPFunctionalTestBase
@@ -94,6 +94,33 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
 
     def test_tensor_built_from_shape(self):
         self._export_and_check(_shape_tensor)
+
+    def test_declared_axis_bounds_data_dependent_output(self):
+        """A declared output axis bounds a size the exporter cannot bound.
+
+        Shape inference has no upper bound for a value-driven repeat count, so
+        the declaration must reach the bundle and accept counts not captured.
+        """
+
+        def repeat(x):
+            flat = x.reshape(-1)
+            return torch.repeat_interleave(flat, (flat > 0).long() * 2)[None]
+
+        leapp.start(self.TEST_GRAPH_NAME, max_cached_io=len(SAMPLES))
+        for sample in SAMPLES:
+            x = annotate.input_tensors("node", [TensorSemantics("x", sample)])
+            y = TensorSemantics("y", repeat(x), axes=[None, Axis(size=(1, 8))])
+            annotate.output_tensors("node", [y], export_with="pt2")
+        leapp.stop()
+        leapp.compile_graph(visualize=False, validate=True, strict=True)
+
+        manager = InferenceManager(
+            f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+        )
+        device = manager.nodes["node"].device
+        for value in (*SAMPLES, UNSEEN):
+            actual = manager.run_policy({"node/x": value.to(device)})["node/y"]
+            torch.testing.assert_close(actual.cpu(), repeat(value))
 
     def test_linspace_count_stays_captured_in_static_node(self):
         """``torch.export`` cannot take a traced step count, so it is not recorded.

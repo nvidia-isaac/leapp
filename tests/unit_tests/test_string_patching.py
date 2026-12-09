@@ -11,7 +11,7 @@ import re
 import pytest
 import torch
 
-from leapp import Axis, TensorSemantics, regex_sub_patch, string
+from leapp import Axis, Kind, TensorSemantics, regex_sub_patch, string
 from leapp.leapp_graph.custom_operator_registry.tokenizer_operator import (
     call_stock,
     validate_options,
@@ -66,12 +66,18 @@ def test_string_helper_binds_a_value_or_defers_it():
     assert (declared.name, declared.ref, declared.kind) == (
         "prompt",
         "猫",
-        "string",
+        Kind.STRING,
     )
     assert declared_capacity(declared, "node/prompt") == 7
     deferred = string("prompt")
     assert deferred.ref is None
-    assert deferred.kind == "string"
+    assert deferred.kind is Kind.STRING
+    # A Python string or the bundle's "string" literal selects the reserved kind.
+    for implicit in (
+        TensorSemantics("text", ""),
+        TensorSemantics("text", kind="string"),
+    ):
+        assert implicit.kind is Kind.STRING
     assert declared_capacity(deferred, "node/prompt") == 4096
     assert declared_capacity(TensorSemantics("text", ""), "node/text") == 4096
     assert declared_capacity(None, "node/text") == 4096
@@ -104,9 +110,11 @@ def test_string_helper_requires_a_string_value():
 def test_hand_written_string_axes_are_rejected(axes):
     from leapp.leapp_graph.datatypes.primitives.utf8 import declared_capacity
 
-    semantics = TensorSemantics("text", "", axes=axes)
+    with pytest.raises(ValueError, match=r"leapp\.string"):
+        TensorSemantics("text", "", axes=axes)
+    # A declaration without a value is checked when capture reads its capacity.
     with pytest.raises(StringCaptureError, match=r"leapp\.string"):
-        declared_capacity(semantics, "node/text")
+        declared_capacity(TensorSemantics("text", axes=axes), "node/text")
 
 
 @contextmanager

@@ -173,6 +173,7 @@ class StringCapture:
             self.node.graph.owning_module = self.node.tracer.root
         self.input_schema.update(schema)
         self.capacities.update(capacities)
+        self.node.string_inputs.update(capacities)
         packed_metadata = self._packed_semantics(metadata, capacities)
         inputs = {
             name: self.node.create_input(
@@ -239,8 +240,8 @@ class StringCapture:
 
     def _packed_semantics(self, metadata, capacities):
         # A logical byte capacity is not an axis of the packed tensor.
+        from leapp.utils.enums import Kind
         from leapp.utils.semantics import TensorSemantics
-        from .utf8 import STRING_KIND
 
         return {
             **metadata,
@@ -251,7 +252,7 @@ class StringCapture:
                     or TensorSemantics(name),
                     ref=None,
                     axes=None,
-                    kind=STRING_KIND,
+                    kind=Kind.STRING,
                 )
                 for name in capacities
             },
@@ -271,9 +272,8 @@ class StringCapture:
                 raise StringCaptureError(
                     f"Mismatched String output boundary: {self.node.name}"
                 )
+            # The tokenizer's registry hooks check the backend after pruning.
             export_with = options.get("export_with") or "onnx"
-            if export_with not in ("onnx", "onnx-dynamo", "pt2", "exported-program"):
-                raise StringCaptureError("String nodes support ONNX and PT2 export")
             parameters = dict(options.get("backend_params") or {})
             if "utf8_capacity" in parameters:
                 raise StringCaptureError(

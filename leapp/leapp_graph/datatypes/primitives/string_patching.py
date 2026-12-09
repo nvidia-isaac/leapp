@@ -126,7 +126,7 @@ def record(node, operation, target, args, kwargs, factory=None):
     if factory is not None:
         proxy.node.meta["leapp_deferred_module"] = factory
         if node.is_tracing and not hasattr(node.tracer.root, target):
-            # Resources and callbacks are initialized only after output pruning.
+            # Output pruning replaces or removes this placeholder.
             node.tracer.root.add_module(target, torch.nn.Module())
     return proxy
 

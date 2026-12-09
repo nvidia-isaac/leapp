@@ -26,7 +26,7 @@ import onnx
 import onnxruntime as ort
 
 from leapp.utils.logging import _get_logger
-from leapp.warp_runtime import resolve_warp_runtime_library
+from leapp.leapp_graph.custom_operator_registry import setup_onnx_runtimes
 
 
 def _functional_copy_symbolic(graph, destination, source, non_blocking):
@@ -69,28 +69,6 @@ class SimplifiedONNXProgram:
         self._input_names = None
         self._output_metas = None
         self._active_provider = None
-
-    @staticmethod
-    def _load_warp_runtime(
-        session_options: ort.SessionOptions,
-        model_path: str,
-    ) -> None:
-        from leapp.leapp_graph.custom_operator_registry.warp_operator import (
-            onnx_model_contains_warp_runner,
-        )
-
-        from leapp.leapp_graph.custom_operator_registry import tokenizer_operator
-
-        model = onnx.load(model_path, load_external_data=False)
-        if tokenizer_operator.onnx_graph_uses_tokenizer(model.graph):
-            from leapp.text_runtime import resolve_library
-
-            session_options.register_custom_ops_library(str(resolve_library("onnx")))
-        if not onnx_model_contains_warp_runner(model):
-            return
-
-        library_path = resolve_warp_runtime_library("onnx")
-        session_options.register_custom_ops_library(str(library_path))
 
     @staticmethod
     def _torch_dtype_to_numpy_dtype(dtype):
@@ -326,7 +304,9 @@ class SimplifiedONNXProgram:
             model_path = os.path.join(self._source_dir, self._source_filename)
             providers = self._get_providers()
             sess_options = ort.SessionOptions()
-            self._load_warp_runtime(sess_options, model_path)
+            setup_onnx_runtimes(
+                sess_options, onnx.load(model_path, load_external_data=False)
+            )
             # ORT_ENABLE_ALL can silently corrupt results for certain graph
             # patterns (e.g. Gemm chains produced by FX make_fx decomposition).
             # ORT_ENABLE_BASIC is safe and still applies constant folding.

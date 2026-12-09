@@ -20,6 +20,7 @@ from leapp.utils.tensor_description import (
     map_to_torch_dtype,
     validate_connection_compatibility,
 )
+from leapp.utils.enums import Kind
 from leapp.utils.logging import _get_logger
 
 
@@ -46,7 +47,7 @@ class NodeManager:
 
         self.device = backend.runtime_device
         # The bundle records packed UTF-8 ports as kind: string.
-        self.text_inputs = {d["name"] for d in inputs if d.get("kind") == "string"}
+        self.text_inputs = {d["name"] for d in inputs if d.get("kind") == Kind.STRING}
 
     def prepare_input(self, name, value):
         """Pack a Python string for a text port; other values pass through."""

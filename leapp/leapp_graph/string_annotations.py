@@ -83,10 +83,3 @@ class StringAnnotations:
             return self.manager._passthrough_dict_values(
                 capture.republish_outputs(tensors)
             )
-
-    def shape_options(self, node):
-        if node.name not in self:
-            return {}
-        from .custom_operator_registry import tokenizer_operator
-
-        return {"value_dependent": tokenizer_operator.module_uses_tokenizer(node.m)}

@@ -237,7 +237,30 @@ def test_undeclared_token_width_rejects_export(
         )
     finally:
         leapp.stop()
-    with pytest.raises(ValueError, match="tokenizer/ids: dimension 1 depends on"):
+    with pytest.raises(ValueError, match="ids: dimension 1 is data-dependent"):
+        leapp.compile_graph(visualize=False, strict=True)
+
+
+def test_tokenizer_backend_is_checked_by_the_registry(tmp_path, tokenizer):
+    """A tokenizer that survives pruning rejects backends without its lowering.
+
+    String capture accepts any backend, so the unused-input case above can use
+    JIT; this checks the registry still guards the tokenizer itself.
+    """
+    leapp.start("legacy_onnx", save_path=str(tmp_path), global_patching=False)
+    try:
+        text = leapp.annotate.input_tensors("tokenizer", {"text": "hello world"})
+        encoded = tokenizer(
+            text, padding="max_length", max_length=4, return_tensors="pt"
+        )
+        leapp.annotate.output_tensors(
+            "tokenizer",
+            token_outputs(encoded, size=(4, 4)),
+            export_with="onnx-torchscript",
+        )
+    finally:
+        leapp.stop()
+    with pytest.raises(NotImplementedError, match="cannot export the native tokenizer"):
         leapp.compile_graph(visualize=False, strict=True)
 
 
@@ -373,7 +396,7 @@ def test_string_size_declarations_are_checked_at_capture_boundaries(tmp_path):
         ):
             record(4)
         hand_written = [None, leapp.Axis(size=(1, 8))]
-        with pytest.raises(StringCaptureError, match=r"leapp\.string"):
+        with pytest.raises(ValueError, match=r"leapp\.string"):
             leapp.annotate.input_tensors(
                 "hand", leapp.TensorSemantics("text", "hi", axes=hand_written)
             )
@@ -409,7 +432,7 @@ def test_deferred_string_semantics_bind_on_input_registration(tmp_path):
         _, number = leapp.annotate.input_tensors(
             "mixed",
             [
-                leapp.TensorSemantics("prompt", "hello", kind="instruction"),
+                leapp.TensorSemantics("prompt", "hello"),
                 leapp.TensorSemantics("number", torch.ones(2)),
             ],
         )
@@ -424,7 +447,7 @@ def test_deferred_string_semantics_bind_on_input_registration(tmp_path):
         leapp.stop()
 
 
-@pytest.mark.parametrize("backend", ["onnx", "pt2"])
+@pytest.mark.parametrize("backend", ["onnx", "pt2", "jit-trace"])
 def test_unused_string_operations_need_no_native_runtime(
     tmp_path, monkeypatch, backend
 ):
@@ -592,6 +615,9 @@ def test_unsupported_dependencies_are_pruned_or_rejected_by_fx(
         node = _MANAGER.nodes["tokenizer"]
         ids, mask = replay_text_fx(node, "WORLD")
         assert ids.tolist() == [[3]] and mask.tolist() == [[1]]
+        # Pruning removes the dead call's placeholder module.
+        root = node.tracer.root
+        assert all(type(child) is not torch.nn.Module for child in root.children())
 
 
 def test_regex_callback_rejects_wrong_exported_values(

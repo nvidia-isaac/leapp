@@ -162,7 +162,7 @@ Notes
 ------------------
 
 ``leapp.string(name, value=None, *, max_bytes=4096)``
-returns a named string input declaration. The optional
+returns a named string input declaration with ``Kind.STRING``. The optional
 ``max_bytes`` bounds the UTF-8 byte length and must be a positive integer.
 Empty strings are accepted. See :ref:`string-capture`.
 

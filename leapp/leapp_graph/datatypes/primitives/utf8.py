@@ -17,7 +17,8 @@ import re
 import numpy as np
 import torch
 
-from leapp.utils.semantics import Axis, TensorSemantics
+from leapp.utils.enums import Kind
+from leapp.utils.semantics import Axis, TensorSemantics, string_capacity
 
 from .traced_string import StringCaptureError
 
@@ -63,7 +64,6 @@ class Text:
 
 
 DEFAULT_CAPACITY = 4096
-STRING_KIND = "string"
 
 
 def string(
@@ -82,7 +82,7 @@ def string(
     if type(max_bytes) is not int or max_bytes <= 0:
         raise ValueError("string() max_bytes must be a positive integer")
     return TensorSemantics(
-        name, value, kind=STRING_KIND, axes=[None, Axis(size=(max_bytes,))]
+        name, value, kind=Kind.STRING, axes=[None, Axis(size=(max_bytes,))]
     )
 
 
@@ -91,18 +91,12 @@ def declared_capacity(semantics, name):
     axes = getattr(semantics, "axes", None)
     if axes is None:
         return DEFAULT_CAPACITY
-    size = getattr(axes[-1], "size", None) if axes else None
-    if (
-        len(axes) != 2
-        or axes[0] is not None
-        or not isinstance(size, tuple)
-        or len(size) != 1
-        or axes[1] != Axis(size=size)
-    ):
+    capacity = string_capacity(axes)
+    if capacity is None:
         raise StringCaptureError(
             f"{name}: declare string inputs with leapp.string(name, value, max_bytes=...)"
         )
-    return size[0]
+    return capacity
 
 
 def encode(value, capacity):

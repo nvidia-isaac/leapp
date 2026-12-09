@@ -10,9 +10,8 @@ import torch
 from torch.export.passes import move_to_device_pass
 
 from leapp.backends.export_backend import ExportBackend, prepare_tensors_for_export
-from leapp.leapp_graph.custom_operator_registry import tokenizer_operator
+from leapp.leapp_graph.custom_operator_registry import setup_torch_runtimes
 from leapp.utils.logging import _get_logger
-from leapp.warp_runtime import resolve_warp_runtime_library
 
 
 class ExportedProgramExportBackend(ExportBackend):
@@ -21,29 +20,6 @@ class ExportedProgramExportBackend(ExportBackend):
     def __init__(self, node_context, backend_params=None):
         super().__init__(node_context, backend_params)
         self.exported_program = None
-
-    @staticmethod
-    def _load_warp_runtime(
-        exported_program: torch.export.ExportedProgram,
-    ) -> None:
-        from leapp.leapp_graph.custom_operator_registry.warp_operator import (
-            module_contains_warp_runner,
-        )
-
-        if tokenizer_operator.module_uses_tokenizer(exported_program.graph_module):
-            tokenizer_operator.load_runtime()
-        if not module_contains_warp_runner(exported_program.graph_module):
-            return
-
-        library_path = resolve_warp_runtime_library("pt2")
-        try:
-            torch.ops.load_library(str(library_path))
-        except OSError as exc:
-            _get_logger().fatal(
-                f"Failed to load the PT2 Warp custom operator library: {library_path}",
-                error_type=RuntimeError,
-                cause=exc,
-            )
 
     def get_backend_metadata(self):
         return {"torch_version": str(torch.__version__)}
@@ -63,7 +39,7 @@ class ExportedProgramExportBackend(ExportBackend):
             self.exported_program = torch.export.export(
                 m, export_args, **self.export_kwargs()
             )
-        self._load_warp_runtime(self.exported_program)
+        setup_torch_runtimes(self.exported_program.graph_module)
         self.compiled_model = self.exported_program.module()
         self.compiled_module = m
         return self.exported_program
@@ -89,9 +65,8 @@ class ExportedProgramExportBackend(ExportBackend):
                 error_type=ValueError,
             )
 
-        tokenizer_operator.register_operator()
         self.exported_program = torch.export.load(model_path)
-        self._load_warp_runtime(self.exported_program)
+        setup_torch_runtimes(self.exported_program.graph_module)
         self.runtime_device = self._select_runtime_device()
         # Relocate graph transfers and factories along with parameters/constants.
         # Module.to() alone leaves captured CPU operations behind.

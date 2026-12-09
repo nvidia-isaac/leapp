@@ -133,7 +133,7 @@ def export_shape_program(node, module=None) -> torch.export.ExportedProgram:
     return program
 
 
-def _infer_output_bounds(node, program, *, value_dependent=False):
+def _infer_output_bounds(node, program):
     """Use the exporter's SymPy expressions and range evaluator; persist only domains."""
     by_name = {n.name: n for n in program.graph.nodes}
     inputs = [
@@ -191,28 +191,24 @@ def _infer_output_bounds(node, program, *, value_dependent=False):
                 shape.append(int(dimension))
                 continue
             expr = dimension.node.expr
-            if value_dependent and (
+            if (
                 not expr.free_symbols <= ranges.keys()
                 or not bound_sympy(expr, ranges).upper.is_Integer
             ):
-                # A text-dependent size uses the port's declared bounds.
+                # A data-dependent size uses the port's declared bounds.
                 axes = getattr(desc.semantics, "axes", None) or []
                 if index >= len(axes) or not getattr(axes[index], "is_variable", 0):
                     raise ValueError(
-                        f"{node.name}/{desc.name}: dimension {index} depends on "
-                        "the input text; declare its sizes with TensorSemantics, "
+                        f"{node.name}/{desc.name}: dimension {index} is "
+                        "data-dependent; declare its sizes with TensorSemantics, "
                         "for example axes=[None, leapp.Axis(size=(1, 512))], or "
-                        "Axis(size=(n, n)) for a fixed padded width"
+                        "Axis(size=(n, n)) for a fixed width"
                     )
                 declared = build_declared_shape_contract(desc, node.name)
                 shape.append(declared["shape"][index])
                 if isinstance(shape[-1], str):
                     domains[shape[-1]] = declared["dimension_ranges"][shape[-1]]
                 continue
-            if not expr.free_symbols <= ranges.keys():
-                raise ValueError(
-                    f"{node.name}/{desc.name}: cannot derive output bounds for a data-dependent dimension"
-                )
             domain = bound_sympy(expr, ranges)
             if (
                 not domain.lower.is_Integer
@@ -274,8 +270,12 @@ def _infer_output_bounds(node, program, *, value_dependent=False):
             )
 
 
-def prepare_shape_contracts(node, *, value_dependent=False):
+def prepare_shape_contracts(node):
     """Build the node's input contracts and, if any is variable, infer its outputs."""
+    from leapp.leapp_graph.custom_operator_registry import has_data_dependent_outputs
+
+    # Custom ops such as the tokenizer must not keep their captured output size.
+    data_dependent = has_data_dependent_outputs(node.m)
     output_requested = any(
         axis is not None
         and axis.is_variable
@@ -283,7 +283,7 @@ def prepare_shape_contracts(node, *, value_dependent=False):
         for desc in node.outputs
         for axis in (getattr(desc.semantics, "axes", None) or [])
     )
-    if not (has_variable_inputs(node) or output_requested or value_dependent):
+    if not (has_variable_inputs(node) or output_requested or data_dependent):
         return
     for desc in node.inputs:
         if desc.has_source and desc.source_node.node_index < node.node_index:
@@ -303,7 +303,7 @@ def prepare_shape_contracts(node, *, value_dependent=False):
             desc.shape_contract = build_declared_shape_contract(desc, node.name)
         return
     if (
-        value_dependent
+        data_dependent
         or output_requested
         or any(
             isinstance(size, str)
@@ -343,7 +343,7 @@ def prepare_shape_contracts(node, *, value_dependent=False):
                 )
         _reject_dimensions_fixed_by_writes(node)
         node.shape_program = export_shape_program(node)
-        _infer_output_bounds(node, node.shape_program, value_dependent=value_dependent)
+        _infer_output_bounds(node, node.shape_program)
 
 
 def validate_feedback_shape_contracts(nodes):

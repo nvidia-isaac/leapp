@@ -235,8 +235,9 @@ dimensions that has:
   fixed-shape tensor can be fed back;
 * an output whose size depends on tensor values, such as ``nonzero(x)`` or
   ``x[x > 0]``. Use a fixed-size result and a mask or count instead.
-  Other operations whose output size cannot be bounded from the input sizes
-  are also unsupported.
+  When an output size cannot be bounded from the input sizes, as for a
+  value-driven ``repeat_interleave`` count, declare that output axis with
+  ``Axis(size=...)``.
 
 Use a minimum or step when the computation requires them. For example,
 ``size=(4, 32, 2)`` lets a pairs reshape export across even lengths; declaring

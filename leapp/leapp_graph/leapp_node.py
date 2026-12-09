@@ -22,6 +22,7 @@ from leapp.utils.diagnostics import (
     mismatch_type,
     validation_hint,
 )
+from leapp.utils.enums import Kind
 from leapp.utils.semantics import TensorSemantics
 from leapp.utils.tensor_description import (
     describe_io,
@@ -98,6 +99,8 @@ class LeappNode:
         self.output_formats = []
         # trimmed inputs are inputs that are not used in the computation or directly returned as output
         self.trimmed_inputs = set()
+        # Inputs captured from Python strings; only these may use Kind.STRING.
+        self.string_inputs = set()
         # Ports with axis size declarations by (is_input, alias); kept after
         # pruning so a re-entry still checks a pruned input's sizes.
         self._declared_ports = {}
@@ -468,6 +471,19 @@ class LeappNode:
                 _get_logger().warning(
                     f"Unused {direction} semantics in '{self.name}', no matching "
                     f"port (misspelled or removed): {sorted(unused)}"
+                )
+            # Replay treats Kind.STRING ports as UTF-8, so reject it on tensor ports.
+            strings = self.string_inputs if direction == "inputs" else set()
+            reserved = {
+                name
+                for name, semantics in entries.items()
+                if name in names - strings
+                and semantics.to_dict().get("kind") == Kind.STRING
+            }
+            if reserved:
+                raise ValueError(
+                    f"Kind.STRING in '{self.name}' {direction} {sorted(reserved)} is "
+                    "reserved for string inputs declared with leapp.string()"
                 )
             for port in ports:
                 self._lookup_port_semantics(entries, port)
