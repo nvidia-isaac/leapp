@@ -118,7 +118,9 @@ ports and rejects inputs longer than their declared UTF-8 capacity. Outputs are
 tensors.
 ``set_input_value`` also accepts strings. For string ports,
 ``get_mock_input()`` returns packed tensors representing empty strings.
-``reset()`` clears string input buffers.
+``reset()`` clears string input buffers. Tokenizer nodes need the
+:ref:`native tokenizer operator <string-tokenizer-operator>` built on the
+deployment machine.
 
 Feedback State
 ==============

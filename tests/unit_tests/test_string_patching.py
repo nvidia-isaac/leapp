@@ -41,9 +41,10 @@ def test_native_runtime_is_resolved_from_the_deployment_environment(
     from leapp.text_runtime import library_name, resolve_library
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.delenv("LEAPP_OPERATOR_BUILD_DIR", raising=False)
     monkeypatch.delenv(environment, raising=False)
     installed = tmp_path / "leapp/text-runtime/release" / library_name(backend)
-    with pytest.raises(FileNotFoundError, match="text_runtime --build"):
+    with pytest.raises(FileNotFoundError, match="leapp-build-operators tokenizer"):
         resolve_library(backend)
     installed.parent.mkdir(parents=True)
     installed.touch()
@@ -110,18 +111,14 @@ def test_string_helper_requires_a_string_value():
 def test_hand_written_string_axes_are_rejected(axes):
     from leapp.leapp_graph.datatypes.primitives.utf8 import declared_capacity
 
-    with pytest.raises(ValueError, match=r"leapp\.string"):
-        TensorSemantics("text", "", axes=axes)
-    # A declaration without a value is checked when capture reads its capacity.
     with pytest.raises(StringCaptureError, match=r"leapp\.string"):
-        declared_capacity(TensorSemantics("text", axes=axes), "node/text")
+        declared_capacity(TensorSemantics("text", "", axes=axes), "node/text")
 
 
 @contextmanager
-def capture(**inputs):
-    from leapp.leapp_graph.string_annotations import StringAnnotations
-
-    patcher = StringAnnotations(None)
+def capture(session=None, **inputs):
+    """Open a capture on ``session``'s patcher, or on a fresh one it restores."""
+    patcher = session or TracingPatcher()
     region = StringCapture(TracedTensorNode("text"))
     originals = dict(str.__dict__)
     original_sub = re.sub
@@ -130,11 +127,14 @@ def capture(**inputs):
     try:
         yield region, region.open(inputs, {}, patcher), patcher
     finally:
-        patcher.restore_strings()
-        assert re.sub is original_sub
-        assert re.Pattern.sub is original_pattern_sub
-        assert json.JSONEncoder.encode is original_encoder
-        assert all(str.__dict__[name] is value for name, value in originals.items())
+        if session is not None:
+            region.close(patcher)
+        else:
+            patcher.uninstall()
+            assert re.sub is original_sub
+            assert re.Pattern.sub is original_pattern_sub
+            assert json.JSONEncoder.encode is original_encoder
+            assert all(str.__dict__[name] is value for name, value in originals.items())
 
 
 @pytest.mark.parametrize("sample", ["", "\x00你好🤖"], ids=["empty", "multibyte-nul"])
@@ -161,9 +161,9 @@ def test_reusing_string_in_another_capture_rejects():
     patcher = TracingPatcher()
     patcher.install(patching=[regex_sub_patch({"!": lambda text, **options: text})])
     try:
-        with capture(text="hello") as (_, inputs, _):
+        with capture(patcher, text="hello") as (_, inputs, _):
             saved = inputs["text"]
-        with capture(text="world"):
+        with capture(patcher, text="world"):
             for use in (str.lower, lambda text: re.sub("!", "", text)):
                 with pytest.raises(StringCaptureError, match="another capture"):
                     use(saved)
@@ -199,7 +199,7 @@ def test_user_regex_replacement_takes_precedence_over_automatic_capture():
         patching=[FunctionPatch(re, "sub", lambda p, r, s: s.replace(p, r))]
     )
     try:
-        with capture(text="a.b") as (region, inputs, _):
+        with capture(patcher, text="a.b") as (region, inputs, _):
             # Python's re.sub would treat "." as a wildcard and return "___".
             result = re.sub(".", "_", inputs["text"])
             assert plain(result) == "a_b"

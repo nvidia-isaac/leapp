@@ -9,64 +9,53 @@ from __future__ import annotations
 
 import gc
 import os
-import subprocess
-import sys
 import unittest
 from pathlib import Path
 
 import warp as wp
 import yaml
 
+from leapp.build_operators import build
+from leapp.warp_runtime import warp_runtime_artifact_paths
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-_WARP_BUILD_SCRIPT = _REPO_ROOT / "scripts" / "leapp-build-warp-runtime"
-_WARP_RUNTIME_DIR = (
+# Without a built runtime, tests build one here rather than in the user cache.
+_LOCAL_WARP_BUILD = (
     _REPO_ROOT
     / "leapp"
     / "leapp_graph"
     / "custom_operator_registry"
     / "warp_operator"
     / "runtime"
-)
-_WARP_ONNX_CUSTOM_OP_LIB = (
-    _WARP_RUNTIME_DIR / "build" / "libleapp_wrp_onnx_custom_op.so"
-)
-_WARP_PT2_CUSTOM_OP_LIB = (
-    _WARP_RUNTIME_DIR / "build" / "libleapp_wrp_torch_custom_op.so"
+    / "build"
 )
 
 
-def _build_warp_custom_op_libraries() -> None:
-    subprocess.run(
-        [
-            sys.executable,
-            str(_WARP_BUILD_SCRIPT),
-            "--build-dir",
-            str(_WARP_RUNTIME_DIR / "build"),
-        ],
-        check=True,
-    )
+def _ensure_warp_library(backend: str) -> str:
+    """Return a Warp custom-op library LEAPP finds, or build one for the tests."""
+    for path in (
+        warp_runtime_artifact_paths()[backend],
+        warp_runtime_artifact_paths(_LOCAL_WARP_BUILD)[backend],
+    ):
+        if path.is_file():
+            return str(path)
+    build("warp", _LOCAL_WARP_BUILD)
+    path = warp_runtime_artifact_paths(_LOCAL_WARP_BUILD)[backend]
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Warp {backend} custom op library was not built: {path}"
+        )
+    return str(path)
 
 
 def ensure_warp_onnx_custom_op_library() -> str:
     """Return the Warp ONNX custom-op library path, building it if needed."""
-    if not _WARP_ONNX_CUSTOM_OP_LIB.is_file():
-        _build_warp_custom_op_libraries()
-    if not _WARP_ONNX_CUSTOM_OP_LIB.is_file():
-        raise FileNotFoundError(
-            f"Warp ONNX custom op library was not built: {_WARP_ONNX_CUSTOM_OP_LIB}"
-        )
-    return str(_WARP_ONNX_CUSTOM_OP_LIB)
+    return _ensure_warp_library("onnx")
 
 
 def ensure_warp_pt2_custom_op_library() -> str:
     """Return the Warp PT2 custom-op library path, building it if needed."""
-    if not _WARP_PT2_CUSTOM_OP_LIB.is_file():
-        _build_warp_custom_op_libraries()
-    if not _WARP_PT2_CUSTOM_OP_LIB.is_file():
-        raise FileNotFoundError(
-            f"Warp PT2 custom op library was not built: {_WARP_PT2_CUSTOM_OP_LIB}"
-        )
-    return str(_WARP_PT2_CUSTOM_OP_LIB)
+    return _ensure_warp_library("pt2")
 
 
 class WarpTestCase(unittest.TestCase):

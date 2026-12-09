@@ -121,14 +121,8 @@ def arguments(capture, value):
     return TracedData._map_structure(value, convert)
 
 
-def record(node, operation, target, args, kwargs, factory=None):
-    proxy = node.tracer.create_proxy(operation, target, args, kwargs)
-    if factory is not None:
-        proxy.node.meta["leapp_deferred_module"] = factory
-        if node.is_tracing and not hasattr(node.tracer.root, target):
-            # Output pruning replaces or removes this placeholder.
-            node.tracer.root.add_module(target, torch.nn.Module())
-    return proxy
+def record(node, operation, target, args, kwargs):
+    return node.tracer.create_proxy(operation, target, args, kwargs)
 
 
 def wrap(capture, value, proxy):
@@ -170,7 +164,7 @@ def capture_method(capture, name, implementation, args, kwargs):
         implementation,
         args,
         kwargs,
-        factory=(TextOperations, ()) if supported else None,
+        factory=(lambda result, keywords: TextOperations()) if supported else None,
         prefix=(name,) if supported else (),
     )
 
@@ -180,8 +174,21 @@ def capture_call(
 ):
     node = capture.node
     positional, keywords = arguments(capture, (args, kwargs))
+    target = "_leapp_text" if prefix else f"_leapp_text_{len(node.graph.nodes)}"
+    result = implementation(*plain(args), **plain(kwargs))
+    reason = "has no tensor lowering"
+    if (
+        factory is not None
+        and node.is_tracing
+        and not hasattr(node.tracer.root, target)
+    ):
+        # A failed lowering is recorded; pruning or export rejection decides later.
+        try:
+            node.tracer.root.add_module(target, factory(result, keywords))
+        except StringCaptureError as error:
+            factory, reason = None, f"cannot be lowered: {error}"
     if factory is None:
-        _get_logger().error(f"String call {name!r} has no tensor lowering")
+        _get_logger().error(f"String call {name!r} {reason}")
         dependencies = []
         TracedData._map_structure(
             (positional, keywords),
@@ -191,21 +198,16 @@ def capture_call(
         )
         target, positional, keywords = unsupported, (name, *dependencies), {}
     else:
-        target = "_leapp_text" if prefix else f"_leapp_text_{len(node.graph.nodes)}"
         positional = (*prefix, *positional)
-    result = implementation(*plain(args), **plain(kwargs))
     proxy = record(
         node,
         "call_module" if factory else "call_function",
         target,
         positional,
         keywords,
-        factory,
     )
     if factory is None:
-        proxy.node.meta["leapp_capture_error"] = (
-            f"unsupported call: {name} has no tensor lowering"
-        )
+        proxy.node.meta["leapp_capture_error"] = f"unsupported call: {name} {reason}"
     return wrap(capture, result, proxy)
 
 
@@ -381,27 +383,22 @@ class Patches:
 
     def _tokenizer(self, original):
         def lower(capture, args, kwargs):
-            node = capture.node
             receiver, args = args[0], args[1:]
             tokenizer_operator.validate_tokenizer(receiver)
-            positional, keywords = arguments(capture, (args, kwargs))
-            result = tokenizer_operator.call_stock(
-                original, receiver, plain(args), plain(kwargs)
+
+            def call(*args, **kwargs):
+                return tokenizer_operator.call_stock(original, receiver, args, kwargs)
+
+            def factory(result, keywords):
+                # HF has already applied per-call padding/truncation to its backend.
+                # Freeze that exact configuration before a later call changes it.
+                return tokenizer_operator.TokenizerCall(
+                    receiver.backend_tokenizer.to_str(), tuple(result), keywords
+                )
+
+            return capture_call(
+                capture, "tokenizer", call, args, kwargs, factory=factory
             )
-            # HF has already applied per-call padding/truncation to its backend.
-            # Freeze that exact configuration before a later call changes it.
-            proxy = record(
-                node,
-                "call_module",
-                f"_leapp_text_{len(node.graph.nodes)}",
-                positional,
-                keywords,
-                (
-                    tokenizer_operator.TokenizerCall,
-                    (receiver.backend_tokenizer.to_str(), tuple(result), keywords),
-                ),
-            )
-            return wrap(capture, result, proxy)
 
         wrapped = functools.wraps(original)(intercept(original, lower))
         wrapped._leapp_tokenizer_original = original

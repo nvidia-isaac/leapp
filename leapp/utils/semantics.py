@@ -138,16 +138,6 @@ class Axis:
             )
 
 
-def string_capacity(axes):
-    """Return the byte capacity of ``[None, Axis(size=(n,))]``, or None."""
-    if not isinstance(axes, list) or len(axes) != 2 or axes[0] is not None:
-        return None
-    size = getattr(axes[1], "size", None)
-    if isinstance(size, tuple) and len(size) == 1 and axes[1] == Axis(size=size):
-        return size[0]
-    return None
-
-
 @dataclass
 class TensorSemantics:
     """User-facing semantic metadata for a tensor.
@@ -197,14 +187,16 @@ class TensorSemantics:
 
     def __post_init__(self):
         """error checking, auto conditioning"""
-        if isinstance(self.ref, str) or self.kind == Kind.STRING:
-            self._validate_string()
-            self._validate_fields()
-            return
+        # A string has no tensor layout. compile_graph() checks its kind.
+        is_string = isinstance(self.ref, str) or self.kind == Kind.STRING
+        if is_string and self.kind in (None, Kind.STRING):
+            self.kind = Kind.STRING
         existing_period_ms = self.temporal_period_ms
         self.temporal_period_ms = None
-        if self.ref is not None and not is_tracable_tensor_type(
-            self.ref
+        if (
+            self.ref is not None
+            and not is_string
+            and not is_tracable_tensor_type(self.ref)
         ):  # this checks for both base types and traced types
             _get_logger().fatal(
                 f"TensorSemantics 'ref' must be a traceable tensor type "
@@ -234,25 +226,6 @@ class TensorSemantics:
             return
         if self.axes is not None and self.element_names is not None:
             raise ValueError("Use either element_names or axes, not both")
-        self._validate_fields()
-        if self.axes is not None:
-            if not isinstance(self.axes, list):
-                raise TypeError("axes must be a list or None")
-            for axis in self.axes:
-                if axis is None:
-                    continue
-                if not isinstance(axis, Axis):
-                    raise TypeError("axes entries must be Axis or None")
-            if sum(a is not None and a.kind == AxisKind.TIME for a in self.axes) > 1:
-                raise ValueError("A tensor may contain at most one time axis")
-            if self.ref is not None:
-                _, shape = value_to_name_and_shape(
-                    self.ref.tensor if isinstance(self.ref, TracedData) else self.ref
-                )
-                self.validate_shape(shape)
-
-    def _validate_fields(self):
-        """Check fields that tensors and strings both serialize."""
         if (
             self.kind is not None
             and not isinstance(self.kind, (InputKindEnum, OutputKindEnum))
@@ -289,21 +262,21 @@ class TensorSemantics:
             raise ValueError(
                 "Use TensorSemantics fields rather than extra for axes and spatial metadata"
             )
-
-    def _validate_string(self):
-        """A string's axes give its UTF-8 byte capacity, not a tensor layout."""
-        if self.ref is not None and not isinstance(self.ref, str):
-            raise TypeError(f"{self.name}: Kind.STRING requires a Python string")
-        if self.kind not in (None, Kind.STRING):
-            raise TypeError(f"{self.name}: a string input must use Kind.STRING")
-        self.kind = Kind.STRING
-        if self.extra and "kind" in self.extra:
-            raise ValueError(f"{self.name}: a string input cannot set kind in extra")
-        if self.axes is not None and string_capacity(self.axes) is None:
-            raise ValueError(
-                f"{self.name}: declare string inputs with "
-                "leapp.string(name, value, max_bytes=...)"
-            )
+        if self.axes is not None and not is_string:
+            if not isinstance(self.axes, list):
+                raise TypeError("axes must be a list or None")
+            for axis in self.axes:
+                if axis is None:
+                    continue
+                if not isinstance(axis, Axis):
+                    raise TypeError("axes entries must be Axis or None")
+            if sum(a is not None and a.kind == AxisKind.TIME for a in self.axes) > 1:
+                raise ValueError("A tensor may contain at most one time axis")
+            if self.ref is not None:
+                _, shape = value_to_name_and_shape(
+                    self.ref.tensor if isinstance(self.ref, TracedData) else self.ref
+                )
+                self.validate_shape(shape)
 
     def validate_shape(self, shape):
         """Validate layout when a tensor or compiled port shape becomes available."""

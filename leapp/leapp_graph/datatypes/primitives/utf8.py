@@ -18,7 +18,7 @@ import numpy as np
 import torch
 
 from leapp.utils.enums import Kind
-from leapp.utils.semantics import Axis, TensorSemantics, string_capacity
+from leapp.utils.semantics import Axis, TensorSemantics
 
 from .traced_string import StringCaptureError
 
@@ -91,12 +91,18 @@ def declared_capacity(semantics, name):
     axes = getattr(semantics, "axes", None)
     if axes is None:
         return DEFAULT_CAPACITY
-    capacity = string_capacity(axes)
-    if capacity is None:
+    size = getattr(axes[-1], "size", None) if axes else None
+    if (
+        len(axes) != 2
+        or axes[0] is not None
+        or not isinstance(size, tuple)
+        or len(size) != 1
+        or axes[1] != Axis(size=size)
+    ):
         raise StringCaptureError(
             f"{name}: declare string inputs with leapp.string(name, value, max_bytes=...)"
         )
-    return capacity
+    return size[0]
 
 
 def encode(value, capacity):
@@ -618,7 +624,12 @@ def regex_sub_patch(implementations: Mapping[str, Callable[..., Text]]):
         from .string_patching import capture_call
 
         return capture_call(
-            node, "re.sub", _SUB, args, kwargs, factory=(lambda: lowering, ())
+            node,
+            "re.sub",
+            _SUB,
+            args,
+            kwargs,
+            factory=lambda result, keywords: lowering,
         )
 
     def capture_regex(*args, **kwargs):

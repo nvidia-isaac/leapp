@@ -102,7 +102,8 @@ Both measured and desired joint positions use ``Kind.JOINT_POSITION``.
 
 ``Kind.STRING`` is reserved for string inputs declared with
 :ref:`leapp.string() <api-string>`. A Python string value selects it
-automatically; LEAPP rejects it on tensors and outputs.
+automatically. ``compile_graph()`` rejects it on tensors and outputs, and
+rejects any other kind on a string input.
 
 .. _semantics-axes:
 .. _semantics-time-axes:

@@ -164,7 +164,7 @@ build command:
 
 .. code-block:: text
 
-   LEAPP Warp pt2 runtime was not found at <path>. Run leapp-build-warp-runtime
-   or set LEAPP_WARP_PT2_CUSTOM_OP_LIBRARY.
+   LEAPP warp pt2 runtime was not found at <path>. Run leapp-build-operators
+   warp, or set LEAPP_WARP_PT2_CUSTOM_OP_LIBRARY or LEAPP_OPERATOR_BUILD_DIR.
 
 See :doc:`installation`.

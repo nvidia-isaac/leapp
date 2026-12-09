@@ -472,18 +472,24 @@ class LeappNode:
                     f"Unused {direction} semantics in '{self.name}', no matching "
                     f"port (misspelled or removed): {sorted(unused)}"
                 )
-            # Replay treats Kind.STRING ports as UTF-8, so reject it on tensor ports.
+            # Replay packs exactly the Kind.STRING inputs as UTF-8, so the kind
+            # must match how each port was captured.
             strings = self.string_inputs if direction == "inputs" else set()
-            reserved = {
+            is_string = {
+                name: bool(strings.intersection(port.declared_names))
+                for port in ports
+                for name in port.declared_names
+            }
+            mismatched = sorted(
                 name
                 for name, semantics in entries.items()
-                if name in names - strings
-                and semantics.to_dict().get("kind") == Kind.STRING
-            }
-            if reserved:
+                if name in is_string
+                and (semantics.to_dict().get("kind") == Kind.STRING) != is_string[name]
+            )
+            if mismatched:
                 raise ValueError(
-                    f"Kind.STRING in '{self.name}' {direction} {sorted(reserved)} is "
-                    "reserved for string inputs declared with leapp.string()"
+                    f"'{self.name}' {direction} {mismatched}: Kind.STRING is reserved "
+                    "for string inputs declared with leapp.string(), which must use it"
                 )
             for port in ports:
                 self._lookup_port_semantics(entries, port)

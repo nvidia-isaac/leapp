@@ -145,6 +145,7 @@ class TracingPatcher:
         self.numpy = NumpyPatchBackend()
 
         self.warp = None
+        self.strings = None
         self._user_patches = AttributePatchRegistry()
         self._installed = False
 
@@ -165,6 +166,8 @@ class TracingPatcher:
         definitions = _validate_user_patches(patching)
         self.warp = _try_create_warp_backend(warp_source_recovery)
         try:
+            # String hooks go first, so later patches that wrap them come off first.
+            self._install_strings()
             if self.torch is not None:
                 self.torch.install()
             if self.numpy is not None:
@@ -194,12 +197,27 @@ class TracingPatcher:
 
     def uninstall(self) -> None:
         """Restore every backend that is still installed."""
-        if not self._installed:
-            return
-
-        self._user_patches.restore()
+        if self._installed:
+            self._user_patches.restore()
+            self._installed = False
         self._uninstall_defaults()
-        self._installed = False
+
+    def activate_strings(self, capture) -> None:
+        """Trace string operations on ``capture``'s inputs."""
+        # Without global patching, the first string input installs the hooks.
+        self._install_strings().activate(capture)
+
+    def deactivate_strings(self, capture=None) -> None:
+        if self.strings is not None:
+            self.strings.deactivate(capture)
+
+    def _install_strings(self):
+        if self.strings is None:
+            from .primitives.string_patching import Patches
+
+            self.strings = Patches()
+            self.strings.install()
+        return self.strings
 
     def _uninstall_defaults(self) -> None:
         if self.warp is not None and self.warp.installed:
@@ -208,6 +226,9 @@ class TracingPatcher:
             self.numpy.uninstall()
         if self.torch.installed:
             self.torch.uninstall()
+        if self.strings is not None:
+            self.strings.restore()
+            self.strings = None
 
 
 def get_warp_backend() -> WarpPatchBackend | None:

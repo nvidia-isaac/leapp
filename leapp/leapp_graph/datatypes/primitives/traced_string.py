@@ -243,20 +243,17 @@ class StringCapture:
         from leapp.utils.enums import Kind
         from leapp.utils.semantics import TensorSemantics
 
-        return {
-            **metadata,
-            **{
-                name: replace(
-                    metadata.get(name)
-                    or self.node._semantics["inputs"].get(name)
-                    or TensorSemantics(name),
-                    ref=None,
-                    axes=None,
-                    kind=Kind.STRING,
-                )
-                for name in capacities
-            },
-        }
+        packed = {}
+        for name in capacities:
+            declared = (
+                metadata.get(name)
+                or self.node._semantics["inputs"].get(name)
+                or TensorSemantics(name)
+            )
+            # Keep a declared kind so compile_graph() can reject a mismatch.
+            kind = declared.kind or Kind.STRING
+            packed[name] = replace(declared, ref=None, axes=None, kind=kind)
+        return {**metadata, **packed}
 
     @contextmanager
     def output_boundary(self, payload, static_outputs, options, patcher):

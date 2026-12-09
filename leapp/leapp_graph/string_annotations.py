@@ -13,27 +13,10 @@ class StringAnnotations:
     def __init__(self, manager):
         self.manager = manager
         self._captures = {}
-        self._patches = None
 
     def reset(self):
-        self.restore_strings()
+        self.manager.patcher.deactivate_strings()
         self._captures.clear()
-
-    def activate_strings(self, capture):
-        from .datatypes.primitives.string_patching import Patches
-
-        if self._patches is None:
-            self._patches = Patches()
-        self._patches.activate(capture)
-
-    def deactivate_strings(self, capture):
-        if self._patches is not None:
-            self._patches.deactivate(capture)
-
-    def restore_strings(self):
-        if self._patches is not None:
-            self._patches.restore()
-            self._patches = None
 
     def __contains__(self, name):
         return name in self._captures
@@ -54,14 +37,16 @@ class StringAnnotations:
         return capture
 
     def open(self, name, inputs, metadata):
-        captured = self._capture(name).open(inputs, metadata, self)
+        captured = self._capture(name).open(inputs, metadata, self.manager.patcher)
         return self.manager._passthrough_dict_values(captured)
 
     def publish(self, name, tensors, metadata, static_outputs, options):
         capture = self._captures[name]
         node = capture.node
         first_capture = node.is_tracing
-        with capture.output_boundary(tensors, static_outputs, options, self) as (
+        with capture.output_boundary(
+            tensors, static_outputs, options, self.manager.patcher
+        ) as (
             tensors,
             export_with,
             backend_params,

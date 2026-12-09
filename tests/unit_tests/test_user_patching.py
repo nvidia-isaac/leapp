@@ -221,6 +221,7 @@ class TestWarpPatchingGate(unittest.TestCase):
                 clear=False,
             ),
         ):
+            os.environ.pop("LEAPP_OPERATOR_BUILD_DIR", None)
             for env_name in patching_module.WARP_RUNTIME_ENVIRONMENTS.values():
                 os.environ.pop(env_name, None)
 
@@ -326,6 +327,7 @@ class TestWarpPatchingGate(unittest.TestCase):
                 clear=False,
             ),
         ):
+            os.environ.pop("LEAPP_OPERATOR_BUILD_DIR", None)
             for env_name in patching_module.WARP_RUNTIME_ENVIRONMENTS.values():
                 os.environ.pop(env_name, None)
             runtime_library = warp_runtime_artifact_paths()["onnx"]

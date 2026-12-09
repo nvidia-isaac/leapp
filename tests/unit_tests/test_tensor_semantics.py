@@ -509,21 +509,15 @@ def test_metadata_without_values_validates_intrinsic_rules():
 @pytest.mark.parametrize(
     "kwargs,error",
     [
-        ({"ref": torch.zeros(1), "kind": Kind.STRING}, "requires a Python string"),
-        ({"ref": "text", "kind": Kind.IMAGE}, "must use Kind.STRING"),
-        ({"ref": "text", "axes": [Axis(size=(3, 4))]}, "max_bytes"),
-        ({"kind": "string", "axes": [None, Axis("element", size=(8,))]}, "max_bytes"),
-        ({"ref": "text", "extra": {"kind": "prompt"}}, "kind in extra"),
-        # Strings still serialize the shared fields, so check them too.
-        ({"ref": "text", "is_setpoint": "false"}, "is_setpoint"),
-        ({"ref": "text", "expressed_in": 5}, "expressed_in"),
-        ({"ref": "text", "extra": {"axes": 1}}, "rather than extra"),
+        ({"is_setpoint": "false"}, "is_setpoint"),
+        ({"expressed_in": 5}, "expressed_in"),
+        ({"extra": {"axes": 1}}, "rather than extra"),
     ],
 )
-def test_string_kind_is_reserved_for_python_strings(kwargs, error):
-    """String declarations fail where they are written, not during capture."""
+def test_string_semantics_keep_shared_field_checks(kwargs, error):
+    """Strings serialize the shared fields, so construction still checks them."""
     with pytest.raises((TypeError, ValueError), match=error):
-        TensorSemantics("prompt", **kwargs)
+        TensorSemantics("prompt", "text", **kwargs)
 
 
 @pytest.mark.parametrize(

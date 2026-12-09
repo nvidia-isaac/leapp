@@ -52,8 +52,12 @@ adapters in the same environment that will run LEAPP:
 
 .. code-block:: bash
 
-   leapp-build-warp-runtime
-   leapp-build-warp-runtime --status
+   leapp-build-operators warp
+   leapp-build-operators --status
+
+Without operator names, ``leapp-build-operators`` builds every custom operator
+whose build tools are installed, including the
+:ref:`native tokenizer <string-tokenizer-operator>` used by string models.
 
 The build command does not install dependencies. It checks for the Warp
 library and APIC header, the ONNX Runtime shared library, PyTorch CMake
@@ -65,6 +69,10 @@ build automatically:
 
 * Linux: ``${XDG_CACHE_HOME:-~/.cache}/leapp/warp-runtime/build``
 * Windows: ``%LOCALAPPDATA%\leapp\warp-runtime\build``
+
+Set ``LEAPP_OPERATOR_BUILD_DIR`` to build and find every operator under
+``<dir>/<operator>`` instead, for example on a machine whose home directory is
+not writable.
 
 Rebuild after changing PyTorch, Warp, ONNX Runtime, or CUDA, and restart
 Python processes that already loaded either library. The cache is not

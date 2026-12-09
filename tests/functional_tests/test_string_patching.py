@@ -189,6 +189,8 @@ def test_module_level_capture_exports_once_and_replays_changed_inputs(
     tmp_path, backend, native_runtime
 ):
     """Cold callback capture and fresh-process replay of two tokenizers and call settings."""
+    pytest.importorskip("tokenizers")
+    pytest.importorskip("transformers")
     repo = str(Path(__file__).resolve().parents[2])
     paths = [repo, os.environ.get("PYTHONPATH")]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, paths)))
@@ -241,26 +243,43 @@ def test_undeclared_token_width_rejects_export(
         leapp.compile_graph(visualize=False, strict=True)
 
 
-def test_tokenizer_backend_is_checked_by_the_registry(tmp_path, tokenizer):
-    """A tokenizer that survives pruning rejects backends without its lowering.
+@pytest.mark.parametrize(
+    "kind,options,backend,error",
+    [
+        (None, {}, "onnx-torchscript", "cannot export the native tokenizer"),
+        (None, {"return_offsets_mapping": True}, "onnx", "depends on a failed capture"),
+        (leapp.Kind.JOINT_POSITION, {}, "onnx", "reserved for string inputs"),
+    ],
+)
+def test_live_tokenizer_node_rejects_what_it_cannot_export(
+    tmp_path, tokenizer, kind, options, backend, error
+):
+    """A tokenizer that survives pruning rejects unsupported backends and options.
 
     String capture accepts any backend, so the unused-input case above can use
-    JIT; this checks the registry still guards the tokenizer itself.
+    JIT; the registry still guards the tokenizer itself. An unsupported option is
+    recorded at capture and rejected once an output depends on it. A tensor kind
+    declared ahead of a string port is kept, so compile rejects the mismatch.
     """
-    leapp.start("legacy_onnx", save_path=str(tmp_path), global_patching=False)
-    try:
-        text = leapp.annotate.input_tensors("tokenizer", {"text": "hello world"})
-        encoded = tokenizer(
-            text, padding="max_length", max_length=4, return_tensors="pt"
-        )
-        leapp.annotate.output_tensors(
-            "tokenizer",
-            token_outputs(encoded, size=(4, 4)),
-            export_with="onnx-torchscript",
-        )
-    finally:
-        leapp.stop()
-    with pytest.raises(NotImplementedError, match="cannot export the native tokenizer"):
+    with pytest.raises((NotImplementedError, ValueError), match=error):
+        leapp.start("rejected", save_path=str(tmp_path), global_patching=False)
+        try:
+            leapp.annotate.set_semantics(
+                "tokenizer",
+                inputs=[leapp.TensorSemantics("text", kind=kind)],
+                allow_unregistered_ports=True,
+            )
+            text = leapp.annotate.input_tensors("tokenizer", {"text": "hello world"})
+            encoded = tokenizer(
+                text, padding="max_length", max_length=4, return_tensors="pt", **options
+            )
+            leapp.annotate.output_tensors(
+                "tokenizer",
+                token_outputs({"ids": encoded["input_ids"]}, size=(4, 4)),
+                export_with=backend,
+            )
+        finally:
+            leapp.stop()
         leapp.compile_graph(visualize=False, strict=True)
 
 
@@ -396,7 +415,7 @@ def test_string_size_declarations_are_checked_at_capture_boundaries(tmp_path):
         ):
             record(4)
         hand_written = [None, leapp.Axis(size=(1, 8))]
-        with pytest.raises(ValueError, match=r"leapp\.string"):
+        with pytest.raises(StringCaptureError, match=r"leapp\.string"):
             leapp.annotate.input_tensors(
                 "hand", leapp.TensorSemantics("text", "hi", axes=hand_written)
             )
@@ -572,6 +591,13 @@ def test_unused_prompt_preserves_ordinary_onnx_port_aliases(tmp_path):
         pytest.param(
             lambda text: re.sub("!", "", text, count=1), False, id="dead-callback"
         ),
+        pytest.param(
+            lambda text: make_tokenizer()(
+                text, return_offsets_mapping=True, return_tensors="pt"
+            ),
+            False,
+            id="dead-tokenizer-option",
+        ),
         pytest.param(lambda text: re.sub("unregistered", "", text), True, id="direct"),
         pytest.param(lambda text: text.split()[0].lower(), True, id="downstream"),
     ],
@@ -615,9 +641,8 @@ def test_unsupported_dependencies_are_pruned_or_rejected_by_fx(
         node = _MANAGER.nodes["tokenizer"]
         ids, mask = replay_text_fx(node, "WORLD")
         assert ids.tolist() == [[3]] and mask.tolist() == [[1]]
-        # Pruning removes the dead call's placeholder module.
-        root = node.tracer.root
-        assert all(type(child) is not torch.nn.Module for child in root.children())
+        # The dead call's lowering stays out of the exported module.
+        assert not any(isinstance(child, utf8._RegexSub) for child in node.m.modules())
 
 
 def test_regex_callback_rejects_wrong_exported_values(
