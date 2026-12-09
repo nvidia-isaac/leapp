@@ -45,7 +45,7 @@ def _require_module(name: str, install_hint: str):
         return importlib.import_module(name)
     except ImportError as exc:
         raise RuntimeError(
-            f"{name} is required to build LEAPP Warp support but is not "
+            f"{name} is required to build LEAPP native operators but is not "
             "installed. "
             f"Install it first with {install_hint}. "
             "leapp-build-operators never installs dependencies."
@@ -243,6 +243,8 @@ def build_tokenizer_runtime(build_dir: str | Path | None = None) -> dict[str, Pa
             "Cargo (Rust 1.88+) is required to build the LEAPP tokenizer but was "
             "not found."
         )
+    # PyTorch's C++ extension helpers, used for the PT2 library, import setuptools.
+    _require_module("setuptools", "pip install setuptools")
     directory = (
         Path(build_dir).expanduser().resolve()
         if build_dir is not None
