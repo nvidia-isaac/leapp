@@ -15,12 +15,14 @@
 # limitations under the License.
 #
 import functools
+from copy import copy, deepcopy
 import torch
 from leapp.utils.diagnostics import (
     export_error_hint,
     mismatch_type,
     validation_hint,
 )
+from leapp.utils.enums import Kind
 from leapp.utils.semantics import TensorSemantics
 from leapp.utils.tensor_description import (
     describe_io,
@@ -30,14 +32,16 @@ from leapp.leapp_graph.datatypes import is_traced_type
 from leapp.backends.export_backend import NoneExportBackend
 from leapp.leapp_graph.custom_operator_registry import prepare_and_validate
 from leapp.leapp_graph.custom_operator_registry.warp_operator.bundle import (
-    iter_warp_segments_from_graph,
+    iter_warp_runner_nodes,
 )
 from leapp.utils.logging import _get_logger
 from leapp.utils.shape_contracts import (
     build_declared_shape_contract,
+    get_shape_contract,
     has_variable_axis_declaration,
     has_variable_inputs,
     validate_declared_sizes,
+    validate_unchanged_axis_sizes,
     validate_shape_contract,
 )
 
@@ -90,10 +94,13 @@ class LeappNode:
         # i/o settings
         self.inputs = []
         self.outputs = []
+        self._semantics = {"inputs": {}, "outputs": {}}
         self.input_formats = []
         self.output_formats = []
         # trimmed inputs are inputs that are not used in the computation or directly returned as output
         self.trimmed_inputs = set()
+        # Inputs captured from Python strings; only these may use Kind.STRING.
+        self.string_inputs = set()
         # Ports with axis size declarations by (is_input, alias); kept after
         # pruning so a re-entry still checks a pruned input's sizes.
         self._declared_ports = {}
@@ -167,19 +174,20 @@ class LeappNode:
             torch.cuda.empty_cache()
 
     def get_description(self):
-        # dynamically generate i/o descriptions depending on need
-        # Directly use the TensorDescription objects in self.inputs
-        input_descriptions = [input.dict() for input in self.inputs]
-
-        # Directly use the TensorDescription objects in self.outputs
-        output_descriptions = [output.dict() for output in self.outputs]
+        description = {}
+        for direction in ("inputs", "outputs"):
+            description[direction] = [
+                port.dict(semantics=self.get_port_semantics(direction, port))
+                for port in getattr(self, direction)
+            ]
 
         parameters = {
             "model_path": self.model_path,
             "md5sum": self.md5sum,
             "sha256sum": self.sha256sum,
             "backend": self.get_backend(),
-            "warp_segments": len(iter_warp_segments_from_graph(self.graph))
+            # Count by op target: functionalization drops LEAPP node metadata.
+            "warp_segments": len(iter_warp_runner_nodes(self.graph))
             if hasattr(self, "graph")
             else 0,
         }
@@ -188,9 +196,6 @@ class LeappNode:
         if backend_metadata:
             parameters.update(backend_metadata)
 
-        description = {}
-        description["inputs"] = input_descriptions
-        description["outputs"] = output_descriptions
         description["parameters"] = parameters
 
         return description
@@ -239,7 +244,7 @@ class LeappNode:
             )
 
             self.export_backend = ExportedProgramExportBackend(self, backend_params)
-        elif backend == "executorch":
+        elif backend == "executorch" or backend == "pte":
             self.backend = "executorch"
             from leapp.backends.executorch_backend import ExecuTorchExportBackend
 
@@ -280,6 +285,11 @@ class LeappNode:
     def is_tracing(self) -> bool:
         """Whether this node is currently recording operations."""
         return False
+
+    @property
+    def has_ports(self) -> bool:
+        """Whether tensors are registered; False for set_semantics()-only nodes."""
+        return bool(self.inputs or self.outputs)
 
     def publish_output_port(self, value, port: str):
         """Record that ``value`` is this node's output named ``port``.
@@ -339,29 +349,157 @@ class LeappNode:
             existing_names.add(description.name_str)
             current_io_list.append(description)
 
-    @staticmethod
-    def _apply_semantics_to_descriptions(io_descriptions, semantics):
-        if semantics is None:
-            return
-        if len(io_descriptions) == 1:
-            io_descriptions[0].init_semantics(semantics)
-            return
-
-        semantic_fields = semantics.to_dict()
-        for desc in io_descriptions:
-            desc.init_semantics(
-                TensorSemantics(
-                    name=desc.name,
-                    ref=desc.value,
-                    **semantic_fields,
+    def set_semantics(
+        self, *, inputs=None, outputs=None, states=None, allow_unregistered_ports=False
+    ):
+        """Atomically replace entries in the node's independent semantic map."""
+        if not isinstance(allow_unregistered_ports, bool):
+            raise TypeError("allow_unregistered_ports must be a boolean")
+        if states is not None and not isinstance(states, (list, tuple)):
+            raise TypeError("states must be a list of TensorSemantics")
+        updates = []
+        for direction, descriptions in (("inputs", inputs), ("outputs", outputs)):
+            if descriptions is None:
+                descriptions = []
+            if not isinstance(descriptions, (list, tuple)):
+                raise TypeError(f"{direction} must be a list of TensorSemantics")
+            seen = set()
+            for semantics in [*descriptions, *(states or [])]:
+                if not isinstance(semantics, TensorSemantics):
+                    raise TypeError(f"{direction} must contain only TensorSemantics")
+                name = semantics.name
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError("TensorSemantics requires a non-empty port name")
+                port = self.get_io_description_by_name(name, getattr(self, direction))
+                if not allow_unregistered_ports and port is None:
+                    raise ValueError(
+                        f"Invalid {direction[:-1]} port name {name!r} for node {self.name!r}. "
+                        "To predefine semantics, pass allow_unregistered_ports=True."
+                    )
+                validate_unchanged_axis_sizes(port, name, semantics)
+                name = port.declared_name if port is not None else name
+                if name in seen:
+                    raise ValueError(f"Duplicate {direction} semantics for '{name}'")
+                seen.add(name)
+                snapshot = self._prepare_semantics(
+                    semantics,
+                    name,
+                    direction,
+                    shape=port.shape if port is not None else None,
                 )
+                updates.append((direction, name, port, snapshot))
+        for direction, name, port, semantics in updates:
+            entries = self._semantics[direction]
+            if port is not None:
+                for alias in port.declared_names:
+                    entries.pop(alias, None)
+            entries[name] = semantics
+
+    @staticmethod
+    def _prepare_semantics(semantics, name, direction, shape=None):
+        # Drop ref before copying to avoid retaining a tensor or traced graph.
+        snapshot = copy(semantics)
+        snapshot.ref = None
+        snapshot = deepcopy(snapshot)
+        snapshot.name = name
+        snapshot.__post_init__()
+        if direction == "outputs" and snapshot.is_setpoint:
+            raise ValueError("is_setpoint=True applies only to inputs")
+        if set(snapshot.to_dict()) & {"name", "dtype", "shape", "type"}:
+            raise ValueError("Semantic metadata cannot replace port structure")
+        if shape is not None:
+            snapshot.validate_shape(shape)
+        return snapshot
+
+    @staticmethod
+    def _lookup_port_semantics(entries, description):
+        matches = [
+            entries[name] for name in description.declared_names if name in entries
+        ]
+        if len(matches) > 1:
+            raise ValueError(
+                f"Duplicate semantics for port '{description.declared_name}'"
             )
+        if not matches:
+            return None
+        semantics = matches[0]
+        semantics.validate_shape(description.shape)
+        contract = get_shape_contract(description)["shape"]
+        for index, axis in enumerate(semantics.axes or []):
+            if (
+                axis is not None
+                and axis.names is not None
+                and isinstance(contract[index], str)
+            ):
+                raise ValueError(
+                    f"'{description.declared_name}': variable axis {index} cannot "
+                    "have fixed exhaustive names"
+                )
+        return semantics
+
+    def get_port_semantics(self, direction, description):
+        """Look up current node metadata without storing it on the port."""
+        semantics = self._lookup_port_semantics(self._semantics[direction], description)
+        return semantics.to_dict() if semantics is not None else {}
+
+    def _record_semantics(self, io_descriptions, semantics, direction):
+        entries = self._semantics[direction]
+        if semantics is None:
+            for desc in io_descriptions:
+                self._lookup_port_semantics(entries, desc)
+            return
+        updated = entries.copy()
+        for desc in io_descriptions:
+            snapshot = self._prepare_semantics(
+                semantics, desc.declared_name, direction, shape=desc.shape
+            )
+            for alias in desc.declared_names:
+                updated.pop(alias, None)
+            updated[desc.declared_name] = snapshot
+        for desc in io_descriptions:
+            self._lookup_port_semantics(updated, desc)
+        entries.clear()
+        entries.update(updated)
+
+    def validate_semantics(self):
+        """Check entries against existing ports; warn about unused entries."""
+        for direction, entries in self._semantics.items():
+            ports = getattr(self, direction)
+            names = {name for port in ports for name in port.declared_names}
+            unused = entries.keys() - names
+            if unused:
+                _get_logger().warning(
+                    f"Unused {direction} semantics in '{self.name}', no matching "
+                    f"port (misspelled or removed): {sorted(unused)}"
+                )
+            # Replay packs exactly the Kind.STRING inputs as UTF-8, so the kind
+            # must match how each port was captured.
+            strings = self.string_inputs if direction == "inputs" else set()
+            is_string = {
+                name: bool(strings.intersection(port.declared_names))
+                for port in ports
+                for name in port.declared_names
+            }
+            mismatched = sorted(
+                name
+                for name, semantics in entries.items()
+                if name in is_string
+                and (semantics.to_dict().get("kind") == Kind.STRING) != is_string[name]
+            )
+            if mismatched:
+                raise ValueError(
+                    f"'{self.name}' {direction} {mismatched}: Kind.STRING is reserved "
+                    "for string inputs declared with leapp.string(), which must use it"
+                )
+            for port in ports:
+                self._lookup_port_semantics(entries, port)
 
     def add_output(self, output_name, raw_output_name, output_value, semantics=None):
         io_descriptions, output_format = describe_io(
             output_name, raw_output_name, output_value
         )
-        self._apply_semantics_to_descriptions(io_descriptions, semantics)
+        self._record_semantics(io_descriptions, semantics, "outputs")
+        self._record_declared_sizes(io_descriptions, "outputs")
         for desc in io_descriptions:
             desc.cached_values = [
                 torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
@@ -381,7 +519,8 @@ class LeappNode:
         io_descriptions, input_format = describe_io(
             input_name, raw_input_name, input_value
         )
-        self._apply_semantics_to_descriptions(io_descriptions, semantics)
+        self._record_semantics(io_descriptions, semantics, "inputs")
+        self._record_declared_sizes(io_descriptions, "inputs")
         for desc in io_descriptions:
             desc.cached_values = [
                 torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
@@ -391,6 +530,21 @@ class LeappNode:
         # used to rebuild the nested i/o
         self.input_formats.append(input_format)
         return io_descriptions
+
+    def _record_declared_sizes(self, descriptions, direction):
+        """Fix the port's sizes from its declaration at registration.
+
+        The entry may be inline or predeclared with ``set_semantics()``. Size
+        bounds are port structure; later metadata updates go only to the
+        node's semantic map and cannot change them. Ports without size
+        declarations carry no semantics.
+        """
+        for desc in descriptions:
+            declared = self._semantics[direction].get(desc.declared_name)
+            if declared is not None and any(
+                axis is not None and axis.is_variable for axis in declared.axes or []
+            ):
+                desc.init_semantics(copy(declared))
 
     def _index_declared_ports(self, descriptions, *, is_input):
         for desc in descriptions:
@@ -434,7 +588,10 @@ class LeappNode:
                     io_description.shape,
                     f"{self.name}/{io_description.name_str}",
                 )
-            if io_description.name_str in self.trimmed_inputs:
+            if (
+                current_io_list is self.inputs
+                and io_description.name_str in self.trimmed_inputs
+            ):
                 # we skip validation for inputs that are not used in the model
                 continue
             existing_io_description = LeappNode.get_io_description_by_name(

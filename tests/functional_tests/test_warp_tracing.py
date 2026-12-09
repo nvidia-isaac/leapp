@@ -374,6 +374,7 @@ class TestWarpOp(WarpTestCase, LEAPPFunctionalTestBase):
         self.verify_node_io(node, inputs=1, outputs=1)
         self.assertEqual(len(node.warp_segments), 1)
         self.verify_all_models_exist("node_a")
+        self._assert_exported_warp_segments("node_a", 1)
 
     def test_cuda_warp_to_torch_to_warp_in_one_node(self):
         node = self._run_warp_to_torch_to_warp_node(self.DEVICE)
@@ -809,15 +810,19 @@ class TestWarpCompoundType(WarpTestCase, LEAPPFunctionalTestBase):
 class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
     NODE_NAME = "node_a"
 
-    def test_pt2_runner_recompiles_incompatible_exported_modules(self):
+    def test_runners_recompile_incompatible_modules_once_per_cache(self):
         """Exercise source packaging and native replay beyond eager FX execution.
 
-        Rejecting the packaged CUBIN forces the destination's native runner to
-        compile the retained source, as it would on a different GPU architecture.
+        Rejecting the packaged CUBIN forces each backend's native runner to
+        compile the retained source, as it would on a different GPU
+        architecture. A later session (fresh runner) must reuse that guest
+        code from the persistent bundle cache instead of compiling again, and
+        must restore a deleted cached capture file.
         """
         from leapp.leapp_graph import warp_op
 
         pack_bundle = warp_op.pack_bundle
+        module = self.kernels.add_scalar.module
 
         def pack_incompatible_bundle(wrp_path):
             modules_dir = wrp_path.with_name(wrp_path.stem + "_modules")
@@ -828,25 +833,98 @@ class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
                 binary.write_bytes(b"incompatible CUDA module")
             return pack_bundle(wrp_path)
 
-        with (
-            mock.patch.object(wp.config, "cuda_output", "cubin"),
-            mock.patch.object(warp_op, "pack_bundle", pack_incompatible_bundle),
-        ):
-            source = wp.ones(3, dtype=wp.float32, device=self.DEVICE)
-            self._launch_add(source, 2.0)  # Also cover modules compiled before tracing.
-            node = self._run_single_node_operation(
-                lambda values: self._launch_add(values, 2.0), export_with="pt2"
-            )
-            leapp.compile_graph(visualize=False)
-            self.assertEqual(wp.config.cuda_output, "cubin")
+        for backend in ("onnx", "pt2"):
+            with (
+                self.subTest(backend=backend),
+                tempfile.TemporaryDirectory() as cache_dir,
+                mock.patch.dict(os.environ, {"LEAPP_WARP_APIC_CACHE_DIR": cache_dir}),
+            ):
+                with (
+                    mock.patch.object(wp.config, "cuda_output", "cubin"),
+                    mock.patch.object(warp_op, "pack_bundle", pack_incompatible_bundle),
+                ):
+                    source = wp.ones(3, dtype=wp.float32, device=self.DEVICE)
+                    # Rebuild before tracing: cached binaries may have no source.
+                    with mock.patch.object(wp.config, "cache_kernels", False):
+                        module.unload()
+                        self._launch_add(source, 2.0)
+                    node = self._run_single_node_operation(
+                        lambda values: self._launch_add(values, 2.0),
+                        export_with=backend,
+                        warp_source_recovery="required",
+                    )
+                    leapp.compile_graph(visualize=False)
+                    self.assertEqual(wp.config.cuda_output, "cubin")
+                self._assert_compiled_segments(node, 1)
 
-        self._assert_compiled_segments(node, 1)
+                guest_code = []
+                for inputs, outputs in (
+                    ([10.0, 20.0, 30.0], [12.0, 22.0, 32.0]),
+                    ([-1.0, 0.5, 7.0], [1.0, 2.5, 9.0]),
+                ):
+                    if guest_code:
+                        (segment,) = Path(cache_dir).glob("*/segment.wrp")
+                        segment.unlink()
+                    self.verify_inference_manager(
+                        source_inputs={
+                            "node_a/in_a": torch.tensor(inputs, device=self.DEVICE)
+                        },
+                        source_outputs={
+                            "node_a/out_a": torch.tensor(outputs, device=self.DEVICE)
+                        },
+                    )
+                    guest_code.append(
+                        {
+                            path: path.stat().st_mtime_ns
+                            for path in Path(cache_dir).glob(
+                                "*/segment_modules/apic_guest_*"
+                            )
+                        }
+                    )
+                # One cold compilation, then reuse with no rebuild.
+                self.assertEqual(len(guest_code[0]), 1)
+                self.assertEqual(guest_code[1], guest_code[0])
+
+    def test_ineligible_source_exports_replayable_binaries(self):
+        """Warp's actual source rejection produces a usable binary-only artifact.
+
+        CPU policy tests cover the other modes and fatal errors. This checks
+        the real Warp error, package contents, warning, and native replay.
+        """
+        from warp._src import context as warp_context
+        from leapp.leapp_graph import warp_op
+
+        pack_bundle = warp_op.pack_bundle
+        packaged_sources = []
+
+        def record_sources(wrp_path):
+            modules_dir = wrp_path.with_name(wrp_path.stem + "_modules")
+            packaged_sources.append(list(modules_dir.glob("*.cu")))
+            return pack_bundle(wrp_path)
+
+        with (
+            mock.patch.object(warp_op, "pack_bundle", record_sources),
+            mock.patch.object(
+                warp_context,
+                "_apic_prepare_cuda_source",
+                side_effect=ValueError("caller-provided CUDA include directories"),
+            ),
+        ):
+            self._run_single_node_operation(
+                lambda values: self._launch_add(values, 2.0),
+                warp_source_recovery="auto",
+            )
+        self.assertEqual(packaged_sources, [[]])
+        log_text = Path(self.TEST_GRAPH_NAME, "log.txt").read_text()
+        self.assertIn("exported binaries only", log_text)
+        self.assertIn("caller-provided CUDA include", log_text)
+        leapp.compile_graph(visualize=False)
         self.verify_inference_manager(
             source_inputs={
-                "node_a/in_a": torch.tensor([10.0, 20.0, 30.0], device=self.DEVICE)
+                "node_a/in_a": torch.tensor([4.0, 5.0, 6.0], device=self.DEVICE)
             },
             source_outputs={
-                "node_a/out_a": torch.tensor([12.0, 22.0, 32.0], device=self.DEVICE)
+                "node_a/out_a": torch.tensor([6.0, 7.0, 8.0], device=self.DEVICE)
             },
         )
 
@@ -881,8 +959,11 @@ class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
             tempfile.TemporaryDirectory() as cache_dir,
             mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache_dir}),
         ):
+            os.environ.pop("LEAPP_OPERATOR_BUILD_DIR", None)
             os.environ.pop("LEAPP_WARP_PT2_CUSTOM_OP_LIBRARY")
-            with self.assertRaisesRegex(FileNotFoundError, "leapp-build-warp-runtime"):
+            with self.assertRaisesRegex(
+                FileNotFoundError, "leapp-build-operators warp"
+            ):
                 leapp.compile_graph(visualize=False)
 
     def test_onnx_runner_requires_custom_op_library(self):
@@ -896,11 +977,14 @@ class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
             tempfile.TemporaryDirectory() as cache_dir,
             mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache_dir}),
         ):
+            os.environ.pop("LEAPP_OPERATOR_BUILD_DIR", None)
             os.environ.pop("LEAPP_WARP_ONNX_CUSTOM_OP_LIBRARY")
             manager = InferenceManager(
                 f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
             )
-            with self.assertRaisesRegex(FileNotFoundError, "leapp-build-warp-runtime"):
+            with self.assertRaisesRegex(
+                FileNotFoundError, "leapp-build-operators warp"
+            ):
                 manager.run_policy(manager.get_mock_input())
 
     def test_one_array_read_by_three_launches_is_one_segment_input(self):
@@ -1202,45 +1286,6 @@ class TestWarpAutomaticSegmentDetection(WarpTestCase, LEAPPFunctionalTestBase):
         self._assert_compiled_segments(node, 3)
 
 
-class TestGlobalPatchingAliasScan(WarpTestCase, LEAPPFunctionalTestBase):
-    """Global patching reads attributes off every loaded module's namespace.
-
-    Repointing an alias such as ``from warp import launch`` means asking each
-    already-imported name whether Warp defined it, so the scan touches objects
-    belonging to unrelated third-party libraries.
-    """
-
-    def test_scan_tolerates_a_lazy_import_placeholder(self):
-        """A stub for a missing optional dependency must not abort ``leapp.start``.
-
-        Libraries such as trimesh, which urdfpy imports, park an object in their
-        namespace that answers every attribute with the ImportError it stands
-        for. Asking it for a defining module raises ``ModuleNotFoundError``,
-        which ``getattr``'s default does not absorb because the default only
-        covers ``AttributeError``.
-        """
-
-        class ExceptionWrapper:
-            def __init__(self, exception):
-                object.__setattr__(self, "_exception", exception)
-
-            def __getattribute__(self, name):
-                raise object.__getattribute__(self, "_exception")
-
-            def __call__(self, *args, **kwargs):
-                raise object.__getattribute__(self, "_exception")
-
-        module = types.ModuleType("leapp_test_absent_dependency")
-        module.mesh_loader = ExceptionWrapper(
-            ModuleNotFoundError("No module named 'networkx'")
-        )
-        sys.modules[module.__name__] = module
-        self.addCleanup(sys.modules.pop, module.__name__, None)
-
-        leapp.start(name=self.TEST_GRAPH_NAME, global_patching=True)
-        leapp.stop()
-
-
 class TestWarpHiddenStateValidation(WarpTestCase, LEAPPFunctionalTestBase):
     """Validation replays an example and catches state the export keeps between calls."""
 
@@ -1287,6 +1332,104 @@ class TestWarpHiddenStateValidation(WarpTestCase, LEAPPFunctionalTestBase):
             with self.subTest(export_with=export_with):
                 self._trace_accumulator(export_with, register=True)
                 leapp.compile_graph(visualize=False)
+
+
+@wp.func
+def _square(x: wp.float32):
+    return x * x
+
+
+@wp.kernel(module="unique")
+def _fill_one(values: wp.array(dtype=wp.float32)):
+    values[wp.tid()] = 1.0
+
+
+class TestWarpNativeDispatch(WarpTestCase, LEAPPFunctionalTestBase):
+    """Tracing through Warp's own ``__warp_function__`` dispatch."""
+
+    NODE_NAME = "node_a"
+
+    def test_native_dispatch_traces_utilities_aliases_and_raw_calls(self):
+        """One CUDA export covers paths absent from the ordinary Warp tests.
+
+        A standalone scan must open the region before an early launch alias
+        records a reusable command. A raw-only launch and its allocation must
+        stay in that region. Map and Torch conversion preserve the result.
+        Changed-input replay checks all stages; teardown restores the alias
+        and dispatch flag. Optional-dependency placeholders stay untouched.
+        """
+        from leapp.leapp_graph.datatypes.patching import get_warp_backend
+        from leapp.leapp_graph.datatypes.warp import TracedWpArray
+
+        class MissingDependency:
+            def __getattribute__(self, name):
+                raise ModuleNotFoundError("No module named 'networkx'")
+
+            def __call__(self, *args, **kwargs):
+                raise ModuleNotFoundError("No module named 'networkx'")
+
+        natives = [wp.launch, wp.map, wp.get_module]
+        early = types.ModuleType("leapp_test_early_warp_aliases")
+        early.mesh_loader = MissingDependency()
+        early.launch = natives[0]
+        sys.modules[early.__name__] = early
+        self.addCleanup(sys.modules.pop, early.__name__, None)
+        raw_data = TracedWpArray.data
+        native_reads = []
+        scratch_buffers = []  # Keep allocations alive until their region closes.
+
+        def data_outside_native_calls(array):
+            backend = get_warp_backend()
+            if backend is not None and backend.paused:
+                native_reads.append(array)
+            return raw_data.fget(array)
+
+        def operation(values):
+            self.assertIs(early.launch, wp.launch)
+            self.assertIs(wp.map, natives[1])
+            self.assertIs(wp.get_module, natives[2])
+            scanned = wp.zeros(values.shape, dtype=values.dtype, device=values.device)
+            wp.utils.array_scan(values, scanned, inclusive=True)
+            shifted = wp.empty_like(scanned)
+            command = early.launch(
+                self.kernels.add_scalar,
+                dim=values.size,
+                inputs=[scanned, wp.float32(1.0)],
+                outputs=[shifted],
+                device=values.device,
+                record_cmd=True,
+            )
+            command.launch()
+            scratch = wp.zeros(values.shape, dtype=values.dtype, device=values.device)
+            wp.launch(_fill_one, dim=values.size, inputs=[scratch])
+            scratch_buffers.append(scratch)
+            averaged = wp.empty_like(shifted)
+            wp.launch(
+                self.kernels.average_three,
+                dim=values.size,
+                inputs=[shifted, scratch, scratch],
+                outputs=[averaged],
+                device=values.device,
+            )
+            return wp.to_torch(wp.map(_square, averaged))
+
+        with mock.patch.object(
+            TracedWpArray, "data", property(data_outside_native_calls)
+        ):
+            node = self._run_single_node_operation(operation)
+        self.assertEqual(native_reads, [])
+        self.assertFalse(wp.config.enable_array_function_overrides)
+        self.assertIs(wp.launch, natives[0])
+        self.assertIs(early.launch, natives[0])
+        leapp.compile_graph(visualize=False)
+        self._assert_compiled_segments(node, 1)
+        values = torch.tensor([-4.0, 0.0, 2.5], device=self.DEVICE)
+        self.verify_inference_manager(
+            source_inputs={"node_a/in_a": values},
+            source_outputs={
+                "node_a/out_a": ((torch.cumsum(values, 0) + 3.0) / 3.0) ** 2
+            },
+        )
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ Signature
        max_cached_io: int = 5,
        global_patching: bool = True,
        patching=None,
+       warp_source_recovery: str = "auto",
    )
 
 Parameters
@@ -64,18 +65,24 @@ Parameters
   samples per node, including the initial trace. Repeated calls can record
   consecutive stateful transitions, including state inputs and updates.
   Defaults to ``5``.
-* ``global_patching`` (bool, optional): Enable all process-global patches,
-  including user-defined replacements. Defaults to ``True``.
+* ``global_patching`` (bool, optional): Enable the Torch, NumPy, Warp, and
+  user-defined patches. Defaults to ``True``. String annotations install
+  their own patches lazily when the first string capture begins.
 * ``patching`` (sequence[FunctionPatch] | None, optional): User-defined
   replacements for module-level functions that LEAPP cannot otherwise trace.
   Defaults to ``None``.
-
   .. warning::
 
      Disabling ``global_patching`` disables patches that allow traced
      tensors to pass through ``torch.from_numpy()`` and related numpy
      interop functions, and skips definitions supplied through ``patching``.
      Unsupported operations can then become invisible to LEAPP.
+* ``warp_source_recovery`` (str, optional): Whether exported Warp regions
+  retain generated CUDA source so they can be recompiled for a GPU that
+  rejects the packaged code. ``"auto"`` retains it where Warp supports it and
+  otherwise exports that region's binaries only with a warning;
+  ``"required"`` rejects such a region; ``"off"`` always exports binaries
+  only. Defaults to ``"auto"``. See :doc:`/tensor_libraries/warp_limitations`.
 
 User-defined function patches
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -99,7 +106,7 @@ replacement:
        ],
    )
 
-During the tracing session, calls containing active traced data use the
+During tracing, calls containing active traced data (including strings) use the
 replacement. Calls containing only ordinary values, or traced values from a
 finished node, use the original function. Positional arguments, keyword
 arguments, and nested lists, tuples, and dictionaries are searched. User
@@ -151,6 +158,29 @@ Notes
 * All traced nodes and outputs are saved under
   ``{save_path}/{name}/``.
 
+.. _api-string:
+
+``leapp.string()``
+------------------
+
+``leapp.string(name, value=None, *, max_bytes=4096)``
+returns a named string input declaration with ``Kind.STRING``. The optional
+``max_bytes`` bounds the UTF-8 byte length and must be a positive integer.
+Empty strings are accepted. See :ref:`string-capture`.
+
+.. code-block:: python
+
+   prompt = leapp.annotate.input_tensors(
+       "tokenizer",
+       leapp.string("prompt", "Pick up the red cup!", max_bytes=256),
+   )
+
+Omit the value when declaring the port ahead of capture with
+``annotate.set_semantics(..., allow_unregistered_ports=True)``.
+
+See :doc:`../guides/regex_patching` for ``leapp.regex_sub_patch()`` and
+``leapp.Utf8Text``.
+
 ``leapp.stop()``
 ----------------
 
@@ -195,9 +225,7 @@ Parameters
 ~~~~~~~~~~
 
 * ``visualize`` (bool, optional): Generate a graph visualization.
-  Defaults to ``True``. Requires Python 3.11 or later; earlier versions
-  emit a warning and skip visualization. On supported Python versions,
-  visualization errors stop compilation.
+  Defaults to ``True``. Visualization errors stop compilation.
 * ``verbose`` (bool | None, optional): Override verbose logging for the
   compile step. ``None`` leaves the current setting unchanged.
 * ``validate`` (bool, optional): Validate exported models against all cached
@@ -226,8 +254,7 @@ The method performs the complete pipeline:
 #. Build connections by analyzing data flow.
 #. Save compiled models to ``{save_path}/{name}/``.
 #. Generate ``{name}.yaml`` with the complete graph description.
-#. Generate ``{name}.png`` if ``visualize=True`` and Python 3.11 or later is
-   running.
+#. Generate ``{name}.png`` if ``visualize=True``.
 #. Log graph statistics.
 
 ``GraphConfigs``
@@ -270,7 +297,8 @@ Generated artifacts
 ~~~~~~~~~~~~~~~~~~~
 
 * Compiled models --- one file per node (``.pt``, ``.pt2``, ``.onnx``,
-  ``.pte``), plus a ``.ptd`` weights file for an ExecuTorch CUDA node.
+  ``.pte``), plus a ``.ptd`` weights file for an ExecuTorch node that uses
+  the CUDA backend.
 * ``{name}.yaml`` --- model descriptions, pipeline connections
   (``data_flow`` and ``feedback_flow``), and system information.
 * ``{name}.png`` --- graph visualization (when ``visualize=True`` on
@@ -311,7 +339,7 @@ Output YAML structure
      python version: "3.12.9"
      torch version: "2.7.0+cu126"
      warp version: null
-     leapp version: "0.8.2"
+     leapp version: "0.9.0"
      leapp config version: "1.5"
      cuda version: "12.6"
      os: Linux
@@ -348,7 +376,9 @@ Semantic metadata
                    *, axes=None, is_setpoint=None, reference=None,
                    expressed_in=None)
 
-* ``name`` and ``ref`` supply the port name and tensor value.
+* ``name`` supplies the port name. For inline annotations, ``ref`` supplies
+  the value. String inputs accept a Python string and an optional byte
+  capacity declared with :ref:`leapp.string() <api-string>`.
 * ``kind`` accepts ``Kind``, ``InputKindEnum``, ``OutputKindEnum``,
   custom strings, or ``None``. The legacy input/output enums are deprecated
   and emit ``FutureWarning`` when used in an annotation.
@@ -421,101 +451,41 @@ Annotations
 ``annotate.input_tensors()``
 ----------------------------
 
-Create traced tensor inputs for programmatic node definition.
-
-Signature
-~~~~~~~~~
-
 .. code-block:: python
 
    traced_tensors = annotate.input_tensors(node_name: str, tensors)
 
-Parameters
-~~~~~~~~~~
-
-* ``node_name`` (str, required): Unique node identifier.
-* ``tensors`` (required): Either a dict of named raw tensors or a
-  ``TensorSemantics`` / list of ``TensorSemantics``. Bare tensors and
-  other unnamed top-level collections are not supported. See
-  :doc:`/semantics/usage`.
-
-Returns
-~~~~~~~
-
-* A single traced value for a single input, or a tuple in dict key order
-  for multiple inputs.
-
-Behavior
-~~~~~~~~
-
-* Creates a new traced tensor node context (or reuses the existing one
-  if called again with the same ``node_name``).
-* Wraps input tensors in ``TracedTensor`` objects that use ``torch.fx``
-  to record operations.
-* Operations on ``TracedTensor`` objects are captured even across helper
-  functions.
-* Must be paired with ``output_tensors()`` to finalize the node.
-
-Notes
-~~~~~
-
-* ``leapp.start()`` must have been called.
-* ``TracedTensor`` supports most PyTorch tensor operations.
-* Do not mix ``TracedTensor`` values from different node contexts in a
-  single operation.
+* Creates or reuses the named node during an active session.
+* ``tensors`` accepts a dict of named raw tensors or strings, a
+  ``TensorSemantics``, or a homogeneous list/tuple of descriptors. Bare tensors
+  and unnamed collections are unsupported. See :ref:`string-capture` for
+  string inputs.
+* Returns one traced value for one input, otherwise a tuple in declaration order.
+* Records operations across helper functions. Do not mix traced values from
+  different node contexts in one operation.
+* Pair with ``output_tensors()`` to finalize capture.
 
 ``annotate.output_tensors()``
 -----------------------------
 
-Mark traced tensor outputs and finalize a traced tensor node.
-
-Signature
-~~~~~~~~~
-
 .. code-block:: python
 
-   annotate.output_tensors(
-       node_name: str,
-       tensors,
-       static_outputs=None,
-       **kwargs,
-   )
+   annotate.output_tensors(node_name: str, tensors, static_outputs=None, **kwargs)
 
-Parameters
-~~~~~~~~~~
-
-* ``node_name`` (str, required): Must match the corresponding
-  ``input_tensors()`` call.
-* ``tensors`` (required): Same form as ``input_tensors``.
-* ``static_outputs`` (optional): Constant outputs not derived from
-  traced inputs. Same naming contract as ``tensors``. Underlying values
-  must be plain ``torch.Tensor``, not ``TracedTensor``.
-* ``**kwargs``:
-
-  * ``export_with`` (str | None): Export backend. Common values
-    ``"jit"``, ``"onnx"``, and ``"exported-program"`` (alias ``"pt2"``).
-    Other variants are ``"jit-script"``, ``"jit-trace"``,
-    ``"onnx-dynamo"``, and ``"onnx-torchscript"``. ``"executorch"``
-    writes an ExecuTorch ``.pte`` program. See :doc:`/guides/export`.
-  * ``backend_params`` (dict): Backend-specific parameters.
-
-Behavior
-~~~~~~~~
-
-* Finalizes the traced node by marking which tensors are outputs.
-* Compiles the recorded computation graph into an exportable model.
-* Automatically prunes inputs that do not contribute to outputs.
-* Returns the underlying raw tensors (unwrapped from ``TracedTensor``).
-* After this call, the node's ``TracedTensor`` instances are no longer
-  tracing.
+* Finalizes the existing named node and builds its exportable graph.
+* ``tensors`` uses the same naming forms as ``input_tensors()``.
+* ``static_outputs`` declares constant outputs using the same naming forms.
+  Values must be plain ``torch.Tensor`` objects, not traced tensors.
+* ``export_with`` selects the backend: ``"jit"``, ``"onnx"``, ``"pt2"``
+  (``"exported-program"``), or ``"executorch"`` (``"pte"``). Variants include
+  ``"jit-script"``, ``"jit-trace"``, ``"onnx-dynamo"``, and
+  ``"onnx-torchscript"``. See :doc:`/guides/export`.
+* ``backend_params`` supplies backend-specific options.
+* Prunes unused inputs, returns unwrapped output values, and ends tracing for
+  that node's current capture.
 
 ``annotate.method()``
 ---------------------
-
-Decorator that traces a function or method as a single node.
-
-Signature
-~~~~~~~~~
 
 .. code-block:: python
 
@@ -523,226 +493,132 @@ Signature
    def your_function(...):
        ...
 
-Parameters
-~~~~~~~~~~
-
-* ``node_name`` (str, optional): Custom node name. Defaults to the
-  function name.
-* ``export_with`` (str | None, optional): Export backend. Common values
-  ``"jit"``, ``"onnx"``, and ``"exported-program"`` (alias ``"pt2"``).
-* ``backend_params`` (dict, optional): Backend-specific parameters.
-
-Behavior
-~~~~~~~~
-
-* Wraps the function to trace its execution.
-* Captures inputs from the function signature and outputs from the
-  return value.
-* Creates a ``TracedTensorNode`` internally.
-* If interpretation is disabled, the function runs normally without
-  tracing.
+* Traces a self-contained function or method as one ``TracedTensorNode``.
+* ``node_name`` defaults to the function name. ``export_with`` and
+  ``backend_params`` select the backend and its options.
+* Uses the function signature for inputs and the return value for outputs.
+  Tensor-valued defaults that are not passed become node-local constants.
 * An argument may be a ``TensorSemantics``. Its name becomes the port name, its
   metadata (including variable axes) is recorded, and the function receives
   the tensor. See :ref:`variable-dimensions`.
-* Tensor-valued default arguments that are not explicitly passed are
-  captured as node-local constants.
-
-Notes
-~~~~~
-
-* Recommended shorthand for self-contained functions.
-* You may still use other ``annotate.*`` APIs inside a decorated method
-  to annotate additional inputs or state values.
+* Other annotations may declare additional inputs or states inside the function.
+* Runs normally when interpretation is disabled.
 
 ``annotate.state_tensors()``
 ----------------------------
 
-Declare recurrent / state tensors for a traced node.
-
-Signature
-~~~~~~~~~
-
 .. code-block:: python
 
-   annotate.state_tensors(node_name: str,
-                          tensors: dict[str, torch.Tensor])
+   annotate.state_tensors(node_name: str, tensors)
 
-Parameters
-~~~~~~~~~~
-
-* ``node_name`` (str, required): Existing traced node.
-* ``tensors`` (dict, required): Map of state names to initial tensor
-  values.
-
-Returns
-~~~~~~~
-
-* A single traced state tensor for a one-entry dict, or a tuple in dict
-  key order for multi-entry dicts.
-
-Behavior
-~~~~~~~~
-
-* Registers state placeholders as additional node inputs.
-* Marks them as feedback-capable.
-* Only states later passed to ``update_state()`` become feedback
-  outputs. Otherwise they remain regular inputs.
-* Nested state structures are not supported.
+* Creates or reuses the named node and registers state inputs.
+* ``tensors`` accepts a dict of names to initial tensors or named
+  ``TensorSemantics`` descriptors with tensor values. Descriptors apply to both
+  state ports. Nested state structures are unsupported.
+* Returns one traced value for one state, otherwise a tuple in declaration order.
+* Every state requires an ``update_state()`` before ``output_tensors()``
+  finalizes capture. Missing updates raise ``ValueError`` naming the node and
+  states. Pass the current traced value to retain an unchanged state.
+  Use ``input_tensors()`` for ordinary inputs.
 
 ``annotate.update_state()``
 ---------------------------
 
-Update output values for state tensors declared with
-``annotate.state_tensors()``.
+.. code-block:: python
 
-Signature
-~~~~~~~~~
+   annotate.update_state(node_name: str, tensors)
+
+* Updates states declared by ``state_tensors()`` on an existing node.
+* ``tensors`` accepts a dict of state names to updated traced values or named
+  ``TensorSemantics`` descriptors. Descriptors replace output metadata only.
+* Checks state shape and dtype. Updated states become feedback outputs.
+* Returns the supplied values: one value for one state, otherwise a tuple in
+  declaration order.
+
+``annotate.set_semantics()``
+----------------------------
 
 .. code-block:: python
 
-   annotate.update_state(node_name: str,
-                         tensors: dict[str, TracedTensor])
+   annotate.set_semantics(node_name, *, inputs=None, outputs=None, states=None,
+                          allow_unregistered_ports=False)
 
-Parameters
-~~~~~~~~~~
+* Declares or replaces metadata independently of tensor values. Call after
+  ``start()`` and before ``compile_graph()``, including after ``stop()``.
+* ``inputs``, ``outputs``, and ``states`` accept lists or tuples of named
+  ``TensorSemantics`` descriptors. Input and output names are independent.
+* By default, names must match registered ports in the specified direction.
+  Unknown names raise ``ValueError``.
+* ``allow_unregistered_ports=True`` permits predefinition and creates the node
+  if needed, without adding executable ports. Names that never match a port
+  are ignored with a warning at compilation. Prefer the default check.
+* ``states`` describes both state ports; both must exist unless predefinition
+  is enabled. Use ``state_tensors()`` and ``update_state()`` to create feedback.
+  Semantics for a module buffer baked as a constant are ignored.
+* Each valid call replaces the full description of supplied ports, clearing
+  omitted fields except registered ``Axis(size=...)`` values, and preserves
+  other ports. Inline annotations share this store
+  and replacement policy.
+* Missing or duplicate names, incompatible layouts, and output setpoints fail
+  atomically. Known shapes validate immediately; otherwise, checks wait for
+  registration.
+* Metadata stays in the node's direction/name map. YAML generation looks it up
+  for surviving ports. Registration does not consume it.
+* Set metadata before compilation, which may rename ports. Later edits do not
+  update saved artifacts. A new ``start()`` resets the store.
 
-* ``node_name`` (str, required): Existing traced node.
-* ``tensors`` (dict, required): Map from declared state names to their
-  updated traced values.
-
-Returns
-~~~~~~~
-
-* Passthrough of the provided values: single value for a one-entry dict,
-  tuple for multi-entry.
-
-Behavior
-~~~~~~~~
-
-* Binds new output values to state tensors declared with
-  ``state_tensors()``.
-* Validates that updated values match the original state shape and
-  dtype.
-* During graph export, these become feedback outputs.
+See :doc:`/semantics/usage` for examples.
 
 ``annotate.register_buffer()``
 ------------------------------
-
-Declare tensors allocated outside a traced node that the node writes and
-reads, such as accumulators.
-
-Signature
-~~~~~~~~~
 
 .. code-block:: python
 
    annotate.register_buffer(node_name: str,
                             tensors: torch.Tensor | list | tuple | dict)
 
-Parameters
-~~~~~~~~~~
-
-* ``node_name`` (str, required): Existing traced node.
-* ``tensors`` (required): A tensor, a list or tuple of tensors, or a dict
-  mapping buffer names to tensors. Names are generated when not given.
-
-Returns
-~~~~~~~
-
-* Traced values backed by the given tensors: a single value for one
-  tensor, otherwise a tuple in input order.
-
-Behavior
-~~~~~~~~
-
-* Work on the returned values inside the node, including in-place
-  resets, is part of the exported model and runs on every call.
-* Without it, a reset of an outside buffer before the node's first use of
-  traced data is not exported, and the exported model accumulates across
-  calls. Validation reports this as a replayed sample that differs.
-* Outside a tracing session, the tensors are returned unchanged.
-
-Notes
-~~~~~
-
-* Call after ``input_tensors()`` on every call of the node.
-* Pass Torch tensors. For a Warp array, register ``wp.to_torch(array)``
-  and use ``wp.from_torch(result, dtype=array.dtype)`` in its place.
+* Registers outside tensors written and read by the node, such as accumulators.
+  Call after ``input_tensors()`` on every node execution.
+* ``tensors`` accepts a Torch tensor, list/tuple, or named dict. Unnamed buffers
+  receive generated names.
+* Returns traced values backed by those tensors: one value for one buffer,
+  otherwise a tuple in input order. Use the returned values inside the node.
+* Captures in-place resets on every execution. Without registration, resets
+  before the first use of traced data are not exported and replay can accumulate
+  across calls.
+* For Warp, register ``wp.to_torch(array)`` and use
+  ``wp.from_torch(result, dtype=array.dtype)`` in its place.
+* Returns tensors unchanged outside tracing.
 
 ``annotate.module()``
 ---------------------
 
-Register an ``nn.Module`` for automatic buffer tracking inside a traced
-node.
-
-Signature
-~~~~~~~~~
-
 .. code-block:: python
 
-   annotate.module(node_name: str,
-                   model: torch.nn.Module,
+   annotate.module(node_name: str, model: torch.nn.Module,
                    buffer_names: list[str] | None = None)
 
-Parameters
-~~~~~~~~~~
-
-* ``node_name`` (str, required): Existing traced node.
-* ``model`` (``torch.nn.Module``, required): Module whose registered
-  buffers should be tracked.
-* ``buffer_names`` (list[str] | None, optional): Subset of buffer names
-  to track. If omitted, all registered buffers are tracked.
-
-Behavior
-~~~~~~~~
-
-* Temporarily injects tracked versions of model buffers so the forward
-  pass is traced through them.
-* Detects buffer reassignment during execution.
-* Emits mutated buffers as feedback state and preserves untouched
-  buffers as frozen constants.
-
-Notes
-~~~~~
-
-* Call after ``input_tensors()`` and before the module forward pass.
-* Reassignment is tracked; in-place mutation like
-  ``self.h.copy_(...)`` is not.
+* Tracks registered module buffers on an existing node. Call after
+  ``input_tensors()`` and before the forward pass.
+* ``buffer_names`` selects a subset; omitted, all registered buffers are tracked.
+* Temporarily injects traced buffers, emits reassigned buffers as feedback,
+  and preserves untouched buffers as constants.
+* Tracks reassignment, not in-place updates such as ``self.h.copy_(...)``.
 
 ``annotate.mirror_leapp_tags()``
 --------------------------------
-
-Transfer LEAPP's internal port representation from one value to another when
-data is duplicated without using standard PyTorch operations.
-
-Signature
-~~~~~~~~~
 
 .. code-block:: python
 
    target = annotate.mirror_leapp_tags(source, target)
 
-Parameters
-~~~~~~~~~~
-
-* ``source`` (required): A value that was registered as a node output, so it
-  carries the producing node and output port.
-* ``target`` (required): Value that receives the traced state. Must contain
-  exactly the same values as ``source``.
-
-Behavior
-~~~~~~~~
-
-#. Verifies that ``source`` and ``target`` contain exactly the same
-   values.
-#. If verification passes, copies the producing node, output port, and
-   tracing proxy from ``source`` to ``target``.
-#. If data does not match, logs an error and raises rather than copying
-   incorrect tracing metadata.
-#. Returns the target. Torch and Warp targets are upgraded in place, so the
-   return value can be ignored. A raw ``np.ndarray`` cannot be upgraded in
-   place, so NumPy callers must assign the returned value.
-#. Outside graph interpretation, returns the target unchanged.
+* Transfers tracing metadata between equivalent copies made outside standard
+  PyTorch operations. ``source`` must be a registered node output.
+* Requires exactly matching values; a mismatch logs an error and raises.
+* Copies the producing node, output port, and tracing proxy to ``target``.
+* Returns the target. Torch and Warp targets are upgraded in place; raw NumPy
+  targets require assigning the return value.
+* Returns the target unchanged outside graph interpretation.
 
 See :doc:`/guides/buffers` for between-node copy examples.
 

@@ -16,12 +16,16 @@
 #
 import copy
 import errno
+import functools
+import importlib.abc
+import importlib.metadata
 import importlib.util
 import os
 import json
 import shutil
 import subprocess
 import sys
+import types
 import unittest
 import tempfile
 from unittest import mock
@@ -49,6 +53,25 @@ if HAS_EXECUTORCH:
         ExecuTorchProgram,
     )
 
+NO_TENSORRT = (
+    "Needs Torch-TensorRT 2.15.0 or newer with compile_and_save, and its runtime"
+)
+
+
+@functools.cache
+def _has_tensorrt():
+    """Whether Torch-TensorRT, which builds the engines, and its runtime are
+    installed. The runtime wheel does not require Torch-TensorRT."""
+    if (
+        importlib.util.find_spec("torch_tensorrt_executorch_runtime") is None
+        or importlib.util.find_spec("torch_tensorrt") is None
+    ):
+        return False
+    import torch_tensorrt
+
+    # The backend refuses the early 2.15.0 release candidates, which lack it.
+    return hasattr(torch_tensorrt, "compile_and_save")
+
 
 def _execution_plan(program_path):
     """Return the execution plan of an ExecuTorch ``.pte`` file."""
@@ -57,6 +80,113 @@ def _execution_plan(program_path):
     with open(program_path, "rb") as f:
         (plan,) = deserialize_pte_binary(f.read()).program.execution_plan
     return plan
+
+
+class TestContainerBackends(LEAPPFunctionalTestBase):
+    def _verify_container_replay(self, compute, make_inputs):
+        for backend in ("onnx", "jit-trace"):
+            with self.subTest(backend=backend):
+                traced = annotate.method(export_with=backend)(compute)
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                try:
+                    for offset in (0.0, 2.0):
+                        traced(*make_inputs(offset))
+                finally:
+                    leapp.stop()
+                leapp.compile_graph(
+                    visualize=False, validate=True, strict=True, rtol=0, atol=0
+                )
+                manager = leapp.InferenceManager(
+                    os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
+                )
+                for offset in (-3.0, 13.0):
+                    inputs = make_inputs(offset)
+                    flat_inputs, _ = torch.utils._pytree.tree_flatten(inputs)
+                    expected, _ = torch.utils._pytree.tree_flatten(compute(*inputs))
+                    actual = manager.run_policy(
+                        dict(zip(manager.inputs, flat_inputs, strict=True))
+                    )
+                    for key, reference in zip(manager.outputs, expected, strict=True):
+                        torch.testing.assert_close(
+                            actual[key].cpu(), reference, rtol=0, atol=0
+                        )
+
+    def test_bidirectional_containers(self):
+        """Both exporters flatten dict/list arguments and reload their mixed outputs."""
+
+        def bidirectional(mapping: dict, values: list):
+            list_out = [value + 1 for value in mapping.values()]
+            dict_out = {f"item_{i}": value * 2 for i, value in enumerate(values)}
+            return list_out, dict_out
+
+        def make_inputs(offset):
+            base = torch.arange(12.0).reshape(3, 4) + offset
+            return {"a": base, "b": base + 10, "c": base + 20}, [base + 30, base + 40]
+
+        self._verify_container_replay(bidirectional, make_inputs)
+
+    def test_deep_mixed_containers_with_extra_input(self):
+        """Preserve deep/wide input binding and nested list/dict/tuple output order."""
+
+        def nested(groups: list, extra: torch.Tensor):
+            groups = groups[0]
+            deep = groups["deep"]["l1"]["l2"]["l3"]
+            rows = groups["rows"]
+            total = groups["many"]["t0"]
+            for i in range(1, 10):
+                total = total + groups["many"][f"t{i}"]
+            return deep["a"] + extra, {
+                "deep": [deep["b"] * extra, rows[0][0] + rows[0][1]],
+                "nested": [[rows[1][0]], [rows[1][1]]],
+                "groups": [{"value": total}, {"value": extra}],
+            }
+
+        def make_inputs(offset):
+            base = torch.arange(12.0).reshape(3, 4) + offset
+            return [
+                {
+                    "deep": {"l1": {"l2": {"l3": {"a": base, "b": base + 10}}}},
+                    "rows": [[base + 20, base + 30], [base + 40, base + 50]],
+                    "many": {f"t{i}": base + 10 * (i + 6) for i in range(10)},
+                }
+            ], base + 160
+
+        self._verify_container_replay(nested, make_inputs)
+
+    def test_many_positional_inputs_and_outputs(self):
+        """Ten positional inputs feed eight distinct outputs through saved artifacts."""
+
+        def fanout(
+            t0: torch.Tensor,
+            t1: torch.Tensor,
+            t2: torch.Tensor,
+            t3: torch.Tensor,
+            t4: torch.Tensor,
+            t5: torch.Tensor,
+            t6: torch.Tensor,
+            t7: torch.Tensor,
+            t8: torch.Tensor,
+            t9: torch.Tensor,
+        ):
+            total = (
+                t0
+                + 2 * t1
+                + 3 * t2
+                + 4 * t3
+                + 5 * t4
+                + 6 * t5
+                + 7 * t6
+                + 8 * t7
+                + 9 * t8
+                + 10 * t9
+            )
+            return [total[i : i + 1] for i in range(8)]
+
+        def make_inputs(offset):
+            base = torch.arange(32.0).reshape(8, 4) + offset
+            return tuple(base + 10 * i for i in range(10))
+
+        self._verify_container_replay(fanout, make_inputs)
 
 
 class TestBackendImports(unittest.TestCase):
@@ -98,17 +228,24 @@ class TestBackendImports(unittest.TestCase):
                 )
                 self.assertIn(f"found torch {torch_version}", result.stderr)
 
-        for torch_version in (
+        supported_versions = (
             "2.15.0",
             "2.15.0+cu132",
             "2.15.0.dev20260909+cu132",
             "2.16.0",
-        ):
-            with self.subTest(torch_version=torch_version):
-                result = self._run(
-                    torch_version, "import leapp.backends.executorch_backend"
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
+        )
+        # Reload the module-level guard for each spelling without reloading PyTorch.
+        code = (
+            "import importlib\n"
+            "import leapp.backends.executorch_backend as backend\n"
+            f"for version in {supported_versions!r}:\n"
+            "    torch.__version__ = torch.torch_version.TorchVersion(version)\n"
+            "    importlib.reload(backend)\n"
+            "    print(version)\n"
+        )
+        result = self._run(supported_versions[0], code)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), list(supported_versions))
 
     def test_other_backends_load_on_older_torch(self):
         code = (
@@ -1266,387 +1403,6 @@ class TestOnnxBackend(LEAPPFunctionalTestBase):
         leapp.compile_graph(visualize=False)
         self.verify_all_models_exist("reduction_ops")
 
-    def test_onnx_dict_inputs_to_list_outputs(self):
-        """Test ONNX export with dict-like inputs and list-like outputs.
-
-        This tests that the ONNX exporter correctly handles:
-        - Flattening dict inputs into individual tensor inputs
-        - Packing multiple outputs into a list
-        """
-
-        @annotate.method(export_with="onnx")
-        def dict_to_list(inputs: dict):
-            a = inputs["a"]
-            b = inputs["b"]
-            # Return as a list of outputs
-            sum_result = a + b
-            diff_result = a - b
-            return [sum_result, diff_result]
-
-        input_dict = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        dict_to_list(input_dict)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("dict_to_list")
-
-    def test_onnx_list_inputs_to_dict_outputs(self):
-        """Test ONNX export with list-like inputs and dict-like outputs.
-
-        This tests that the ONNX exporter correctly handles:
-        - Flattening list inputs into individual tensor inputs
-        - Unpacking dict outputs into individual tensors
-        """
-
-        @annotate.method(export_with="onnx")
-        def list_to_dict(inputs: list):
-            a = inputs[0]
-            b = inputs[1]
-            # Return as a dict of outputs
-            return {
-                "sum": a + b,
-                "product": a * b,
-            }
-
-        input_list = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        list_to_dict(input_list)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("list_to_dict")
-
-    def test_onnx_nested_dict_input(self):
-        """Test ONNX export with deeply nested dict input structure."""
-
-        @annotate.method(export_with="onnx")
-        def process_nested_dict(nested: dict):
-            # Access deeply nested values
-            a = nested["level1"]["a"]
-            b = nested["level1"]["b"]
-            c = nested["level2"]["c"]
-            return a + b + c
-
-        nested_input = {
-            "level1": {
-                "a": torch.randn(3, 4, dtype=torch.float32),
-                "b": torch.randn(3, 4, dtype=torch.float32),
-            },
-            "level2": {
-                "c": torch.randn(3, 4, dtype=torch.float32),
-            },
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_nested_dict(nested_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_nested_dict")
-
-    def test_onnx_nested_list_input(self):
-        """Test ONNX export with nested list input structure."""
-
-        @annotate.method(export_with="onnx")
-        def process_nested_list(nested: list):
-            # Access nested list values
-            a = nested[0][0]
-            b = nested[0][1]
-            c = nested[1][0]
-            return a * b + c
-
-        nested_input = [
-            [
-                torch.randn(3, 4, dtype=torch.float32),
-                torch.randn(3, 4, dtype=torch.float32),
-            ],
-            [torch.randn(3, 4, dtype=torch.float32)],
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_nested_list(nested_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_nested_list")
-
-    def test_onnx_mixed_dict_list_input(self):
-        """Test ONNX export with mixed dict and list inputs."""
-
-        @annotate.method(export_with="onnx")
-        def process_mixed_inputs(dict_input: dict, list_input: list):
-            a = dict_input["a"]
-            b = dict_input["b"]
-            c = list_input[0]
-            d = list_input[1]
-            return a + b, c * d
-
-        dict_input = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-        }
-        list_input = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_mixed_inputs(dict_input, list_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_mixed_inputs")
-
-    def test_onnx_nested_list_output(self):
-        """Test ONNX export with nested list output structure."""
-
-        @annotate.method(export_with="onnx")
-        def create_nested_list_output(x: torch.Tensor):
-            # Create nested list output
-            return [[x[0:1], x[1:2]], [x[2:3], x[3:4]]]
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_nested_list_output(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_nested_list_output")
-
-    def test_onnx_dict_of_lists_output(self):
-        """Test ONNX export with dict containing list values as output."""
-
-        @annotate.method(export_with="onnx")
-        def create_dict_of_lists(x: torch.Tensor):
-            return {
-                "group_a": [x[0:1], x[1:2]],
-                "group_b": [x[2:3], x[3:4]],
-            }
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_dict_of_lists(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_dict_of_lists")
-
-    def test_onnx_list_of_dicts_output(self):
-        """Test ONNX export with list containing dict values as output."""
-
-        @annotate.method(export_with="onnx")
-        def create_list_of_dicts(x: torch.Tensor):
-            return [
-                {"a": x[0:1], "b": x[1:2]},
-                {"a": x[2:3], "b": x[3:4]},
-            ]
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_list_of_dicts(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_list_of_dicts")
-
-    def test_onnx_mixed_return_types(self):
-        """Test ONNX export with mixed return types: tensor, list, and dict."""
-
-        @annotate.method(export_with="onnx")
-        def mixed_outputs(x: torch.Tensor):
-            single = x[0:1]
-            list_out = [x[1:2], x[2:3]]
-            dict_out = {"a": x[3:4], "b": x[4:5]}
-            return single, list_out, dict_out
-
-        input_tensor = torch.randn(5, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        mixed_outputs(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("mixed_outputs")
-
-    def test_onnx_large_nested_structure(self):
-        """Test ONNX export with large nested dict/list structure (stress test)."""
-
-        @annotate.method(export_with="onnx")
-        def process_large_structure(data: dict):
-            # Process a large nested structure
-            results = []
-            for i in range(4):
-                group = data[f"group_{i}"]
-                for j in range(2):
-                    results.append(group[j] * 2.0)
-            # Return sum of all processed tensors
-            return torch.stack(results).sum(dim=0)
-
-        # Create large nested structure: 4 groups, each with 2 tensors
-        large_input = {
-            f"group_{i}": [torch.randn(3, 4, dtype=torch.float32) for _ in range(2)]
-            for i in range(4)
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_large_structure(large_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_large_structure")
-
-    def test_onnx_deeply_nested_dict_input(self):
-        """Test ONNX export with deeply nested dict input (3+ levels)."""
-
-        @annotate.method(export_with="onnx")
-        def process_deep_dict(nested: dict):
-            # Access 3-level deep nested values
-            a = nested["l1"]["l2"]["l3"]["a"]
-            b = nested["l1"]["l2"]["l3"]["b"]
-            return a + b
-
-        deep_input = {
-            "l1": {
-                "l2": {
-                    "l3": {
-                        "a": torch.randn(3, 4, dtype=torch.float32),
-                        "b": torch.randn(3, 4, dtype=torch.float32),
-                    }
-                }
-            }
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_deep_dict(deep_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_deep_dict")
-
-    def test_onnx_many_tensor_inputs(self):
-        """Test ONNX export with many individual tensor inputs (stress test)."""
-
-        @annotate.method(export_with="onnx")
-        def sum_many_tensors(
-            t0: torch.Tensor,
-            t1: torch.Tensor,
-            t2: torch.Tensor,
-            t3: torch.Tensor,
-            t4: torch.Tensor,
-            t5: torch.Tensor,
-            t6: torch.Tensor,
-            t7: torch.Tensor,
-            t8: torch.Tensor,
-            t9: torch.Tensor,
-        ):
-            return t0 + t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9
-
-        tensors = [torch.randn(3, 4, dtype=torch.float32) for _ in range(10)]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        sum_many_tensors(*tensors)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("sum_many_tensors")
-
-    def test_onnx_many_dict_tensor_inputs(self):
-        """Test ONNX export with dict containing many tensors."""
-
-        @annotate.method(export_with="onnx")
-        def sum_dict_tensors(data: dict):
-            total = data["t0"]
-            for i in range(1, 10):
-                total = total + data[f"t{i}"]
-            return total
-
-        input_dict = {
-            f"t{i}": torch.randn(3, 4, dtype=torch.float32) for i in range(10)
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        sum_dict_tensors(input_dict)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("sum_dict_tensors")
-
-    def test_onnx_split_tensor_to_many_outputs(self):
-        """Test ONNX export that splits one tensor into many outputs."""
-
-        @annotate.method(export_with="onnx")
-        def split_to_many(x: torch.Tensor):
-            # Split tensor into 8 parts
-            return [x[i : i + 1] for i in range(8)]
-
-        input_tensor = torch.randn(8, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        split_to_many(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("split_to_many")
-
-    def test_onnx_bidirectional_dict_list_io(self):
-        """Test ONNX export with dict and list inputs producing list and dict outputs.
-
-        Mirrors test_export_dict_and_list_bidirectional_io from test_export_situation.py
-        """
-
-        @annotate.method(export_with="onnx")
-        def bidirectional_io(dict_input: dict, list_input: list):
-            # Dict input -> list output
-            list_out = [v + 1 for v in dict_input.values()]
-            # List input -> dict output
-            dict_out = {f"item_{i}": v + 1 for i, v in enumerate(list_input)}
-            return list_out, dict_out
-
-        dict_input = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-            "c": torch.randn(3, 4, dtype=torch.float32),
-        }
-        list_input = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        bidirectional_io(dict_input, list_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("bidirectional_io")
-
-    def test_onnx_complex_nested_dict_with_extra_input(self):
-        """Test ONNX export with nested dict input plus additional tensor input.
-
-        Similar to test_export_nnModule_with_large_nested_dict_io from test_export_situation.py
-        """
-
-        @annotate.method(export_with="onnx")
-        def nested_with_extra(nested_input: dict, extra_tensor: torch.Tensor):
-            # Access nested values
-            nested = nested_input[0]["nested"]
-            a = nested["a"]
-            b = nested["b"]
-            # Combine with extra tensor
-            return [a + extra_tensor, b * extra_tensor]
-
-        nested = [
-            {
-                "nested": {
-                    "a": torch.randn(3, 4, dtype=torch.float32),
-                    "b": torch.randn(3, 4, dtype=torch.float32),
-                }
-            }
-        ]
-        extra = torch.randn(3, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        nested_with_extra(nested, extra)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("nested_with_extra")
-
     @pytest.mark.filterwarnings(
         "ignore:You are using the legacy TorchScript-based ONNX export"
     )
@@ -2031,20 +1787,15 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         )
 
     def test_exported_program_backend(self):
-        @annotate.method(export_with="exported-program")
-        def funcA(inputA: torch.Tensor):
-            return inputA * 2
+        """Both spellings select the backend exercised by the PT2 reload tests."""
+        from leapp.backends.exported_program_backend import ExportedProgramExportBackend
 
-        input_tensor = torch.tensor([1.0, 2.0, 3.0], dtype=torch.float32)
-        expected_output = input_tensor * 2.0
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        funcA(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False, validate=True)
-        self.verify_single_exported_program_model_expected_value(
-            [input_tensor], [expected_output], funcA.__name__
-        )
+        for spelling in ("exported-program", "pt2"):
+            with self.subTest(spelling=spelling):
+                node = LeappNode("policy")
+                node.setup_backend(spelling, {})
+                self.assertIsInstance(node.export_backend, ExportedProgramExportBackend)
+                self.assertEqual(node.get_backend(), "pt2")
 
     def test_pt2_alias_backend(self):
         @annotate.method(export_with="pt2")
@@ -2182,6 +1933,8 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         cases = []
         if torch.cuda.is_available():
             cases += [("cuda", True), ("cuda", False)]
+            if _has_tensorrt():
+                cases += [("tensorrt", True), ("tensorrt", False)]
         # Last, so the folder still holds the .ptd a CUDA case wrote.
         cases.append(("xnnpack", True))
         for delegate, device_io in cases:
@@ -2190,9 +1943,7 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 if not device_io:
                     backend_params["device_io"] = False
 
-                @annotate.method(
-                    export_with="executorch", backend_params=backend_params
-                )
+                @annotate.method(export_with="pte", backend_params=backend_params)
                 def funcA(inputA: torch.Tensor):
                     return inputA @ weight
 
@@ -2208,26 +1959,45 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 with open(
                     os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
                 ) as f:
-                    parameters = yaml.safe_load(f)["models"][funcA.__name__][
-                        "parameters"
-                    ]
+                    bundle = yaml.safe_load(f)
+                parameters = bundle["models"][funcA.__name__]["parameters"]
+                system_info = bundle["system information"]
                 self.assertEqual(parameters["backend"], "pte")
-                self.assertEqual(parameters["delegate"], delegate)
-                # Only the CUDA backend writes a .ptd, so an earlier case's file
-                # must not be recorded.
+                self.assertTrue(
+                    {
+                        "delegate",
+                        "torch_version",
+                        "executorch_version",
+                        "torch_tensorrt_version",
+                    }.isdisjoint(parameters)
+                )
+                self.assertEqual(system_info["executorch delegates"], [delegate])
+                self.assertEqual(
+                    system_info["executorch version"],
+                    importlib.metadata.version("executorch"),
+                )
+                self.assertEqual(
+                    "torch tensorrt version" in system_info, delegate == "tensorrt"
+                )
+                # TensorRT takes this whole graph, so only the CUDA backend
+                # writes a .ptd, and an earlier case's file must not be recorded.
                 self.assertEqual("data_path" in parameters, delegate == "cuda")
                 program_path = os.path.join(
                     self.TEST_GRAPH_NAME, f"{funcA.__name__}.pte"
                 )
                 plan = _execution_plan(program_path)
-                backend_id = {"xnnpack": "XnnpackBackend", "cuda": "CudaBackend"}
+                backend_id = {
+                    "xnnpack": "XnnpackBackend",
+                    "cuda": "CudaBackend",
+                    "tensorrt": "TensorRTBackend",
+                }
                 self.assertEqual([d.id for d in plan.delegates], [backend_id[delegate]])
                 # The delegate runs the whole graph; only the copies between host
                 # and GPU memory run outside it.
                 copies = {"et_copy::_h2d_copy", "et_copy::_d2h_copy"}
                 self.assertEqual(
                     {op.name for op in plan.operators},
-                    copies if delegate == "cuda" and not device_io else set(),
+                    copies if delegate != "xnnpack" and not device_io else set(),
                 )
                 # The program's own output, before the copy to the inputs' device.
                 data_path = parameters.get("data_path")
@@ -2240,7 +2010,7 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 )
                 self.assertEqual(
                     torch.device(method.metadata.output_tensor_meta(0).device()).type,
-                    "cuda" if delegate == "cuda" and device_io else "cpu",
+                    "cpu" if delegate == "xnnpack" or not device_io else "cuda",
                 )
 
                 manager = leapp.InferenceManager(
@@ -2249,6 +2019,24 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                 self.assertEqual(
                     torch.device(manager.nodes[funcA.__name__].device).type, device
                 )
+                # Older node-level metadata must remain loadable.
+                legacy = copy.deepcopy(bundle)
+                legacy_parameters = legacy["models"][funcA.__name__]["parameters"]
+                legacy_system = legacy["system information"]
+                legacy_system.pop("executorch delegates")
+                legacy_parameters["delegate"] = delegate
+                legacy_parameters["executorch_version"] = legacy_system.pop(
+                    "executorch version"
+                )
+                if "torch tensorrt version" in legacy_system:
+                    legacy_parameters["torch_tensorrt_version"] = legacy_system.pop(
+                        "torch tensorrt version"
+                    )
+                legacy_system["leapp config version"] = "1.4"
+                legacy_path = os.path.join(self.TEST_GRAPH_NAME, "legacy.yaml")
+                with open(legacy_path, "w") as stream:
+                    yaml.safe_dump(legacy, stream)
+                legacy_manager = leapp.InferenceManager(legacy_path)
                 (output_key,) = manager.outputs
                 # Two calls, so a program that returns its first result fails.
                 for _ in range(2):
@@ -2261,6 +2049,43 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     torch.testing.assert_close(
                         actual.cpu(), fresh.cpu() @ weight, rtol=1e-4, atol=1e-5
                     )
+                    legacy_actual = legacy_manager.run_policy(
+                        {f"{funcA.__name__}/inputA": fresh}
+                    )[output_key]
+                    torch.testing.assert_close(legacy_actual, actual)
+
+        # Tracing exposes an input write through the output, without copyback or
+        # an extra mutation output. Use distinct inputs to expose frozen values.
+        for delegate in dict.fromkeys(delegate for delegate, _ in cases):
+            with self.subTest(input_update=delegate):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                left, right = annotate.input_tensors(
+                    "input_update", {"left": torch.ones(3), "right": torch.ones(3)}
+                )
+                right.add_(3)
+                annotate.output_tensors(
+                    "input_update",
+                    {"result": left + right * 2},
+                    export_with="pte",
+                    backend_params={"delegate": delegate},
+                )
+                leapp.stop()
+                leapp.compile_graph(visualize=False, validate=True)
+                manager = leapp.InferenceManager(
+                    os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
+                )
+                for offset in (-2.0, 0.25):
+                    left = torch.full((3,), offset, device=device)
+                    right = torch.arange(3, device=device).float() + offset
+                    original = right.clone()
+                    actual = manager.run_policy(
+                        {
+                            "input_update/left": left,
+                            "input_update/right": right,
+                        }
+                    )["input_update/result"]
+                    torch.testing.assert_close(actual, left + (original + 3) * 2)
+                    torch.testing.assert_close(right, original)
 
     def _export_executorch_module(
         self, name, module, backend_params=None, *, validate=False
@@ -2288,7 +2113,9 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         os.makedirs(self.TEST_GRAPH_NAME, exist_ok=True)
         path, _, checksum = backend.save(self.TEST_GRAPH_NAME)
         loader = ExecuTorchExportBackend(None, backend.get_backend_metadata())
-        loader.load(path, checksum)
+        loader.load(
+            path, checksum, system_info={"executorch delegates": [backend.delegate]}
+        )
         return loader.compiled_model, path
 
     @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
@@ -2396,12 +2223,14 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
     def test_executorch_backend_no_inputs(self):
         """A node whose output reads only a buffer loses its input when the graph
         is pruned. Its output must still reach a TorchScript node on the node's
-        device: the GPU when there is one, else the CPU. The CUDA case also shows
-        that a CUDA program with no inputs runs."""
+        device: the GPU when there is one, else the CPU. The GPU cases also show
+        that a GPU program with no inputs runs."""
         yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
         device = "cuda" if torch.cuda.is_available() else "cpu"
         weight = torch.tensor([1.0, 2.0, 3.0], device=device)
         delegates = ("xnnpack", "cuda") if device == "cuda" else ("xnnpack",)
+        if device == "cuda" and _has_tensorrt():
+            delegates += ("tensorrt",)
         for delegate in delegates:
             with self.subTest(delegate=delegate):
                 leapp.start(name=self.TEST_GRAPH_NAME)
@@ -2434,23 +2263,27 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         TorchScript node, and lowering while the caller's default device is the
         GPU."""
         yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        a, b = annotate.input_tensors("funcE", {"a": torch.ones(3), "b": torch.ones(3)})
-        annotate.output_tensors(
-            "funcE",
-            {"same": a, "doubled": b * 2},
-            export_with="executorch",
-            backend_params={"delegate": "cuda"},
-        )
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        a = torch.tensor([1.0, 2.0, 3.0], device="cuda")
-        b = torch.tensor([4.0, 5.0, 6.0], device="cuda")
-        outputs = leapp.InferenceManager(yaml_path).run_policy(
-            {"funcE/a": a, "funcE/b": b}
-        )
-        torch.testing.assert_close(outputs["funcE/same"], a)
-        torch.testing.assert_close(outputs["funcE/doubled"], b * 2)
+        for delegate in ("cuda", "tensorrt") if _has_tensorrt() else ("cuda",):
+            with self.subTest(delegate=delegate):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                a, b = annotate.input_tensors(
+                    "funcE", {"a": torch.ones(3), "b": torch.ones(3)}
+                )
+                annotate.output_tensors(
+                    "funcE",
+                    {"same": a, "doubled": b * 2},
+                    export_with="executorch",
+                    backend_params={"delegate": delegate},
+                )
+                leapp.stop()
+                leapp.compile_graph(visualize=False)
+                a = torch.tensor([1.0, 2.0, 3.0], device="cuda")
+                b = torch.tensor([4.0, 5.0, 6.0], device="cuda")
+                outputs = leapp.InferenceManager(yaml_path).run_policy(
+                    {"funcE/a": a, "funcE/b": b}
+                )
+                torch.testing.assert_close(outputs["funcE/same"], a)
+                torch.testing.assert_close(outputs["funcE/doubled"], b * 2)
 
         # Traced on the GPU, with a cast that torch.export records with its device.
         @annotate.method(export_with="executorch", backend_params={"delegate": "cuda"})
@@ -2561,6 +2394,48 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
             ExecuTorchExportBackend(None, {"delegate": "unknown"})
         with self.assertRaises(TypeError):
             ExecuTorchExportBackend(None, {"delegate": "cuda", "device_io": "False"})
+        with self.assertRaisesRegex(TypeError, "tensorrt_options must be a dict"):
+            ExecuTorchExportBackend(
+                None, {"delegate": "tensorrt", "tensorrt_options": ["fp16"]}
+            )
+        for key in (
+            "exported_program",
+            "inputs",
+            "arg_inputs",
+            "kwarg_inputs",
+            "device",
+            "dryrun",
+        ):
+            with self.assertRaisesRegex(ValueError, f"\\['{key}'\\] cannot be set"):
+                ExecuTorchExportBackend(
+                    None, {"delegate": "tensorrt", "tensorrt_options": {key: None}}
+                )
+        with self.assertRaisesRegex(ValueError, "release_weights_after_build"):
+            ExecuTorchExportBackend(
+                None,
+                {
+                    "delegate": "tensorrt",
+                    "tensorrt_options": {"release_weights_after_build": True},
+                },
+            )
+        # False releases nothing.
+        ExecuTorchExportBackend(
+            None,
+            {
+                "delegate": "tensorrt",
+                "tensorrt_options": {"release_weights_after_build": False},
+            },
+        )
+        ExecuTorchExportBackend(
+            None, {"delegate": "tensorrt", "tensorrt_options": {"min_block_size": 3}}
+        )
+        for delegate in ("xnnpack", "cuda"):
+            for tensorrt_options in ({"min_blok_size": 3}, {}):
+                with self.assertRaisesRegex(ValueError, 'only to delegate "tensorrt"'):
+                    ExecuTorchExportBackend(
+                        None,
+                        {"delegate": delegate, "tensorrt_options": tensorrt_options},
+                    )
         node = mock.Mock()
         node.name = "never_compiled"
         with self.assertRaises(RuntimeError):
@@ -2583,11 +2458,62 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         model = os.path.join(self.TEST_GRAPH_NAME, f"{funcB.__name__}.pte")
         with self.assertRaises(ValueError):
             ExecuTorchExportBackend(None).load(model, "0" * 64)
-        with (
-            mock.patch.dict("sys.modules", {"executorch.runtime": None}),
-            self.assertRaisesRegex(ImportError, "pip install"),
+
+        # Not a None in sys.modules: a cached executorch.runtime skips its parent.
+        class Missing(importlib.abc.MetaPathFinder):
+            def __init__(self, module, missing):
+                self.module, self.missing = module, missing
+
+            def find_spec(self, name, path, target=None):
+                if name == self.module:
+                    raise ModuleNotFoundError(
+                        f"No module named '{self.missing}'", name=self.missing
+                    )
+
+        # An installed ExecuTorch that lacks a dependency keeps its own error.
+        for module, missing, error in (
+            ("executorch", "executorch", "pip install"),
+            ("executorch.runtime", "executorch.runtime", "pip install"),
+            ("executorch.runtime", "et_inner_dep", "et_inner_dep"),
         ):
+            with (
+                self.subTest(missing=missing),
+                mock.patch.dict("sys.modules"),
+                mock.patch.object(
+                    sys, "meta_path", [Missing(module, missing), *sys.meta_path]
+                ),
+                self.assertRaisesRegex(ImportError, error),
+            ):
+                for key in (module, "executorch.runtime"):
+                    sys.modules.pop(key, None)
+                ExecuTorchExportBackend(None).load(model, sha256sum)
+        # Only a TensorRT program needs Torch-TensorRT or its runtime.
+        no_tensorrt = {
+            "torch_tensorrt": None,
+            "torch_tensorrt_executorch_runtime": None,
+        }
+        with mock.patch.dict("sys.modules", no_tensorrt):
             ExecuTorchExportBackend(None).load(model, sha256sum)
+            if torch.cuda.is_available():
+
+                @annotate.method(
+                    export_with="executorch", backend_params={"delegate": "cuda"}
+                )
+                def funcK(inputK: torch.Tensor):
+                    return inputK * 2
+
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                funcK(torch.ones(3, device="cuda"))
+                leapp.stop()
+                leapp.compile_graph(visualize=False)
+                manager = leapp.InferenceManager(annotate.config_path)
+                (output_key,) = manager.outputs
+                torch.testing.assert_close(
+                    manager({"funcK/inputK": torch.ones(3, device="cuda")})[
+                        output_key
+                    ].cpu(),
+                    torch.full((3,), 2.0),
+                )
         backend = ExecuTorchExportBackend(None)
         with mock.patch.object(
             Runtime, "load_program", autospec=True, side_effect=Runtime.load_program
@@ -2651,39 +2577,554 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         ):
             leapp.compile_graph(visualize=False, validate=True)
 
-        @annotate.method(export_with="executorch", backend_params={"delegate": "cuda"})
-        def funcI(inputI: torch.Tensor):
-            return inputI * 2
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        funcI(torch.ones(3))
-        leapp.stop()
-        with (
-            mock.patch("torch.cuda.is_available", return_value=False),
-            self.assertRaisesRegex(RuntimeError, "needs a CUDA GPU"),
-        ):
-            leapp.compile_graph(visualize=False)
-
-        # With 0 rows the input has no elements, with 1 row only the output.
-        for device_io in (True, False):
+        for delegate in ("cuda", "tensorrt"):
 
             @annotate.method(
-                export_with="executorch",
-                backend_params={"delegate": "cuda", "device_io": device_io},
+                export_with="executorch", backend_params={"delegate": delegate}
+            )
+            def funcI(inputI: torch.Tensor):
+                return inputI * 2
+
+            with self.subTest(delegate=delegate):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                funcI(torch.ones(3))
+                leapp.stop()
+                with (
+                    mock.patch("torch.cuda.is_available", return_value=False),
+                    self.assertRaisesRegex(
+                        RuntimeError, f'"{delegate}" needs a CUDA GPU'
+                    ),
+                ):
+                    leapp.compile_graph(visualize=False)
+
+        # With 0 rows the input has no elements, with 1 row only the output.
+        for delegate in ("cuda", "tensorrt"):
+
+            @annotate.method(
+                export_with="executorch", backend_params={"delegate": delegate}
             )
             def funcK(inputK: torch.Tensor):
                 return inputK[1:] * 2
 
             for rows in (0, 1):
-                with self.subTest(rows=rows, device_io=device_io):
+                with self.subTest(delegate=delegate, rows=rows):
                     leapp.start(name=self.TEST_GRAPH_NAME)
                     funcK(torch.ones(rows, 3))
                     leapp.stop()
                     with (
                         mock.patch("torch.cuda.is_available", return_value=True),
-                        self.assertRaisesRegex(RuntimeError, "has no elements"),
+                        self.assertRaisesRegex(
+                            RuntimeError,
+                            f'elements, which ExecuTorch delegate "{delegate}"',
+                        ),
                     ):
                         leapp.compile_graph(visualize=False)
+
+        # An installed runtime or compiler keeps its missing-dependency error.
+        @annotate.method(
+            export_with="executorch", backend_params={"delegate": "tensorrt"}
+        )
+        def funcR(inputR: torch.Tensor):
+            return inputR * 2
+
+        runtime = types.ModuleType("runtime")
+        # Each case fakes the other module, so neither is first imported for real
+        # inside a block that then drops it.
+        for broken, modules in (
+            (
+                "torch_tensorrt_executorch_runtime",
+                {"torch_tensorrt": types.ModuleType("torch_tensorrt")},
+            ),
+            ("torch_tensorrt", {"torch_tensorrt_executorch_runtime": runtime}),
+        ):
+            with self.subTest(broken=broken):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                funcR(torch.ones(3))
+                leapp.stop()
+                with (
+                    mock.patch("torch.cuda.is_available", return_value=True),
+                    mock.patch.dict("sys.modules", modules),
+                    mock.patch.object(
+                        sys,
+                        "meta_path",
+                        [Missing(broken, "tensorrt_libs"), *sys.meta_path],
+                    ),
+                    self.assertRaisesRegex(ImportError, "tensorrt_libs"),
+                ):
+                    sys.modules.pop(broken, None)
+                    leapp.compile_graph(visualize=False)
+
+        # Without the runtime, or without a Torch-TensorRT that can build the
+        # program, the export stops with an install hint before anything is built.
+        no_runtime = {"torch_tensorrt_executorch_runtime": None}
+        no_compiler = {
+            "torch_tensorrt_executorch_runtime": runtime,
+            "torch_tensorrt": None,
+        }
+        # An early release candidate has torch_tensorrt.dynamo but no
+        # compile_and_save.
+        early = types.ModuleType("torch_tensorrt")
+        early.dynamo = types.ModuleType("torch_tensorrt.dynamo")
+        old_compiler = {
+            "torch_tensorrt_executorch_runtime": runtime,
+            "torch_tensorrt": early,
+        }
+        install = r'pip install "torch_tensorrt\[executorch\]>=2\.15\.0"'
+        for modules, message in (
+            (no_runtime, f"its ExecuTorch runtime: {install}"),
+            (no_compiler, f"Torch-TensorRT 2.15.0 or newer: {install}"),
+            (old_compiler, f"release candidate: pip uninstall .*, then {install}"),
+        ):
+            with self.subTest(message=message, compiler=modules.get("torch_tensorrt")):
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                funcR(torch.ones(3))
+                leapp.stop()
+                with (
+                    mock.patch("torch.cuda.is_available", return_value=True),
+                    mock.patch.dict("sys.modules", modules),
+                    mock.patch("torch.export.export") as export,
+                    self.assertRaisesRegex(ImportError, message),
+                ):
+                    leapp.compile_graph(visualize=False)
+                export.assert_not_called()
+
+        # A saved program asks for the runtime of the Torch-TensorRT that built it,
+        # without the local version, which PyPI does not have.
+        for recorded in ("2.15.0", "2.15.0+cu132"):
+            with (
+                self.subTest(recorded=recorded),
+                mock.patch.dict("sys.modules", no_runtime),
+                self.assertRaisesRegex(
+                    ImportError,
+                    r'pip install "torch_tensorrt\[executorch\]==2\.15\.0"$',
+                ),
+            ):
+                ExecuTorchExportBackend(
+                    None, {"delegate": "tensorrt", "torch_tensorrt_version": recorded}
+                ).load("missing.pte", "0")
+
+    @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
+    def test_executorch_tensorrt_graph_safety(self):
+        """Reject unsafe saved state before building TensorRT engines.
+
+        Real ExportedProgram signatures cover buffer/parameter writes and stored
+        output aliases. The compiler is stubbed so these guards need no GPU or
+        Torch-TensorRT installation; copies and partial slices must reach it.
+        """
+
+        class StoredPolicy(torch.nn.Module):
+            def __init__(self, mode):
+                super().__init__()
+                self.mode = mode
+                value = torch.tensor([10.0, 20.0, 30.0])
+                if "parameter" in mode:
+                    self.values = torch.nn.Parameter(value, requires_grad=False)
+                elif mode == "constant":
+                    self.values = value
+                else:
+                    self.register_buffer("values", value)
+
+            def forward(self, obs):
+                value = self.values
+                if self.mode.startswith("write"):
+                    value.add_(obs)
+                    return obs * value, value * 2
+                if self.mode in ("detach", "constant"):
+                    value = value.detach()
+                elif self.mode == "detach_twice":
+                    value = value.detach().detach()
+                elif self.mode == "slice":
+                    value = value[:]
+                elif self.mode == "clone":
+                    value = value.clone()
+                elif self.mode == "partial_slice":
+                    value = value[1:]
+                return obs * 2, value
+
+        cases = (
+            ("write_buffer", 'writes .* delegate "cuda"'),
+            ("write_parameter", r"writes .* with another backend\."),
+            *(
+                (mode, r"returns \['held'\] as a stored tensor")
+                for mode in (
+                    "buffer",
+                    "parameter",
+                    "constant",
+                    "detach",
+                    "detach_twice",
+                    "slice",
+                )
+            ),
+            ("clone", None),
+            ("partial_slice", None),
+        )
+        for mode, message in cases:
+            with self.subTest(mode=mode):
+                node = LeappNode(mode)
+                node.add_input("obs", "obs", torch.ones(3))
+                node.add_output("action", "action", torch.ones(3))
+                node.add_output("held", "held", torch.ones(3))
+                backend = ExecuTorchExportBackend(node, {"delegate": "tensorrt"})
+                inputs = (torch.ones(3),)
+                program = torch.export.export(StoredPolicy(mode), inputs)
+                compiler = types.SimpleNamespace(
+                    dynamo=types.SimpleNamespace(compile=lambda exported_program: None),
+                    compile_and_save=mock.Mock(
+                        side_effect=RuntimeError("build requested")
+                    ),
+                )
+                with (
+                    mock.patch(
+                        "leapp.backends.executorch_backend._import_torch_tensorrt",
+                        return_value=compiler,
+                    ),
+                    mock.patch.object(backend, "_cuda_partitioner"),
+                    self.assertRaisesRegex(RuntimeError, message or "build requested"),
+                ):
+                    backend._lower_with_tensorrt(program, inputs, "unused.pte")
+                if message:
+                    compiler.compile_and_save.assert_not_called()
+                else:
+                    compiler.compile_and_save.assert_called_once()
+
+    @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
+    @unittest.skipUnless(torch.cuda.is_available(), "Needs a CUDA GPU")
+    def test_executorch_backend_tensorrt_errors(self):
+        """Covers the TensorRT error paths and the timing cache, which need a GPU
+        and Torch-TensorRT."""
+        if not _has_tensorrt():
+            self.skipTest(NO_TENSORRT)
+
+        @annotate.method(
+            export_with="executorch", backend_params={"delegate": "tensorrt"}
+        )
+        def funcT(inputT: torch.Tensor):
+            return inputT * 2 + 1
+
+        # TensorRT has no float64.
+        leapp.start(name=self.TEST_GRAPH_NAME)
+        funcT(torch.ones(3, dtype=torch.float64, device="cuda"))
+        leapp.stop()
+        with self.assertRaisesRegex(ValueError, "float64"):
+            leapp.compile_graph(visualize=False)
+
+        import torch_tensorrt
+
+        with self.subTest(node="static output"):
+            leapp.start(name=self.TEST_GRAPH_NAME)
+            inputs = annotate.input_tensors(
+                "static", {"x": torch.ones(3, device="cuda")}
+            )
+            annotate.output_tensors(
+                "static",
+                {"y": inputs * 2},
+                static_outputs={"bias": torch.tensor([4.0, 5.0, 6.0], device="cuda")},
+                export_with="executorch",
+                backend_params={"delegate": "tensorrt"},
+            )
+            leapp.stop()
+            with (
+                mock.patch.object(torch_tensorrt, "compile_and_save") as compile_trt,
+                self.assertRaisesRegex(
+                    RuntimeError,
+                    r"returns \['bias'\] as a stored tensor.*static output cannot be",
+                ),
+            ):
+                leapp.compile_graph(visualize=False)
+            compile_trt.assert_not_called()
+
+        # A name the CUDA backend refuses for its data file fails before the
+        # engines are built.
+        @annotate.method(
+            export_with="executorch", backend_params={"delegate": "tensorrt"}
+        )
+        def aux(inputA: torch.Tensor):
+            return inputA * 2 + 1
+
+        leapp.start(name=self.TEST_GRAPH_NAME)
+        aux(torch.ones(3, device="cuda"))
+        leapp.stop()
+        with (
+            mock.patch.object(torch_tensorrt, "compile_and_save") as compile_trt,
+            self.assertRaisesRegex(ValueError, "Invalid data name"),
+        ):
+            leapp.compile_graph(visualize=False)
+        compile_trt.assert_not_called()
+
+        # A misspelled setting is refused before the engines are built.
+        @annotate.method(
+            export_with="executorch",
+            backend_params={
+                "delegate": "tensorrt",
+                "tensorrt_options": {"min_blok_size": 3, "kwargs": {}},
+            },
+        )
+        def funcU(inputU: torch.Tensor):
+            return inputU * 2 + 1
+
+        leapp.start(name=self.TEST_GRAPH_NAME)
+        funcU(torch.ones(3, device="cuda"))
+        leapp.stop()
+        with (
+            mock.patch.object(torch_tensorrt, "compile_and_save") as compile_trt,
+            self.assertRaisesRegex(ValueError, "\\['kwargs', 'min_blok_size'\\]"),
+        ):
+            leapp.compile_graph(visualize=False)
+        compile_trt.assert_not_called()
+
+        # The timing cache is private to the build and removed after it, whether
+        # the build fails or not. A given path is left alone. A build that returns
+        # without a program fails later, at the load.
+        builds = []
+
+        def build(exported_program, program_path, **kwargs):
+            folder = os.path.dirname(kwargs["timing_cache_path"])
+            # save() copies the program's folder, so the cache must be elsewhere.
+            if folder == os.path.dirname(program_path):
+                raise AssertionError("timing cache in the program folder")
+            builds.append((folder, os.stat(folder).st_mode & 0o777))
+            if fails:
+                raise RuntimeError("stopped before the build")
+
+        given = tempfile.TemporaryDirectory()
+        self.addCleanup(given.cleanup)
+        given_cache = os.path.join(given.name, "timing_cache.bin")
+        with open(given_cache, "wb") as f:
+            f.write(b"timings")
+        for options, fails in (
+            ({}, True),
+            ({}, False),
+            ({"timing_cache_path": given_cache}, True),
+            ({"timing_cache_path": given_cache}, False),
+        ):
+            with self.subTest(options=options, fails=fails):
+
+                @annotate.method(
+                    export_with="executorch",
+                    backend_params={
+                        "delegate": "tensorrt",
+                        "tensorrt_options": options,
+                    },
+                )
+                def funcV(inputV: torch.Tensor):
+                    return inputV * 2 + 1
+
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                funcV(torch.ones(3, device="cuda"))
+                leapp.stop()
+                with (
+                    mock.patch.object(torch_tensorrt, "compile_and_save", build),
+                    self.assertRaisesRegex(
+                        Exception, "stopped before the build" if fails else "funcV.pte"
+                    ),
+                ):
+                    leapp.compile_graph(visualize=False)
+        *made, (given_folder, _), (given_folder_success, _) = builds
+        for folder, mode in made:
+            self.assertEqual(mode, 0o700)
+            self.assertFalse(os.path.exists(folder))
+        self.assertNotEqual(made[0][0], made[1][0])
+        self.assertEqual(given_folder, given.name)
+        self.assertEqual(given_folder_success, given.name)
+        with open(given_cache, "rb") as f:
+            self.assertEqual(f.read(), b"timings")
+
+    @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
+    @unittest.skipUnless(torch.cuda.is_available(), "Needs a CUDA GPU")
+    def test_executorch_backend_tensorrt_options(self):
+        """Verify mixed TensorRT/CUDA replay, compiler defaults and overrides,
+        libtorch-free plugins, float64 truncation and fresh-process loading.
+        """
+        if not _has_tensorrt():
+            self.skipTest(NO_TENSORRT)
+        import torch_tensorrt
+
+        compile_trt = torch_tensorrt.compile_and_save
+        yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
+        weight = torch.rand(8, 8, generator=torch.Generator().manual_seed(0))
+        options = {
+            "torch_executed_ops": {"torch.ops.aten.mul.Tensor"},
+            "fallback_pytorch_plugin_ops": False,
+        }
+        for device_io in (True, False):
+            with self.subTest(device_io=device_io):
+
+                @annotate.method(
+                    export_with="executorch",
+                    backend_params={
+                        "delegate": "tensorrt",
+                        "device_io": device_io,
+                        "tensorrt_options": options,
+                    },
+                )
+                def funcS(inputS: torch.Tensor):
+                    return (inputS @ weight.to(inputS.device)) * 2
+
+                leapp.start(name=self.TEST_GRAPH_NAME)
+                funcS(torch.rand(4, 8, device="cuda"))
+                leapp.stop()
+                with mock.patch.object(
+                    torch_tensorrt, "compile_and_save", wraps=compile_trt
+                ) as build:
+                    self.assertEqual(
+                        leapp.compile_graph(visualize=False, validate=True),
+                        {funcS.__name__: True},
+                    )
+                (call,) = build.call_args_list
+                split = call.kwargs
+                self.assertEqual(
+                    split["torch_executed_ops"], options["torch_executed_ops"]
+                )
+                self.assertFalse(split["fallback_pytorch_plugin_ops"])
+
+                plan = _execution_plan(
+                    os.path.join(self.TEST_GRAPH_NAME, f"{funcS.__name__}.pte")
+                )
+                self.assertIn("CudaBackend", [d.id for d in plan.delegates])
+                engines = [d for d in plan.delegates if d.id == "TensorRTBackend"]
+                self.assertTrue(engines)
+                for engine in engines:
+                    specs = {spec.key: spec.value for spec in engine.compile_specs}
+                    self.assertEqual(specs["use_cuda_graphs"], b"1")
+                with open(yaml_path) as f:
+                    bundle = yaml.safe_load(f)
+                parameters = bundle["models"][funcS.__name__]["parameters"]
+                self.assertEqual(parameters["data_path"], f"{funcS.__name__}.ptd")
+                self.assertEqual(
+                    bundle["system information"]["torch tensorrt version"],
+                    importlib.metadata.version("torch_tensorrt"),
+                )
+                # save() copies the whole program folder, which must not hold the
+                # private timing cache.
+                self.assertEqual(
+                    [f for f in os.listdir(self.TEST_GRAPH_NAME) if "timing" in f], []
+                )
+
+                fresh = torch.rand(4, 8, device="cuda")
+                outputs = leapp.InferenceManager(yaml_path).run_policy(
+                    {f"{funcS.__name__}/inputS": fresh}
+                )
+                torch.testing.assert_close(
+                    next(iter(outputs.values())).cpu(),
+                    (fresh.cpu() @ weight) * 2,
+                    rtol=1e-4,
+                    atol=1e-5,
+                )
+
+        index = torch.tensor([0, 2, 2, 4, 0])
+
+        # Accumulating index_put runs through such a plugin by default.
+        @annotate.method(
+            export_with="executorch", backend_params={"delegate": "tensorrt"}
+        )
+        def funcP(inputP: torch.Tensor):
+            return torch.zeros(6, device=inputP.device).index_put(
+                (index.to(inputP.device),), inputP, accumulate=True
+            )
+
+        # Runs in float32 instead, as the guide advises.
+        @annotate.method(
+            export_with="executorch",
+            backend_params={
+                "delegate": "tensorrt",
+                "tensorrt_options": {"truncate_double": True},
+            },
+        )
+        def funcD(inputD: torch.Tensor):
+            return inputD * 2 + 1
+
+        # TensorRT takes this whole, so it builds one engine.
+        @annotate.method(
+            export_with="executorch",
+            backend_params={
+                "delegate": "tensorrt",
+                "tensorrt_options": {"require_full_compilation": True},
+            },
+        )
+        def funcF(inputF: torch.Tensor):
+            return inputF * 2 + 1
+
+        @annotate.method(export_with="executorch")
+        def cpu_node(obs: torch.Tensor):
+            return obs + 1
+
+        leapp.start(name=self.TEST_GRAPH_NAME)
+        cpu_node(torch.ones(3))
+        funcP(torch.arange(5, dtype=torch.float32, device="cuda"))
+        funcD(torch.ones(3, dtype=torch.float64, device="cuda"))
+        funcF(torch.ones(3, device="cuda"))
+        leapp.stop()
+        with mock.patch.object(
+            torch_tensorrt, "compile_and_save", wraps=compile_trt
+        ) as build:
+            self.assertEqual(
+                leapp.compile_graph(visualize=False, validate=True),
+                {
+                    cpu_node.__name__: True,
+                    funcP.__name__: True,
+                    funcD.__name__: True,
+                    funcF.__name__: True,
+                },
+            )
+        # funcP sets no options, so it gets LEAPP's own settings.
+        defaults = ("min_block_size", "fallback_pytorch_plugin_ops", "disable_tf32")
+        self.assertEqual(
+            {key: build.call_args_list[0].kwargs[key] for key in defaults},
+            {
+                "min_block_size": 1,
+                "fallback_pytorch_plugin_ops": True,
+                "disable_tf32": True,
+            },
+        )
+        manager = leapp.InferenceManager(yaml_path)
+        self.assertEqual(
+            manager.system_info["executorch delegates"], ["tensorrt", "xnnpack"]
+        )
+        outputs = manager.run_policy(
+            {
+                "cpu_node/obs": torch.ones(3),
+                f"{funcP.__name__}/inputP": torch.tensor(
+                    [1.0, 10, 100, 1000, 10000], device="cuda"
+                ),
+                f"{funcD.__name__}/inputD": torch.full(
+                    (3,), 2.0, dtype=torch.float64, device="cuda"
+                ),
+                f"{funcF.__name__}/inputF": torch.full((3,), 2.0, device="cuda"),
+            }
+        )
+        by_node = {key.split("/")[0]: value for key, value in outputs.items()}
+        torch.testing.assert_close(by_node["cpu_node"].cpu(), torch.full((3,), 2.0))
+        self.assertEqual(by_node[funcP.__name__].tolist(), [10001, 0, 110, 0, 1000, 0])
+        self.assertEqual(by_node[funcD.__name__].dtype, torch.float64)
+        self.assertEqual(by_node[funcD.__name__].tolist(), [5.0, 5.0, 5.0])
+        self.assertEqual(by_node[funcF.__name__].tolist(), [5.0, 5.0, 5.0])
+
+        # Reuse the saved bundle to check the public loader's dependency hint.
+        with (
+            mock.patch.dict("sys.modules", {"torch_tensorrt_executorch_runtime": None}),
+            self.assertRaisesRegex(ImportError, "pip install"),
+        ):
+            leapp.InferenceManager(yaml_path)
+
+        # Fresh-process YAML loading must register the bundle's TensorRT runtime.
+        loaded = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys, torch, leapp\n"
+                    "manager = leapp.InferenceManager(sys.argv[1])\n"
+                    "x = torch.full((3,), 2.0, device='cuda')\n"
+                    "print(manager.nodes['funcF'](x).tolist())"
+                ),
+                yaml_path,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(loaded.returncode, 0, loaded.stderr)
+        self.assertEqual(loaded.stdout.split()[-3:], ["[5.0,", "5.0,", "5.0]"])
 
     @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
     def test_executorch_backend_export_again(self):
@@ -2848,6 +3289,16 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
             if value == 1.0:
                 leapp.compile_graph(visualize=False)
                 continue
+            # Reuse the compiled replacement while testing publication failures.
+            node = annotate.nodes[funcN.__name__]
+            node.compile_model()
+            self.enterContext(
+                mock.patch.object(
+                    node.export_backend,
+                    "compile",
+                    return_value=node.export_backend.compiled_model,
+                )
+            )
             failures = (
                 mock.patch.object(shutil, "copy2", copy_then_fail),
                 *(
@@ -2940,20 +3391,28 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
     @unittest.skipUnless(HAS_EXECUTORCH, "Needs ExecuTorch and torch 2.15")
     @unittest.skipUnless(torch.cuda.device_count() > 1, "Needs 2 CUDA GPUs")
     def test_executorch_backend_second_gpu(self):
-        """Covers a CUDA program exported with the second GPU current and as the
+        """Covers a GPU program exported with the second GPU current and as the
         default device: it is built for the first GPU and runs there whichever
         GPU is current at run time."""
         from executorch.runtime import Runtime
 
-        run_lower = ExecuTorchExportBackend._lower
         yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
         previous = torch.cuda.current_device()
-        for device_io in (True, False):
-            with self.subTest(device_io=device_io):
+        cases = [("cuda", True), ("cuda", False)]
+        if _has_tensorrt():
+            cases += [("tensorrt", True), ("tensorrt", False)]
+        for delegate, device_io in cases:
+            with self.subTest(delegate=delegate, device_io=device_io):
+                backend_params = {"delegate": delegate, "device_io": device_io}
+                if delegate == "tensorrt":
+                    # The CUDA backend runs the mul, so the program has a part
+                    # that runs on the current GPU.
+                    backend_params["tensorrt_options"] = {
+                        "torch_executed_ops": {"torch.ops.aten.mul.Tensor"}
+                    }
 
                 @annotate.method(
-                    export_with="executorch",
-                    backend_params={"delegate": "cuda", "device_io": device_io},
+                    export_with="executorch", backend_params=backend_params
                 )
                 def funcJ(inputJ: torch.Tensor):
                     return inputJ * 2 + 1
@@ -2966,16 +3425,21 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                     # ExecuTorch lowers onto the current GPU, which must be GPU
                     # 0, with the CPU as the default device.
                     lowered_on = []
+                    name = (
+                        "_lower_with_tensorrt" if delegate == "tensorrt" else "_lower"
+                    )
 
-                    def lower(backend, *args):
+                    def lower(
+                        backend, *args, run=getattr(ExecuTorchExportBackend, name)
+                    ):
                         lowered_on.append(
                             (torch.cuda.current_device(), torch.get_default_device())
                         )
-                        return run_lower(backend, *args)
+                        return run(backend, *args)
 
                     with (
                         torch.device("cuda", 1),
-                        mock.patch.object(ExecuTorchExportBackend, "_lower", lower),
+                        mock.patch.object(ExecuTorchExportBackend, name, lower),
                     ):
                         self.assertEqual(
                             leapp.compile_graph(visualize=False, validate=True),
@@ -2983,6 +3447,13 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                         )
                     self.assertEqual(lowered_on, [(0, torch.device("cpu"))])
                     self.assertEqual(torch.cuda.current_device(), 1)
+                    if delegate == "tensorrt":
+                        plan = _execution_plan(
+                            os.path.join(self.TEST_GRAPH_NAME, f"{funcJ.__name__}.pte")
+                        )
+                        delegate_ids = [d.id for d in plan.delegates]
+                        self.assertIn("CudaBackend", delegate_ids)
+                        self.assertIn("TensorRTBackend", delegate_ids)
                     if device_io:
                         meta = (
                             Runtime.get()
@@ -2999,15 +3470,19 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
                         )
                     for current in (0, 1):
                         torch.cuda.set_device(current)
-                        value = torch.ones(3, device="cuda")
-                        (actual,) = (
-                            leapp.InferenceManager(yaml_path)
-                            .run_policy({f"{funcJ.__name__}/inputJ": value})
-                            .values()
-                        )
-                        self.assertEqual(actual.device, torch.device("cuda", current))
-                        self.assertEqual(torch.cuda.current_device(), current)
-                        torch.testing.assert_close(actual, value * 2 + 1)
+                        manager = leapp.InferenceManager(yaml_path)
+                        # A program loaded without GPU 0 current can still get
+                        # one call right.
+                        for _ in range(3):
+                            value = torch.ones(3, device="cuda")
+                            (actual,) = manager.run_policy(
+                                {f"{funcJ.__name__}/inputJ": value}
+                            ).values()
+                            self.assertEqual(
+                                actual.device, torch.device("cuda", current)
+                            )
+                            self.assertEqual(torch.cuda.current_device(), current)
+                            torch.testing.assert_close(actual, value * 2 + 1)
                 finally:
                     torch.cuda.set_device(previous)
 
@@ -3116,365 +3591,6 @@ class TestTorchBackend(LEAPPFunctionalTestBase):
         leapp.stop()
         leapp.compile_graph(visualize=False)
         self.verify_all_models_exist("reduction_ops")
-
-    # -----------------------------------------------------------------
-    # Dict / list I/O
-    # -----------------------------------------------------------------
-
-    def test_torch_trace_dict_inputs_to_list_outputs(self):
-        """Test jit-trace export with dict inputs and list outputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def dict_to_list(inputs: dict):
-            a = inputs["a"]
-            b = inputs["b"]
-            sum_result = a + b
-            diff_result = a - b
-            return [sum_result, diff_result]
-
-        input_dict = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        dict_to_list(input_dict)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("dict_to_list")
-
-    def test_torch_trace_list_inputs_to_dict_outputs(self):
-        """Test jit-trace export with list inputs and dict outputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def list_to_dict(inputs: list):
-            a = inputs[0]
-            b = inputs[1]
-            return {
-                "sum": a + b,
-                "product": a * b,
-            }
-
-        input_list = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        list_to_dict(input_list)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("list_to_dict")
-
-    def test_torch_trace_nested_dict_input(self):
-        """Test jit-trace export with nested dict input."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_nested_dict(nested: dict):
-            a = nested["level1"]["a"]
-            b = nested["level1"]["b"]
-            c = nested["level2"]["c"]
-            return a + b + c
-
-        nested_input = {
-            "level1": {
-                "a": torch.randn(3, 4, dtype=torch.float32),
-                "b": torch.randn(3, 4, dtype=torch.float32),
-            },
-            "level2": {
-                "c": torch.randn(3, 4, dtype=torch.float32),
-            },
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_nested_dict(nested_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_nested_dict")
-
-    def test_torch_trace_nested_list_input(self):
-        """Test jit-trace export with nested list input."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_nested_list(nested: list):
-            a = nested[0][0]
-            b = nested[0][1]
-            c = nested[1][0]
-            return a * b + c
-
-        nested_input = [
-            [
-                torch.randn(3, 4, dtype=torch.float32),
-                torch.randn(3, 4, dtype=torch.float32),
-            ],
-            [torch.randn(3, 4, dtype=torch.float32)],
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_nested_list(nested_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_nested_list")
-
-    def test_torch_trace_mixed_dict_list_input(self):
-        """Test jit-trace export with mixed dict and list inputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_mixed_inputs(dict_input: dict, list_input: list):
-            a = dict_input["a"]
-            b = dict_input["b"]
-            c = list_input[0]
-            d = list_input[1]
-            return a + b, c * d
-
-        dict_input = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-        }
-        list_input = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_mixed_inputs(dict_input, list_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_mixed_inputs")
-
-    def test_torch_trace_nested_list_output(self):
-        """Test jit-trace export with nested list output structure."""
-
-        @annotate.method(export_with="jit-trace")
-        def create_nested_list_output(x: torch.Tensor):
-            return [[x[0:1], x[1:2]], [x[2:3], x[3:4]]]
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_nested_list_output(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_nested_list_output")
-
-    def test_torch_trace_dict_of_lists_output(self):
-        """Test jit-trace export with dict containing list values as output."""
-
-        @annotate.method(export_with="jit-trace")
-        def create_dict_of_lists(x: torch.Tensor):
-            return {
-                "group_a": [x[0:1], x[1:2]],
-                "group_b": [x[2:3], x[3:4]],
-            }
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_dict_of_lists(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_dict_of_lists")
-
-    def test_torch_trace_list_of_dicts_output(self):
-        """Test jit-trace export with list containing dict values as output."""
-
-        @annotate.method(export_with="jit-trace")
-        def create_list_of_dicts(x: torch.Tensor):
-            return [
-                {"a": x[0:1], "b": x[1:2]},
-                {"a": x[2:3], "b": x[3:4]},
-            ]
-
-        input_tensor = torch.randn(4, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        create_list_of_dicts(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("create_list_of_dicts")
-
-    def test_torch_trace_mixed_return_types(self):
-        """Test jit-trace export with mixed return types: tensor, list, and dict."""
-
-        @annotate.method(export_with="jit-trace")
-        def mixed_outputs(x: torch.Tensor):
-            single = x[0:1]
-            list_out = [x[1:2], x[2:3]]
-            dict_out = {"a": x[3:4], "b": x[4:5]}
-            return single, list_out, dict_out
-
-        input_tensor = torch.randn(5, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        mixed_outputs(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("mixed_outputs")
-
-    def test_torch_trace_bidirectional_dict_list_io(self):
-        """Test jit-trace export with dict and list inputs producing list and dict outputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def bidirectional_io(dict_input: dict, list_input: list):
-            list_out = [v + 1 for v in dict_input.values()]
-            dict_out = {f"item_{i}": v + 1 for i, v in enumerate(list_input)}
-            return list_out, dict_out
-
-        dict_input = {
-            "a": torch.randn(3, 4, dtype=torch.float32),
-            "b": torch.randn(3, 4, dtype=torch.float32),
-            "c": torch.randn(3, 4, dtype=torch.float32),
-        }
-        list_input = [
-            torch.randn(3, 4, dtype=torch.float32),
-            torch.randn(3, 4, dtype=torch.float32),
-        ]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        bidirectional_io(dict_input, list_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("bidirectional_io")
-
-    # -----------------------------------------------------------------
-    # Deeply nested and stress tests
-    # -----------------------------------------------------------------
-
-    def test_torch_trace_deeply_nested_dict_input(self):
-        """Test jit-trace export with deeply nested dict input (3+ levels)."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_deep_dict(nested: dict):
-            a = nested["l1"]["l2"]["l3"]["a"]
-            b = nested["l1"]["l2"]["l3"]["b"]
-            return a + b
-
-        deep_input = {
-            "l1": {
-                "l2": {
-                    "l3": {
-                        "a": torch.randn(3, 4, dtype=torch.float32),
-                        "b": torch.randn(3, 4, dtype=torch.float32),
-                    }
-                }
-            }
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_deep_dict(deep_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_deep_dict")
-
-    def test_torch_trace_many_tensor_inputs(self):
-        """Test jit-trace export with many individual tensor inputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def sum_many_tensors(
-            t0: torch.Tensor,
-            t1: torch.Tensor,
-            t2: torch.Tensor,
-            t3: torch.Tensor,
-            t4: torch.Tensor,
-            t5: torch.Tensor,
-            t6: torch.Tensor,
-            t7: torch.Tensor,
-            t8: torch.Tensor,
-            t9: torch.Tensor,
-        ):
-            return t0 + t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9
-
-        tensors = [torch.randn(3, 4, dtype=torch.float32) for _ in range(10)]
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        sum_many_tensors(*tensors)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("sum_many_tensors")
-
-    def test_torch_trace_many_dict_tensor_inputs(self):
-        """Test jit-trace export with dict containing many tensors."""
-
-        @annotate.method(export_with="jit-trace")
-        def sum_dict_tensors(data: dict):
-            total = data["t0"]
-            for i in range(1, 10):
-                total = total + data[f"t{i}"]
-            return total
-
-        input_dict = {
-            f"t{i}": torch.randn(3, 4, dtype=torch.float32) for i in range(10)
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        sum_dict_tensors(input_dict)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("sum_dict_tensors")
-
-    def test_torch_trace_split_tensor_to_many_outputs(self):
-        """Test jit-trace export that splits one tensor into many outputs."""
-
-        @annotate.method(export_with="jit-trace")
-        def split_to_many(x: torch.Tensor):
-            return [x[i : i + 1] for i in range(8)]
-
-        input_tensor = torch.randn(8, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        split_to_many(input_tensor)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("split_to_many")
-
-    def test_torch_trace_large_nested_structure(self):
-        """Test jit-trace export with large nested dict/list structure."""
-
-        @annotate.method(export_with="jit-trace")
-        def process_large_structure(data: dict):
-            results = []
-            for i in range(4):
-                group = data[f"group_{i}"]
-                for j in range(2):
-                    results.append(group[j] * 2.0)
-            return torch.stack(results).sum(dim=0)
-
-        large_input = {
-            f"group_{i}": [torch.randn(3, 4, dtype=torch.float32) for _ in range(2)]
-            for i in range(4)
-        }
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        process_large_structure(large_input)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("process_large_structure")
-
-    def test_torch_trace_complex_nested_dict_with_extra_input(self):
-        """Test jit-trace export with nested dict input plus additional tensor input."""
-
-        @annotate.method(export_with="jit-trace")
-        def nested_with_extra(nested_input: dict, extra_tensor: torch.Tensor):
-            nested = nested_input[0]["nested"]
-            a = nested["a"]
-            b = nested["b"]
-            return [a + extra_tensor, b * extra_tensor]
-
-        nested = [
-            {
-                "nested": {
-                    "a": torch.randn(3, 4, dtype=torch.float32),
-                    "b": torch.randn(3, 4, dtype=torch.float32),
-                }
-            }
-        ]
-        extra = torch.randn(3, 4, dtype=torch.float32)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        nested_with_extra(nested, extra)
-        leapp.stop()
-        leapp.compile_graph(visualize=False)
-        self.verify_all_models_exist("nested_with_extra")
 
     # -----------------------------------------------------------------
     # Chained nodes

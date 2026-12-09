@@ -1,25 +1,25 @@
 # Warp inside a LEAPP pipeline
 
-This is the complete Warp integration reference bundled with `leapp-integrate`. Read it before tracing Warp; a separate skill or source checkout is unnecessary. Warp support is experimental. Consult the online [setup](https://nvidia-isaac.github.io/leapp/tensor_libraries/installation.html), [usage](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp.html), [capture model](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp_how_it_works.html), and [limitations](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp_limitations.html) for the release used by the application.
+This is the complete Warp integration reference bundled with `leapp-integrate`. Read it before tracing Warp; a separate skill or source checkout is unnecessary. Consult the online [setup](https://nvidia-isaac.github.io/leapp/tensor_libraries/installation.html), [usage](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp.html), [capture model](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp_how_it_works.html), and [limitations](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp_limitations.html) for the release used by the application.
 
 LEAPP records Warp regions as `leapp::warp_runner` custom operations, embedding APIC archives and compiled kernel modules in an ONNX or PT2 model. It does not translate kernel bodies to Torch operators. Keep the full compute pipeline in one node by default; several Warp regions and Torch operations can share that node.
 
 ## Set up the export environment
 
-Current export/capture requirements are Linux, a CUDA GPU, Warp >=1.19, and a matching CUDA toolkit with `nvcc`. Native builds also need a C++17 compiler (C++20 for PyTorch >=2.13), CMake >=3.18, and network access to download ONNX Runtime headers. Exports retain generated CUDA source so Warp can recompile an incompatible binary for the destination GPU. Kernels must use features supported by that GPU. Verify version-specific requirements before installing.
+Current export/capture requirements are Linux, Python >=3.11, a CUDA GPU, Warp >=1.20, and a matching CUDA toolkit with `nvcc`. Native builds also need a C++17 compiler (C++20 for PyTorch >=2.13) and CMake >=3.18. CMake downloads version-matched ONNX Runtime headers from GitHub. For an offline build, set `LEAPP_ONNXRUNTIME_INCLUDE_DIR` to a local directory containing the public headers for the installed ONNX Runtime version. Exports retain generated CUDA source so Warp can recompile an incompatible binary for the destination GPU. Kernels must use features supported by that GPU. Verify version-specific requirements before installing.
 
-Use the application's environment and package manager. A default `leapp` installation does not install Warp support. Select **one** extra matching the CUDA toolkit (not merely the driver's maximum supported CUDA version):
+Use the application's environment and package manager. A default `leapp` installation does not install Warp support. The `executorch` extra conflicts with `warp-cu12`; use `warp-cu13` with it. Select **one** extra matching the CUDA toolkit (not merely the driver's maximum supported CUDA version):
 
 ```bash
 python -m pip install "leapp[warp-cu12]"  # CUDA 12; respect the project's LEAPP version pin
 # For CUDA 13, use "leapp[warp-cu13]" instead.
-leapp-build-warp-runtime
-leapp-build-warp-runtime --status
+leapp-build-operators warp
+leapp-build-operators warp --status
 ```
 
 For an actual LEAPP source checkout managed by uv, `uv sync --extra test --extra warp-cu12` (or `warp-cu13`) is the alternative. Do not assume a downstream project defines these extras.
 
-The CUDA extras select compatible `cupti-python` and `onnxruntime-gpu` packages with CUDA/cuDNN runtime dependencies. Do not independently install a mismatched CUPTI major or add a competing CPU ONNX Runtime package. CUDA 13's GPU runtime package requires Python >=3.11. Check `nvcc --version`, `python -m pip check`, and `onnxruntime.get_available_providers()` in the export environment; Warp ONNX replay needs `CUDAExecutionProvider`.
+The CUDA extras select compatible `cupti-python` and `onnxruntime-gpu` packages with CUDA/cuDNN runtime dependencies. Do not independently install a mismatched CUPTI major. The base CPU `onnxruntime` dependency can coexist; what matters is the GPU provider. Check `nvcc --version`, `python -m pip check`, and `onnxruntime.get_available_providers()` in the export environment; Warp ONNX replay needs `CUDAExecutionProvider`.
 
 The build command builds **both ONNX and PT2 native adapters**, checking rather than installing dependencies. Default discovery uses the user cache:
 
@@ -95,17 +95,21 @@ A Warp operation must not consume active arrays owned by different nodes. Finish
 ## Constraints and process effects
 
 - Boundary arrays need scalar or densely packed homogeneous dtypes. Logical `(B, N)` `wp.vec3` arrays are represented as `(B, N, 3)` float32. Heterogeneous `@wp.struct` arrays are unsupported at these boundaries.
+- Warp inputs and outputs cannot have variable sizes when exporting a model; only `export_with=None` nodes may declare them.
 - CPU Warp arrays can execute eagerly but cannot replay in the exported CUDA runner. Successful discovery does not prove export compatibility.
-- Private `warp._*` entrypoints are not intercepted. Kernel-language symbols inside `@wp.kernel` belong to the captured kernel, not independent Python patches.
+- Public Warp array APIs are traced. Keep geometry resources (`Mesh`, `Bvh`, `HashGrid`, `Volume`), `wp.Tape`, user-created CUDA graphs, and private `warp._*` calls outside traced regions.
+- `from warp import launch`-style module aliases imported before `leapp.start()` are redirected for the session; locals, closures, containers, and default arguments holding Warp functions are not.
 - Data-dependent changes to the sequence of host Warp calls can diverge between passes. This concerns captured call structure, not every conditional inside a kernel body.
-- Capture disables Torch's CUDA caching allocator for the rest of the process. Warp compiler settings remain unchanged, including on import.
-- Recompilation of retained CUDA source can add first-load latency; separate it from steady-state replay when measuring performance.
+- Capture disables Torch's CUDA caching allocator for the rest of the process. Warp compiler settings remain unchanged, including on import. `wp.config.enable_array_function_overrides` is set for the session and restored at `stop()`.
+- Recompilation of retained CUDA source can add first-load latency; separate it from steady-state replay when measuring performance. The runtime caches recompiled code under `${XDG_CACHE_HOME:-~/.cache}/leapp/warp-apic` (override `LEAPP_WARP_APIC_CACHE_DIR`; headers `LEAPP_WARP_INCLUDE_DIR`), so only the first session on a GPU pays it. An unwritable cache recompiles every session.
+- `leapp.start(warp_source_recovery=...)`: `"auto"` (default) exports a region binary-only with a warning when its source cannot be retained (external CUDA includes, MathDx/LTO links, LLVM-CUDA compilation, `strip_hash=True`); `"required"` rejects it; `"off"` never retains source. Export and replay need the exact same Warp version.
 
 ## Troubleshooting and delivery
 
 | Symptom | Check |
 |---------|-------|
-| No Warp backend / runtime missing | Matching extra, `leapp-build-warp-runtime --status`, initialization before start, global patching, and valid overrides. |
+| No Warp backend / runtime missing | Matching extra, `leapp-build-operators warp --status`, initialization before start, global patching, and valid overrides. |
+| `output_tensors` receives non-traced tensors after `wp.to_torch` | Warp backend absent; `start()` installs none silently. Build the runtime, call `wp.init()` before `start()`, check `--status`. |
 | CUPTI initialization fails | CUPTI and toolkit major versions match; do not randomly upgrade packages. |
 | Missing second APIC capture pass | Execute the same annotated path twice in one session. Dry-run still needs a second discovery-path replay even though APIC capture is skipped. |
 | More regions / segment diverged | Compare host call sequence and boundaries between passes; reset relevant application state without changing intended semantics. |
@@ -121,4 +125,4 @@ Deliver the full LEAPP bundle plus native-runtime setup information. Embedded ke
 
 Traced CUDA Warp-to-Torch conversions use zero-copy DLPack across supported PyTorch versions. CUDA graph allocation pointers are not device-queryable before the first graph launch, so older PyTorch's CUDA array-interface conversion cannot wrap them during capture. Preserve allocation ownership, gradient buffers, and stream ordering when changing this conversion.
 
-For internal changes, use the tracing-maintenance skill if available. Traced Torch operations (including views/indexing) must close a pending automatic Warp region **before eager execution or extracting FX argument proxies**. Closing only at FX insertion can preserve stale proxies; view operations may have no CUDA callback. Internal paused work and explicit owner-protected regions retain their lifecycle. In source checkouts, relevant regression coverage includes `tests/unit_tests/test_warp_torch_boundaries.py` and `test_torch_view_consumes_pending_warp_output` in the Warp functional suite. This is maintainer guidance, not an application rewrite requirement.
+For internal changes, use the tracing-maintenance skill if available. Traced Torch operations (including views/indexing) must close a pending automatic Warp region **before eager execution or extracting FX argument proxies**. Closing only at FX insertion can preserve stale proxies; view operations may have no CUDA callback. Internal paused work and explicit owner-protected regions retain their lifecycle. In source checkouts, relevant regression coverage includes `tests/unit_tests/test_warp_torch_boundaries.py` and `test_torch_view_consumes_pending_warp_output` in the Warp functional suite. After capture, identify Warp runners by op target (`iter_warp_runner_nodes`), not FX node metadata: graph functionalization replaces the nodes and drops that metadata (see `AGENTS.md`). This is maintainer guidance, not an application rewrite requirement.

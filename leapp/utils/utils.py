@@ -19,6 +19,7 @@ import ast
 import collections.abc
 import copy
 import inspect
+from importlib.metadata import version
 import os
 import platform
 import sys
@@ -237,7 +238,7 @@ def _get_warp_version():
     return str(warp.__version__)
 
 
-def get_system_info():
+def get_system_info(nodes=()):
     # lazy import to avoid circular import
     import leapp
 
@@ -251,5 +252,16 @@ def get_system_info():
     metadata["system information"]["cuda version"] = str(torch.version.cuda)
     metadata["system information"]["warp version"] = _get_warp_version()
     metadata["system information"]["os"] = _get_os_description()
+
+    delegates = sorted(
+        {node.export_backend.delegate for node in nodes if node.get_backend() == "pte"}
+    )
+    if delegates:
+        metadata["system information"]["executorch version"] = version("executorch")
+        metadata["system information"]["executorch delegates"] = delegates
+        if "tensorrt" in delegates:
+            metadata["system information"]["torch tensorrt version"] = version(
+                "torch_tensorrt"
+            )
 
     return metadata

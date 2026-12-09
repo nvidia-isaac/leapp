@@ -95,12 +95,13 @@ std::vector<WRPBEntry> ParseWRPB(const std::uint8_t* data, std::size_t size) {
     return entries;
 }
 
-void ExtractWRPBToDirectory(const std::uint8_t* data,
-                            std::size_t size,
-                            const std::filesystem::path& dest_dir) {
+std::vector<std::filesystem::path> ExtractWRPBToDirectory(
+    const std::uint8_t* data, std::size_t size, const std::filesystem::path& dest_dir) {
     const auto entries = ParseWRPB(data, size);
     const auto base = std::filesystem::weakly_canonical(dest_dir);
     std::filesystem::create_directories(base);
+    std::vector<std::filesystem::path> files;
+    files.reserve(entries.size());
 
     for (const auto& entry : entries) {
         const auto out_path = (base / entry.relative_path).lexically_normal();
@@ -117,7 +118,9 @@ void ExtractWRPBToDirectory(const std::uint8_t* data,
         }
         out.write(reinterpret_cast<const char*>(entry.data.data()),
                   static_cast<std::streamsize>(entry.data.size()));
+        files.emplace_back(entry.relative_path);
     }
+    return files;
 }
 
 }  // namespace leapp::warp_runtime

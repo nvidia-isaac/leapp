@@ -469,12 +469,13 @@ jobs:
       matrix:
         include:
           - name: min environment
-            python-version: "3.10"
+            python-version: "3.11"
             torch-version: "2.7.0+cu128"
             torch-index: cu128
             cuda-version: "12.8.1"
             warp-extra: warp-cu12
             executorch-extra: ""
+            tensorrt-package: ""
           # Python 3.15 is blocked by ONNX Runtime wheel availability.
           - name: max environment
             python-version: "3.14"
@@ -483,13 +484,16 @@ jobs:
             cuda-version: "13.2.1"
             warp-extra: warp-cu13
             executorch-extra: ",executorch"
+            # Builds TensorRT engines in the ExecuTorch tests.
+            tensorrt-package: "torch_tensorrt[executorch]==2.15.0"
 
     steps:
-      # The CUDA devel image is minimal; checkout needs git and git-lfs.
+      # The CUDA devel image is minimal; checkout needs git and git-lfs, and
+      # the Rust installer needs curl.
       - name: Install container dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git git-lfs ca-certificates
+          apt-get install -y --no-install-recommends git git-lfs ca-certificates curl
 
       - uses: actions/checkout@v4
         with:
@@ -508,25 +512,43 @@ jobs:
           python -m pip install "torch==${{ matrix.torch-version }}"
           --index-url https://download.pytorch.org/whl/${{ matrix.torch-index }}
 
-      # Visualization modules ship with leapp; gated deps install on 3.11+.
+      # Tokenizer packages run the string tracing tests; they are not a package extra.
       - name: Install package and test dependencies
         run: >-
           python -m pip install -e ".[dev,test,${{ matrix.warp-extra }}${{ matrix.executorch-extra }}]"
           "torch==${{ matrix.torch-version }}" cmake ninja
+          "tokenizers>=0.22,<0.24" "transformers>=4.57,<6"
 
-      - name: Select GPU ONNX Runtime
+      - name: Install Torch-TensorRT
+        if: matrix.tensorrt-package != ''
+        run: >-
+          python -m pip install "${{ matrix.tensorrt-package }}"
+          "torch==${{ matrix.torch-version }}"
+
+      - name: Select CUDA ONNX Runtime
+        # The base CPU dependency and Warp's GPU extra share the onnxruntime module.
+        # Install the resolved GPU wheel last so pip's order cannot hide CUDA support.
         run: |
-          # The base CPU dependency and Warp GPU extra share package files.
-          # Keep the CUDA-compatible version resolved by the Warp extra.
           ort_gpu_version=$(python -c "from importlib.metadata import version; print(version('onnxruntime-gpu'))")
           python -m pip uninstall -y onnxruntime
           python -m pip install --force-reinstall --no-deps "onnxruntime-gpu==$ort_gpu_version"
-          python -c "import onnxruntime as ort; assert 'CUDAExecutionProvider' in ort.get_available_providers(), ort.get_available_providers()"
+          python -c "import onnxruntime as ort; print(ort.__version__, ort.get_available_providers()); assert 'CUDAExecutionProvider' in ort.get_available_providers()"
 
-      - name: Build Warp runtime
-        run: >-
-          leapp-build-warp-runtime --build-dir
-          leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/build
+      - name: Install Rust
+        # The tokenizer operator builds with Cargo. HOME is not writable.
+        run: |
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --no-modify-path --default-toolchain stable
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Build native operators
+        # LEAPP finds operator libraries under this root; HOME is not writable.
+        run: |
+          echo "LEAPP_OPERATOR_BUILD_DIR=$GITHUB_WORKSPACE/build/operators" >> "$GITHUB_ENV"
+          LEAPP_OPERATOR_BUILD_DIR="$GITHUB_WORKSPACE/build/operators" leapp-build-operators warp tokenizer
 
       - name: Run pytest
         env:

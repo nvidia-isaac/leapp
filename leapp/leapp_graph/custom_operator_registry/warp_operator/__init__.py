@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from leapp.utils.logging import _get_logger
+from leapp.warp_runtime import resolve_warp_runtime_library
 
 from ..registry import register_export_hooks
 from . import fx as fx_impl
@@ -43,7 +44,6 @@ from .schema import (
 )
 
 if TYPE_CHECKING:
-    import onnx
     import torch.nn
 
 from leapp.leapp_graph.datatypes.warp import wp
@@ -75,26 +75,6 @@ def module_contains_warp_runner(module: "torch.nn.Module | None") -> bool:
     return False
 
 
-def _onnx_graph_contains_warp_runner(graph) -> bool:
-    for node in graph.node:
-        if node.domain == ONNX_WRP_DOMAIN and node.op_type == ONNX_WRP_OP_TYPE:
-            return True
-        for attribute in node.attribute:
-            if attribute.HasField("g") and _onnx_graph_contains_warp_runner(
-                attribute.g
-            ):
-                return True
-            if any(
-                _onnx_graph_contains_warp_runner(graph) for graph in attribute.graphs
-            ):
-                return True
-    return False
-
-
-def onnx_model_contains_warp_runner(model: "onnx.ModelProto | None") -> bool:
-    return model is not None and _onnx_graph_contains_warp_runner(model.graph)
-
-
 def _warp_unsupported_message(backend: str) -> str:
     return (
         f"export_with='{backend}' is not supported for graphs containing a Warp "
@@ -110,7 +90,22 @@ def _register_export_hooks() -> None:
         detect_in_module=module_contains_warp_runner,
         supported_backends=_SUPPORTED_EXPORT_BACKENDS,
         unsupported_message=_warp_unsupported_message,
+        onnx_op=(ONNX_WRP_DOMAIN, ONNX_WRP_OP_TYPE),
+        onnx_library=lambda: resolve_warp_runtime_library("onnx"),
+        load_torch_runtime=_load_torch_runtime,
     )
+
+
+def _load_torch_runtime() -> None:
+    library_path = resolve_warp_runtime_library("pt2")
+    try:
+        torch.ops.load_library(str(library_path))
+    except OSError as exc:
+        _get_logger().fatal(
+            f"Failed to load the PT2 Warp custom operator library: {library_path}",
+            error_type=RuntimeError,
+            cause=exc,
+        )
 
 
 def _register() -> None:
@@ -148,7 +143,6 @@ __all__ = [
     "ONNX_WRP_OPSET",
     "ONNX_WRP_OP_TYPE",
     "module_contains_warp_runner",
-    "onnx_model_contains_warp_runner",
     "get_op",
     "build_runtime_metadata",
     "encode_runtime_metadata",

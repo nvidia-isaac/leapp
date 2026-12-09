@@ -5,6 +5,7 @@
 
 #include "wrpb_archive.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
@@ -28,6 +29,13 @@ class ScopedCudaContext {
  private:
     void* previous_;
 };
+
+// Native Warp headers for recompiling retained CUDA source. The build-time
+// default matches the Warp the runtime links; LEAPP_WARP_INCLUDE_DIR overrides it.
+const char* WarpIncludeDir() {
+    const char* override_dir = std::getenv("LEAPP_WARP_INCLUDE_DIR");
+    return override_dir != nullptr && override_dir[0] != '\0' ? override_dir : LEAPP_WARP_INCLUDE_DIR;
+}
 
 std::string WarpErrorString() {
     const char* error = wp_get_error_string();
@@ -98,12 +106,21 @@ void WarpApicRunner::LoadOnce(const std::uint8_t* bundle_data, std::size_t bundl
         }
         EnsureCudaInitialized();
         const ScopedCudaContext context(cuda_context_);
-        auto directory = std::make_unique<TempBundleDir>();
-        ExtractWRPBToDirectory(bundle_data, bundle_size, directory->path());
-        const std::filesystem::path wrp_path = directory->path() / kWrpFilename;
+        // Warp caches code it recompiles from retained source beside the
+        // .wrp file, so a persistent extraction lets later sessions reuse it.
+        std::unique_ptr<TempBundleDir> directory;
+        std::filesystem::path bundle_dir;
+        if (auto cached = ExtractToPersistentCache(metadata_.bundle_sha256, bundle_data, bundle_size)) {
+            bundle_dir = *cached;
+        } else {
+            directory = std::make_unique<TempBundleDir>();
+            ExtractWRPBToDirectory(bundle_data, bundle_size, directory->path());
+            bundle_dir = directory->path();
+        }
+        const std::filesystem::path wrp_path = bundle_dir / kWrpFilename;
         std::unique_ptr<APICGraph, decltype(&wp_apic_destroy_graph)> graph(
             wp_apic_load_graph_ex(cuda_context_, wrp_path.string().c_str(), APIC_DEVICE_CUDA,
-                                  LEAPP_WARP_INCLUDE_DIR),
+                                  WarpIncludeDir()),
             wp_apic_destroy_graph);
         if (graph == nullptr) {
             throw std::runtime_error("Failed to load embedded APIC graph '" + std::string(kWrpFilename) +

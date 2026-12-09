@@ -444,6 +444,13 @@ class TestConfigGeneration(LEAPPFunctionalTestBase):
         self.assertEqual(parameters["warp_segments"], 0)
 
         system_info = config["system information"]
+        self.assertTrue(
+            {
+                "executorch version",
+                "executorch delegates",
+                "torch tensorrt version",
+            }.isdisjoint(system_info)
+        )
         self.assertIn("warp version", system_info)
         self.assertEqual(system_info["warp version"], utils._get_warp_version())
         warp_version = system_info["warp version"]

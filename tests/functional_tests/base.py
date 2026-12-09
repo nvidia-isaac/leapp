@@ -251,53 +251,6 @@ class LEAPPFunctionalTestBase(unittest.TestCase):
 
         return result
 
-    def print_torchscript_model_info(self, model_name, model_path=None, verbose=True):
-        """
-        Pretty print information about a TorchScript model.
-
-        Args:
-            model_name: Name of the model (without .pt extension)
-            model_path: Optional path to the model directory. Defaults to TEST_GRAPH_NAME.
-            verbose: If True, print the full graph representation
-        """
-        info = self.inspect_torchscript_model(model_name, model_path)
-
-        print("\n" + "=" * 60)
-        print("TorchScript Model Information")
-        print("=" * 60)
-
-        print("\n[Inputs]")
-        if not info["inputs"]:
-            print("  No inputs found")
-        else:
-            for inp in info["inputs"]:
-                print(f"  Input {inp['index']}:")
-                print(f"    Name: {inp['debug_name']}")
-                print(f"    Type: {inp['type']}")
-                if inp["shape"]:
-                    print(f"    Shape: {inp['shape']}")
-
-        print("\n[Outputs]")
-        if not info["outputs"]:
-            print("  No outputs found")
-        else:
-            for out in info["outputs"]:
-                print(f"  Output {out['index']}:")
-                print(f"    Name: {out['debug_name']}")
-                print(f"    Type: {out['type']}")
-                if out["shape"]:
-                    print(f"    Shape: {out['shape']}")
-
-        if verbose and info["graph"]:
-            print("\n[Computation Graph]")
-            print(info["graph"])
-
-        if info["code"]:
-            print("\n[Model Code]")
-            print(info["code"])
-
-        print("\n" + "=" * 60)
-
     def verify_data_exact_match(self, source_data, target_data):
         from leapp.leapp_graph.datatypes.traced_data import TracedData
 

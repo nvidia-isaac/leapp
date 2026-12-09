@@ -95,7 +95,7 @@ three ``wp.launch()`` calls between them.
       At inference, LEAPP's native custom operator library unpacks the bundle
       and replays the capture: ``com.nvidia.warp::WrpRunner`` under ONNX
       Runtime, and a torch custom operator under PT2. Both libraries come from
-      ``leapp-build-warp-runtime``; see :doc:`installation`.
+      ``leapp-build-operators warp``; see :doc:`installation`.
 
 What breaks a segment
 =====================
@@ -148,3 +148,45 @@ close nothing. They extend the segment that is already open.
    cannot infer the grouping.
 
 See :doc:`warp_limitations` for what this model rules out.
+
+.. _warp-portability:
+
+Portability across GPUs
+=======================
+
+Each bundle carries a compiled binary of every Warp module it uses and, where
+Warp allows it, the module's generated CUDA source. The binary's format follows
+Warp's `cuda_output
+<https://nvidia.github.io/warp/stable/api_reference/_generated/warp.config.cuda_output.html>`_
+and `ptx_target_arch
+<https://nvidia.github.io/warp/stable/api_reference/_generated/warp.config.ptx_target_arch.html>`_
+settings:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 38 40
+
+   * - ``cuda_output``
+     - Packaged binary
+     - Runs on
+   * - ``"cubin"``
+     - Native code for the export GPU.
+     - GPUs of the export GPU's architecture.
+   * - ``"ptx"``
+     - Code for ``ptx_target_arch`` (``sm_75`` by default).
+     - That architecture and newer; the CUDA driver compiles it at load time.
+   * - ``None`` (default)
+     - PTX when the driver is at least as new as Warp's CUDA toolkit,
+       otherwise CUBIN.
+     - Depends on the export machine.
+   * - Retained ``.cu`` source
+     - Packaged alongside either binary where Warp allows it.
+     - Any GPU that rejects the binary; the runtime compiles it once and
+       caches the result (see :ref:`warp-recompilation-cache`).
+
+Change these through Warp's `configuration
+<https://nvidia.github.io/warp/stable/user_guide/configuration.html#module-settings>`_
+directly.
+
+The destination needs the same Warp version as the export, and kernels can
+only use features its GPU supports.
