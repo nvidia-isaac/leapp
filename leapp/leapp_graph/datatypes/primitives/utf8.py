@@ -474,17 +474,14 @@ def text(value, device=None):
     if isinstance(value, Text):
         return value
     if type(value) is str:
-        data, lengths = encode(value, max(1, len(value.encode("utf-8"))))
-        return Text(
-            torch.as_tensor(data, device=device),
-            torch.as_tensor(lengths, device=device),
-            data.shape[1],
-            True,
-        )
+        # Use torch rather than encode()'s NumPy, so export can trace literal text.
+        encoded = list(value.encode("utf-8"))
+        data = torch.tensor([encoded or [0]], dtype=torch.uint8, device=device)
+        lengths = torch.tensor([len(encoded)], dtype=torch.int64, device=device)
+        return Text(data, lengths, data.shape[1], True)
     if isinstance(value, (list, tuple)) and value:
-        device = next(
-            (item.data.device for item in value if isinstance(item, Text)), device
-        )
+        devices = [item.data.device for item in value if isinstance(item, Text)]
+        device = devices[0] if devices else device
         items = [text(item, device=device) for item in value]
         if any(not item.scalar for item in items):
             raise StringCaptureError(
@@ -524,13 +521,11 @@ class TextOperations(torch.nn.Module):
                 and isinstance(args[0], (list, tuple))
             ):
                 parts = args[0]
+                devices = [part.data.device for part in parts if isinstance(part, Text)]
                 device = (
                     receiver.data.device
                     if isinstance(receiver, Text)
-                    else next(
-                        (part.data.device for part in parts if isinstance(part, Text)),
-                        None,
-                    )
+                    else (devices[0] if devices else None)
                 )
                 result = text(parts[0] if parts else "", device=device)
                 for part in parts[1:]:

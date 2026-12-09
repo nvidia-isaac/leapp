@@ -24,7 +24,8 @@ def load_runtime():
 
 
 def tokenize(data, lengths, configuration, special=True):
-    if not isinstance(data, FakeTensor):
+    # Tracing needs only the registered schema and fake kernel, not the library.
+    if not isinstance(data, FakeTensor) and not torch.compiler.is_compiling():
         load_runtime()
     return torch.ops.leapp_text.tokenize.default(data, lengths, configuration, special)
 
