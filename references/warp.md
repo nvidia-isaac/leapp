@@ -13,8 +13,8 @@ Use the application's environment and package manager. A default `leapp` install
 ```bash
 python -m pip install "leapp[warp-cu12]"  # CUDA 12; respect the project's LEAPP version pin
 # For CUDA 13, use "leapp[warp-cu13]" instead.
-leapp-build-warp-runtime
-leapp-build-warp-runtime --status
+leapp-build-operators warp
+leapp-build-operators warp --status
 ```
 
 For an actual LEAPP source checkout managed by uv, `uv sync --extra test --extra warp-cu12` (or `warp-cu13`) is the alternative. Do not assume a downstream project defines these extras.
@@ -108,7 +108,7 @@ A Warp operation must not consume active arrays owned by different nodes. Finish
 
 | Symptom | Check |
 |---------|-------|
-| No Warp backend / runtime missing | Matching extra, `leapp-build-warp-runtime --status`, initialization before start, global patching, and valid overrides. |
+| No Warp backend / runtime missing | Matching extra, `leapp-build-operators warp --status`, initialization before start, global patching, and valid overrides. |
 | `output_tensors` receives non-traced tensors after `wp.to_torch` | Warp backend absent; `start()` installs none silently. Build the runtime, call `wp.init()` before `start()`, check `--status`. |
 | CUPTI initialization fails | CUPTI and toolkit major versions match; do not randomly upgrade packages. |
 | Missing second APIC capture pass | Execute the same annotated path twice in one session. Dry-run still needs a second discovery-path replay even though APIC capture is skipped. |

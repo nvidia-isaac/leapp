@@ -108,7 +108,7 @@ class WarpPatchBackend:
             _get_logger().fatal(
                 "LEAPP: the warp backend is not installed. "
                 "Install LEAPP with the matching warp-cu12 or warp-cu13 extra, "
-                "run leapp-build-warp-runtime, and initialize Warp before "
+                "run leapp-build-operators warp, and initialize Warp before "
                 "leapp.start(..., global_patching=True).",
                 error_type=ImportError,
             )

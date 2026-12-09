@@ -254,7 +254,11 @@ def test_velocity_helpers_reject_old_component_names(helper, names):
         helper("value", torch.zeros(len(names)), axes=[Axis("component", names=names)])
 
 
-@pytest.mark.parametrize("kind", list(Kind))
+# Kind.STRING's helper, leapp.string(), takes a Python string rather than a tensor.
+TENSOR_KINDS = [kind for kind in Kind if kind is not Kind.STRING]
+
+
+@pytest.mark.parametrize("kind", TENSOR_KINDS)
 def test_all_kinds_have_public_helpers(kind):
     helper = getattr(leapp, kind.name.lower())
     assert (
@@ -288,7 +292,8 @@ def test_image_preserves_tensor_dtype_and_partial_axes(ref):
 
 
 @pytest.mark.parametrize(
-    "factory", [TensorSemantics, *[getattr(leapp, k.name.lower()) for k in Kind]]
+    "factory",
+    [TensorSemantics, *[getattr(leapp, k.name.lower()) for k in TENSOR_KINDS]],
 )
 @pytest.mark.parametrize(
     "kwargs", [{}, {"is_setpoint": None}, {"is_setpoint": False}, {"is_setpoint": True}]
@@ -499,6 +504,42 @@ def test_metadata_without_values_validates_intrinsic_rules():
         TensorSemantics("value", axes=[Axis("time", period_ms=1)] * 2)
     with pytest.raises(TypeError, match="Axis or None"):
         TensorSemantics("value", axes=[{}])
+
+
+@pytest.mark.parametrize(
+    "kwargs,error",
+    [
+        ({"is_setpoint": "false"}, "is_setpoint"),
+        ({"expressed_in": 5}, "expressed_in"),
+        ({"extra": {"axes": 1}}, "rather than extra"),
+    ],
+)
+def test_string_semantics_keep_shared_field_checks(kwargs, error):
+    """Strings serialize the shared fields, so construction still checks them."""
+    with pytest.raises((TypeError, ValueError), match=error):
+        TensorSemantics("prompt", "text", **kwargs)
+
+
+@pytest.mark.parametrize(
+    "direction,name,kwargs",
+    [
+        ("inputs", "state", {"kind": Kind.STRING}),
+        ("outputs", "action", {"kind": Kind.STRING}),
+        # extra is serialized last, so it must not smuggle the kind in.
+        ("inputs", "state", {"extra": {"kind": "string"}}),
+    ],
+)
+def test_string_kind_is_rejected_on_tensor_ports(
+    semantic_session, direction, name, kwargs
+):
+    """Without a ref, only the captured port shows a declaration is misplaced."""
+    _capture_semantic_policy()
+    leapp.annotate.set_semantics(
+        "policy", **{direction: [TensorSemantics(name, **kwargs)]}
+    )
+    leapp.stop()
+    with pytest.raises(ValueError, match="reserved for string inputs"):
+        leapp.compile_graph(visualize=False)
 
 
 @pytest.mark.parametrize(

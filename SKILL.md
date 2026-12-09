@@ -19,6 +19,7 @@ Start with the [online LEAPP documentation](https://nvidia-isaac.github.io/leapp
 |------|------------------|
 | Public signatures and annotation patterns | [API](https://nvidia-isaac.github.io/leapp/api/index.html), [nodes](https://nvidia-isaac.github.io/leapp/guides/nodes.html) |
 | Export formats, parameters, prebuilt models | [Export](https://nvidia-isaac.github.io/leapp/guides/export.html) |
+| String inputs, tokenizers, and experimental regex patches | [String tracing](https://nvidia-isaac.github.io/leapp/guides/string_tracing.html) |
 | Unsupported functions and trace loss | [Function patches](https://nvidia-isaac.github.io/leapp/guides/patching.html), [Torch limitations](https://nvidia-isaac.github.io/leapp/tensor_libraries/torch_limitations.html), [NumPy limitations](https://nvidia-isaac.github.io/leapp/tensor_libraries/limitations.html) |
 | State and resets | [State](https://nvidia-isaac.github.io/leapp/guides/graph.html) |
 | Variable input sizes | [Variable sizes](https://nvidia-isaac.github.io/leapp/semantics/variable_sizes.html) |
@@ -47,6 +48,7 @@ Once available, record `leapp.__version__`, `leapp.__file__`, and relevant publi
 | `annotate.set_semantics` | Define or replace named input/output/state metadata independently of tensor values; see [semantics](references/semantics.md). |
 | `@annotate.method(...)` | Shorthand when one existing function naturally defines a node. `node_name` defaults to the function name. |
 | `leapp.FunctionPatch(module, name, replacement)` | Traceable adapter for an unsupported function, registered through `start(patching=[...])`; not a node declaration. |
+| `leapp.string(name, value, max_bytes=...)` | Declare a named string input and UTF-8 byte limit in one call. Omit the value for a deferred semantics declaration. |
 | `annotate.module(name, model)` | Track registered `nn.Module` buffers used in a node; reassigned buffers become feedback. |
 | `state_tensors` + `update_state` | Explicit recurrent state and its next value. |
 | `annotate.register_buffer` | Frozen constants in the exported model, without feedback. |
@@ -99,7 +101,7 @@ for scale in (0.7, 1.5, 3.0):
 
 `max_cached_io=5` only sets cache capacity; **execute the annotated pipeline repeatedly on distinct inputs** to collect samples. A mock-input run or parity on the first captured input is insufficient. Preserve application weights, execution mode, state, and random seeds as appropriate. Never call `compile_graph()` before `stop()`. Restore session patches on errors; resolve active-wrapper errors before retrying in that process.
 
-- Raw I/O uses a top-level **dict of named tensors**. A single input returns its value, not a dict; multiple inputs return a tuple in dict insertion order. Always use these returned values for computation.
+- Raw I/O uses a top-level **dict of named tensors or strings**. A single input returns its value, not a dict; multiple inputs return a tuple in dict insertion order. Always use these returned values for computation.
 - Nested dictionaries, lists, and tuples can remain nested within named values. Inspect generated flattened port names rather than guessing them or rewriting application containers.
 - `input_tensors("node", ...)` may be called at multiple sites while assembling that node's initial trace. One `output_tensors()` finalizes it. Later iterations re-enter the same stage to validate/cache I/O and detect feedback; they do not create additional graph nodes.
 - `method()` derives return names from source. Use explicit I/O annotations for ambiguous returns or unavailable source rather than rewriting a function solely for name extraction.
@@ -123,7 +125,7 @@ Variable sizes (`Axis(size=...)`) export with `onnx`, `onnx-torchscript`, `pt2`,
 When the first export fails:
 
 1. Identify the failing node and whether the problem is tracing, exporter lowering, missing dependencies, or runtime/numerical validation. An exporter switch cannot recover computation already lost during tracing; use a function patch for an unsupported source operation.
-2. For ONNX lowering failures, try the **other ONNX exporter** with unchanged computation. Switching `"onnx"` to `"onnx-dynamo"` is not a new attempt. For recurrent graphs, try `onnx-torchscript` early. Warp supports Dynamo ONNX and PT2, not the legacy ONNX or JIT routes.
+2. For ONNX lowering failures, try the **other ONNX exporter** with unchanged computation. Switching `"onnx"` to `"onnx-dynamo"` is not a new attempt. For recurrent graphs, try `onnx-torchscript` early. Warp and native tokenizer nodes support Dynamo ONNX and PT2, not the legacy ONNX or JIT routes.
 3. If both ONNX routes are unsuitable and no user requirement mandates ONNX, try compatible `pt2`, `jit-script`, or `jit-trace` based on the error and target runtime. For JIT scripting failures, try `jit-trace`. Mixed per-node backends are possible when the consuming runtime supports them; report any departure from the ONNX recommendation.
 4. Honor a user-specified format. Other formats can help diagnose a failure but do not satisfy a required ONNX/PT2/JIT deliverable. Do not silently substitute formats or drop failing nodes.
 5. Change the annotation's backend settings, then retrace in a fresh session/output directory with original state reset. Validate each candidate; keep a concise record of backend, parameters, and failure. Do not retry the same failing configuration without new evidence. If suitable alternatives fail, report the narrow unsupported operation and remaining deployment gap before proposing a scoped application change.
@@ -207,7 +209,7 @@ When needed, read [deployment semantics](references/semantics.md). **Prefer quan
 
 Warp is part of this skill. **Before integrating Warp, read [the complete Warp guide](references/warp.md)** for prerequisites, native runtime setup, automatic/explicit capture, limitations, replay, and troubleshooting. No separate skill or LEAPP source checkout is required.
 
-- Use the matching `leapp[warp-cu12]` or `leapp[warp-cu13]` extra, then run `leapp-build-warp-runtime` and `leapp-build-warp-runtime --status` in that environment.
+- Use the matching `leapp[warp-cu12]` or `leapp[warp-cu13]` extra, then run `leapp-build-operators warp` and `leapp-build-operators warp --status` in that environment.
 - Export capture currently requires Linux, Python 3.11+, a CUDA GPU, a matching CUDA toolkit with `nvcc`, and Warp >=1.20. Verify current requirements in the online setup guide.
 - Initialize Warp before `start(global_patching=True)`. Run the same Warp path at least twice: discovery then capture. A segment groups Warp calls inside a node; it is not a reason to split the full pipeline into multiple models.
 - Use ONNX Dynamo by default; PT2 is the other supported Warp exporter. Deploy the corresponding native runtime dependency along with the bundle, with the same Warp version used for export; use `start(warp_source_recovery="required")` when the destination GPU may differ.

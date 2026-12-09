@@ -187,10 +187,16 @@ class TensorSemantics:
 
     def __post_init__(self):
         """error checking, auto conditioning"""
+        # A string has no tensor layout. compile_graph() checks its kind.
+        is_string = isinstance(self.ref, str) or self.kind == Kind.STRING
+        if is_string and self.kind in (None, Kind.STRING):
+            self.kind = Kind.STRING
         existing_period_ms = self.temporal_period_ms
         self.temporal_period_ms = None
-        if self.ref is not None and not is_tracable_tensor_type(
-            self.ref
+        if (
+            self.ref is not None
+            and not is_string
+            and not is_tracable_tensor_type(self.ref)
         ):  # this checks for both base types and traced types
             _get_logger().fatal(
                 f"TensorSemantics 'ref' must be a traceable tensor type "
@@ -256,7 +262,7 @@ class TensorSemantics:
             raise ValueError(
                 "Use TensorSemantics fields rather than extra for axes and spatial metadata"
             )
-        if self.axes is not None:
+        if self.axes is not None and not is_string:
             if not isinstance(self.axes, list):
                 raise TypeError("axes must be a list or None")
             for axis in self.axes:
@@ -274,7 +280,7 @@ class TensorSemantics:
 
     def validate_shape(self, shape):
         """Validate layout when a tensor or compiled port shape becomes available."""
-        if self.axes is None:
+        if self.axes is None or self.kind == Kind.STRING:
             return
         if len(self.axes) != len(shape):
             raise ValueError("axes must have one entry per tensor dimension")

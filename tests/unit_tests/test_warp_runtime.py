@@ -3,8 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 import os
 import shutil
@@ -15,21 +13,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from leapp import warp_runtime
+from leapp import build_operators, native_runtime, text_runtime, warp_runtime
 from leapp.leapp_graph.custom_operator_registry.warp_operator.bundle import (
     build_archive,
 )
 
-_BUILD_SCRIPT_PATH = (
-    Path(__file__).resolve().parents[2] / "scripts" / "leapp-build-warp-runtime"
-)
-_BUILD_SCRIPT_LOADER = SourceFileLoader(
-    "leapp_build_warp_runtime", str(_BUILD_SCRIPT_PATH)
-)
-_BUILD_SCRIPT_SPEC = spec_from_loader(_BUILD_SCRIPT_LOADER.name, _BUILD_SCRIPT_LOADER)
-assert _BUILD_SCRIPT_SPEC is not None
-_BUILD_SCRIPT = module_from_spec(_BUILD_SCRIPT_SPEC)
-_BUILD_SCRIPT_LOADER.exec_module(_BUILD_SCRIPT)
+_BUILD_SCRIPT = build_operators
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux shared-library regression")
@@ -37,7 +26,7 @@ def test_persistent_bundle_cache_with_torch(tmp_path):
     compiler = shutil.which("c++")
     if compiler is None:
         pytest.skip("C++17 compiler required")
-    core = _BUILD_SCRIPT._runtime_source_dir() / "core"
+    core = _BUILD_SCRIPT._warp_sources() / "core"
     wrapper = tmp_path / "cache.cc"
     wrapper.write_text(
         '#include "temp_bundle.h"\n'
@@ -157,6 +146,7 @@ def _create_build_resources(tmp_path, windows=False):
 
 
 def test_cache_directory_respects_xdg_cache_home(tmp_path, monkeypatch):
+    monkeypatch.delenv(native_runtime.BUILD_DIR_ENVIRONMENT, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
 
     assert warp_runtime.warp_runtime_build_dir() == (
@@ -165,7 +155,8 @@ def test_cache_directory_respects_xdg_cache_home(tmp_path, monkeypatch):
 
 
 def test_windows_cache_and_artifact_names(tmp_path, monkeypatch):
-    monkeypatch.setattr(warp_runtime.sys, "platform", "win32")
+    monkeypatch.delenv(native_runtime.BUILD_DIR_ENVIRONMENT, raising=False)
+    monkeypatch.setattr(native_runtime.sys, "platform", "win32")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
 
     assert warp_runtime.warp_runtime_build_dir() == (
@@ -181,6 +172,7 @@ def test_windows_cache_and_artifact_names(tmp_path, monkeypatch):
 
 
 def test_environment_override_wins_over_cached_artifact(tmp_path, monkeypatch):
+    monkeypatch.delenv(native_runtime.BUILD_DIR_ENVIRONMENT, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     cache_library = (
         warp_runtime.warp_runtime_build_dir() / "libleapp_wrp_onnx_custom_op.so"
@@ -195,6 +187,7 @@ def test_environment_override_wins_over_cached_artifact(tmp_path, monkeypatch):
 
 
 def test_missing_environment_override_does_not_fall_back(tmp_path, monkeypatch):
+    monkeypatch.delenv(native_runtime.BUILD_DIR_ENVIRONMENT, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     cached_library = (
         warp_runtime.warp_runtime_build_dir() / "libleapp_wrp_torch_custom_op.so"
@@ -301,7 +294,7 @@ def test_build_configures_both_adapters(tmp_path, monkeypatch):
             for path in warp_runtime.warp_runtime_artifact_paths(build_dir).values():
                 path.touch()
 
-    monkeypatch.setattr(_BUILD_SCRIPT, "_runtime_source_dir", lambda: source_dir)
+    monkeypatch.setattr(_BUILD_SCRIPT, "_warp_sources", lambda: source_dir)
     monkeypatch.setattr(
         _BUILD_SCRIPT,
         "_validate_build_resources",
@@ -319,6 +312,7 @@ def test_build_configures_both_adapters(tmp_path, monkeypatch):
 
 
 def test_discovery_reports_cache_and_missing_artifacts(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv(native_runtime.BUILD_DIR_ENVIRONMENT, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     monkeypatch.delenv("LEAPP_WARP_ONNX_CUSTOM_OP_LIBRARY", raising=False)
     monkeypatch.delenv("LEAPP_WARP_PT2_CUSTOM_OP_LIBRARY", raising=False)
@@ -328,8 +322,63 @@ def test_discovery_reports_cache_and_missing_artifacts(tmp_path, monkeypatch, ca
     onnx_library.parent.mkdir(parents=True)
     onnx_library.touch()
 
-    assert _BUILD_SCRIPT.show_status() == 1
+    assert not _BUILD_SCRIPT.show_status("warp")
     output = capsys.readouterr().out
-    assert f"onnx: {onnx_library} (cache)" in output
-    assert "pt2:" in output
+    assert f"warp onnx: {onnx_library} (built)" in output
+    assert "warp pt2:" in output
     assert "(missing)" in output
+
+
+def test_build_root_locates_every_operator(tmp_path, monkeypatch):
+    """One root serves the build and runtime lookup, as InferenceManager uses it."""
+    monkeypatch.setenv(native_runtime.BUILD_DIR_ENVIRONMENT, str(tmp_path))
+    resolvers = {
+        "warp": warp_runtime.resolve_warp_runtime_library,
+        "tokenizer": text_runtime.resolve_library,
+    }
+    for name, operator in build_operators.OPERATORS.items():
+        for backend, path in operator.artifacts(None).items():
+            monkeypatch.delenv(operator.environments[backend], raising=False)
+            assert path.is_relative_to(tmp_path / name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            assert resolvers[name](backend).resolve() == path.resolve()
+
+
+def test_default_build_skips_unavailable_operators(tmp_path, monkeypatch, capsys):
+    built = []
+
+    def operator(reason):
+        return build_operators.Operator(
+            lambda build_dir: built.append(build_dir) or {},
+            lambda build_dir: {},
+            {},
+            lambda: reason,
+        )
+
+    monkeypatch.setattr(
+        build_operators,
+        "OPERATORS",
+        {"ready": operator(None), "absent": operator("not installed")},
+    )
+    assert build_operators.main(["--build-dir", str(tmp_path)]) == 0
+    assert built == [tmp_path / "ready"]
+    assert "Skipped absent: not installed." in capsys.readouterr().out
+    # A named operator is built even when a default build would skip it.
+    assert build_operators.main(["absent"]) == 0
+    assert built[-1] is None
+
+
+def test_deprecated_warp_command_builds_into_the_given_directory(
+    tmp_path, monkeypatch, capsys
+):
+    calls = []
+    monkeypatch.setattr(
+        build_operators,
+        "build",
+        lambda name, build_dir: calls.append((name, build_dir)) or {},
+    )
+
+    assert build_operators.deprecated_warp_main(["--build-dir", str(tmp_path)]) == 0
+    assert calls == [("warp", tmp_path)]
+    assert "deprecated" in capsys.readouterr().err

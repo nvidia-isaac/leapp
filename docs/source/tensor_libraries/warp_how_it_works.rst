@@ -95,7 +95,7 @@ three ``wp.launch()`` calls between them.
       At inference, LEAPP's native custom operator library unpacks the bundle
       and replays the capture: ``com.nvidia.warp::WrpRunner`` under ONNX
       Runtime, and a torch custom operator under PT2. Both libraries come from
-      ``leapp-build-warp-runtime``; see :doc:`installation`.
+      ``leapp-build-operators warp``; see :doc:`installation`.
 
 What breaks a segment
 =====================

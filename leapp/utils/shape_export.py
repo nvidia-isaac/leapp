@@ -191,10 +191,24 @@ def _infer_output_bounds(node, program):
                 shape.append(int(dimension))
                 continue
             expr = dimension.node.expr
-            if not expr.free_symbols <= ranges.keys():
-                raise ValueError(
-                    f"{node.name}/{desc.name}: cannot derive output bounds for a data-dependent dimension"
-                )
+            if (
+                not expr.free_symbols <= ranges.keys()
+                or not bound_sympy(expr, ranges).upper.is_Integer
+            ):
+                # A data-dependent size uses the port's declared bounds.
+                axes = getattr(desc.semantics, "axes", None) or []
+                if index >= len(axes) or not getattr(axes[index], "is_variable", 0):
+                    raise ValueError(
+                        f"{node.name}/{desc.name}: dimension {index} is "
+                        "data-dependent; declare its sizes with TensorSemantics, "
+                        "for example axes=[None, leapp.Axis(size=(1, 512))], or "
+                        "Axis(size=(n, n)) for a fixed width"
+                    )
+                declared = build_declared_shape_contract(desc, node.name)
+                shape.append(declared["shape"][index])
+                if isinstance(shape[-1], str):
+                    domains[shape[-1]] = declared["dimension_ranges"][shape[-1]]
+                continue
             domain = bound_sympy(expr, ranges)
             if (
                 not domain.lower.is_Integer
@@ -258,6 +272,10 @@ def _infer_output_bounds(node, program):
 
 def prepare_shape_contracts(node):
     """Build the node's input contracts and, if any is variable, infer its outputs."""
+    from leapp.leapp_graph.custom_operator_registry import has_data_dependent_outputs
+
+    # Custom ops such as the tokenizer must not keep their captured output size.
+    data_dependent = has_data_dependent_outputs(node.m)
     output_requested = any(
         axis is not None
         and axis.is_variable
@@ -265,7 +283,7 @@ def prepare_shape_contracts(node):
         for desc in node.outputs
         for axis in (getattr(desc.semantics, "axes", None) or [])
     )
-    if not has_variable_inputs(node) and not output_requested:
+    if not (has_variable_inputs(node) or output_requested or data_dependent):
         return
     for desc in node.inputs:
         if desc.has_source and desc.source_node.node_index < node.node_index:
@@ -284,10 +302,14 @@ def prepare_shape_contracts(node):
         for desc in node.outputs:
             desc.shape_contract = build_declared_shape_contract(desc, node.name)
         return
-    if output_requested or any(
-        isinstance(size, str)
-        for d in node.inputs
-        for size in get_shape_contract(d)["shape"]
+    if (
+        data_dependent
+        or output_requested
+        or any(
+            isinstance(size, str)
+            for d in node.inputs
+            for size in get_shape_contract(d)["shape"]
+        )
     ):
         if not node.export_backend.supports_variable_shapes:
             _get_logger().fatal(

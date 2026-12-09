@@ -861,8 +861,11 @@ class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
             tempfile.TemporaryDirectory() as cache_dir,
             mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache_dir}),
         ):
+            os.environ.pop("LEAPP_OPERATOR_BUILD_DIR", None)
             os.environ.pop("LEAPP_WARP_PT2_CUSTOM_OP_LIBRARY")
-            with self.assertRaisesRegex(FileNotFoundError, "leapp-build-warp-runtime"):
+            with self.assertRaisesRegex(
+                FileNotFoundError, "leapp-build-operators warp"
+            ):
                 leapp.compile_graph(visualize=False)
 
     def test_onnx_runner_requires_custom_op_library(self):
@@ -876,11 +879,14 @@ class TestWarpInference(WarpTestCase, LEAPPFunctionalTestBase):
             tempfile.TemporaryDirectory() as cache_dir,
             mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache_dir}),
         ):
+            os.environ.pop("LEAPP_OPERATOR_BUILD_DIR", None)
             os.environ.pop("LEAPP_WARP_ONNX_CUSTOM_OP_LIBRARY")
             manager = InferenceManager(
                 f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
             )
-            with self.assertRaisesRegex(FileNotFoundError, "leapp-build-warp-runtime"):
+            with self.assertRaisesRegex(
+                FileNotFoundError, "leapp-build-operators warp"
+            ):
                 manager.run_policy(manager.get_mock_input())
 
     def test_one_array_read_by_three_launches_is_one_segment_input(self):

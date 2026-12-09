@@ -187,6 +187,7 @@ Documentation Map
    guides/nodes
    guides/export
    guides/graph
+   guides/string_tracing
    guides/buffers
    guides/patching
    guides/debugging

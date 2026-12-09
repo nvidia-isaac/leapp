@@ -136,8 +136,7 @@ def stop():
     manager.release_buffer_trackers()
 
     # Remove patches to restore original function behavior.
-    if manager.patcher.installed:
-        manager.patcher.uninstall()
+    manager.patcher.uninstall()
 
 
 def compile_graph(

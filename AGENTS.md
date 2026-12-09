@@ -142,7 +142,7 @@ use the broader commands when the change spans that area.
 | Annotate / I/O / state | `pytest tests/functional_tests/ -v` |
 | Examples | `pytest tests/test_examples/ -v` |
 | Visualization | `pytest packages/leapp-visualization/tests/ -v` |
-| Warp runtime build / discovery | `pytest tests/unit_tests/test_warp_runtime.py -v` |
+| Native operator builds / discovery | `pytest tests/unit_tests/test_warp_runtime.py -v` |
 | Warp tracing | see [Warp guide](references/warp.md) |
 
 Full suite with timing information:
@@ -218,9 +218,8 @@ ruff format .
 ruff format --check .
 ```
 
-This covers the main package, visualization package, tests, Python
-docs configuration, and `scripts/leapp-build-warp-runtime`. The separate
-`Ruff formatting` CI job runs `ruff format --check .` on pull requests and
+This covers the main package, visualization package, tests, and Python
+docs configuration. The separate `Ruff formatting` CI job runs `ruff format --check .` on pull requests and
 fails if formatting changes are needed. No local Git hook is required.
 
 The entire `examples/` directory is excluded from Ruff formatting, including
@@ -234,22 +233,31 @@ When upgrading Ruff, update the dependency and `required-version` in
 `pyproject.toml`, the install pin in `.github/workflows/ci.yml`, and `uv.lock`
 together.
 
-### Warp runtime build
+### Native operator builds
 
-Pip distributions ship the native sources under
-`leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/`, not
-prebuilt libraries. `scripts/leapp-build-warp-runtime` owns dependency
-validation and CMake execution. Keep `leapp/warp_runtime.py` limited to
-platform-specific artifact paths, cache paths, and runtime resolution.
+Pip distributions ship the native sources under each
+`leapp/leapp_graph/custom_operator_registry/<operator>/runtime/`, not
+prebuilt libraries. `leapp/build_operators.py` (`leapp-build-operators`)
+owns dependency validation and builds; add each new native operator to its
+`OPERATORS` table. Keep `leapp/native_runtime.py`, `leapp/warp_runtime.py`, and
+`leapp/text_runtime.py` limited to artifact paths, cache paths, and runtime
+resolution. The `leapp-build-warp-runtime` entry point
+(`deprecated_warp_main`) and `python -m leapp.text_runtime --build` are
+deprecated; keep them working.
 
 ```bash
-leapp-build-warp-runtime
-leapp-build-warp-runtime --status
+leapp-build-operators            # every operator whose tools are installed
+leapp-build-operators warp tokenizer
+leapp-build-operators --status
 ```
 
-The build always produces the ONNX and PT2 adapters together, by default in
-`${XDG_CACHE_HOME:-~/.cache}/leapp/warp-runtime/build` on Linux
-(`--build-dir` overrides it; CI uses that). It must
+Each operator builds into `$LEAPP_OPERATOR_BUILD_DIR/<operator>` when that is
+set, otherwise into its user cache directory, and runtime lookup searches the
+same place. CI sets `LEAPP_OPERATOR_BUILD_DIR` because its home directory is
+not writable. CI also installs Rust to build the tokenizer, so its native
+replay tests run instead of skipping. The Warp build always produces the ONNX and PT2 adapters
+together, by default in
+`${XDG_CACHE_HOME:-~/.cache}/leapp/warp-runtime/build` on Linux. It must
 never install dependencies: fail clearly when CMake, CUDA `nvcc`, Warp
 native/APIC resources, ONNX Runtime, or PyTorch CMake resources are
 missing. CMake downloads version-matched ONNX Runtime public headers;
@@ -361,6 +369,10 @@ User-facing integration recipes belong here, not in this file.
   check after the rebuild sees nothing; confirm whether the rebuild also
   removes the hazard (as for `leapp_numpy_size`) or the check must move.
   Cover such changes with a node that triggers the rebuild.
+- Register each native custom operator (Warp, tokenizer) with
+  `custom_operator_registry/registry.py` at import: backend support, ONNX
+  lowering, and ONNX Runtime/Torch library loading. Backends call the
+  registry and contain no per-operator code.
 - Do not invent graph edges for data a node did not publish. Clearing
   `output_port` is the correct default after a transforming op.
 - Conventional commits (`feat`, `fix`, `docs`, `chore`, …). Do not bump
