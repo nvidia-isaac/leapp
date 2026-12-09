@@ -241,7 +241,7 @@ def settled_value(value: TracedInt) -> int:
         from leapp.export_manager import ExportManager
 
         for node in ExportManager().nodes.values():
-            if node.is_tracing:
+            if node.is_tracing and node.has_ports:
                 _get_logger().fatal(
                     f"A size read in node '{value.context}' is used while node "
                     f"'{node.name}' is recording, which would store it there "

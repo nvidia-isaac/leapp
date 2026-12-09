@@ -30,10 +30,11 @@ Pipeline position
 
     trace (WarpOp)  →  save .wrp to temp dir, pack WRPB + wire get_attr (trace)
                     →  export .pt2 / .onnx (warp_operator lowering)
-                    →  ONNX-only: patch WrpRunner string attrs (onnx_export_backend)
 
-``iter_warp_segments_from_graph`` is a small helper shared with save/ONNX passes
-to list ``WarpSegment`` objects in ``warp_runner`` node order.
+``iter_warp_runner_nodes`` lists the graph's ``warp_runner`` nodes by op
+target. Count and inspect segments through it rather than node metadata:
+functionalization rebuilds the graph from ``torch.export`` and drops LEAPP
+node metadata.
 
 Why a separate module
 ---------------------
@@ -106,7 +107,7 @@ def _is_warp_runner_node(node: fx.Node, warp_op) -> bool:
     if node.op != "call_function":
         return False
     target = node.target
-    if target is warp_op:
+    if target is warp_op or target is warp_op.overloadpacket:
         return True
     if (
         isinstance(target, torch._ops.OpOverload)
@@ -116,16 +117,9 @@ def _is_warp_runner_node(node: fx.Node, warp_op) -> bool:
     return False
 
 
-def iter_warp_segments_from_graph(graph: fx.Graph) -> list:
-    """Return warp segment objects in ``warp_runner`` node order."""
+def iter_warp_runner_nodes(graph: fx.Graph) -> list[fx.Node]:
+    """Return ``warp_runner`` nodes in graph order, identified by op target."""
     from .schema import get_op
 
     warp_op = get_op().default
-    segments = []
-    for node in graph.nodes:
-        if not _is_warp_runner_node(node, warp_op):
-            continue
-        segment = node.meta.get("leapp_warp_segment")
-        if segment is not None:
-            segments.append(segment)
-    return segments
+    return [node for node in graph.nodes if _is_warp_runner_node(node, warp_op)]

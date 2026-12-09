@@ -114,6 +114,39 @@ port takes the ``TensorSemantics`` name, and the function receives the tensor:
        )
    )
 
+.. _variable-sizes-declaration:
+
+When sizes can be declared
+--------------------------
+
+A port's sizes are fixed when the port is registered. Tracing depends on
+them: inside a node with a variable input, ``tensor.shape[i]`` is recorded as
+a runtime size, while on a fixed input it is a plain integer baked into the
+graph. A size added after capture would describe lengths the exported model
+cannot accept.
+
+Declare sizes in either of two ways, both before the first annotation of the
+tensor:
+
+* inline, by passing a ``TensorSemantics`` with ``axes`` to
+  ``input_tensors()``, ``output_tensors()``, or a decorated function;
+* in advance, with ``annotate.set_semantics()`` and
+  ``allow_unregistered_ports=True``:
+
+  .. code-block:: python
+
+     annotate.set_semantics(
+         "pairs",
+         inputs=[TensorSemantics("tokens", axes=[None, Axis(size=(4, 32, 2))])],
+         allow_unregistered_ports=True,
+     )
+     tokens = annotate.input_tensors("pairs", {"tokens": torch.zeros(2, 8)})
+
+After registration, a later description of the port, from
+``set_semantics()`` or a re-entered ``input_tensors()``, may omit its sizes
+(the registered sizes are kept) or repeat them unchanged. A different size
+raises ``ValueError``; recapture the node to change it.
+
 Supported size calculations
 ---------------------------
 
@@ -186,6 +219,9 @@ dimensions that has:
   see :ref:`export-variable-sizes`;
 * an ``executorch`` node that the delegate cannot export for its full size
   range. Use another delegate or backend for that node;
+* ``export_with="onnx-torchscript"`` and a NumPy function that reads a
+  variable size, such as ``np.sort`` along that dimension. This exporter fixes
+  the size to the captured value. Use ``onnx-dynamo`` or ``pt2``;
 * a Warp input or output when exporting a model. Variable-size Warp kernel
   export is not supported yet;
 * an indexed assignment (``y[:, 0] = value``, ``y[mask] = value``) or
@@ -199,8 +235,9 @@ dimensions that has:
   fixed-shape tensor can be fed back;
 * an output whose size depends on tensor values, such as ``nonzero(x)`` or
   ``x[x > 0]``. Use a fixed-size result and a mask or count instead.
-  Other operations whose output size cannot be bounded from the input sizes
-  are also unsupported.
+  When an output size cannot be bounded from the input sizes, as for a
+  value-driven ``repeat_interleave`` count, declare that output axis with
+  ``Axis(size=...)``.
 
 Use a minimum or step when the computation requires them. For example,
 ``size=(4, 32, 2)`` lets a pairs reshape export across even lengths; declaring

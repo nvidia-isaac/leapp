@@ -11,8 +11,8 @@ guide for annotating a downstream policy; read [SKILL.md](SKILL.md) for
 that workflow, with API documentation in `docs/source/` and at
 https://nvidia-isaac.github.io/leapp/
 
-Python 3.10+ and PyTorch 2.7.0+. Visualization extras install only on
-3.11+. Environment is a local venv (typically `uv`), never conda.
+Python 3.11+ (required by `warp-lang` 1.20) and PyTorch 2.7.0+. Environment
+is a local venv (typically `uv`), never conda.
 
 ## Load this first
 
@@ -25,6 +25,8 @@ skill installations.
 | Tracing, `TracedData` / `TracedTensor` / `TracedNpArray`, indexing, mutation, node-boundary identity, FX proxies, NumPy dispatch | [SKILL.md](SKILL.md), especially "Preserve graph connections and computation" and "Diagnose trace loss before changing exporters"; implementation in `leapp/leapp_graph/` |
 | Warp tracing (`TracedWpArray`, APIC, `warp_op`) | [Warp guide](references/warp.md) |
 | Public annotate/lifecycle API or docs examples | `docs/source/api/index.rst` plus the matching guide under `docs/source/` |
+| Semantic declarations, validation, or serialization | `docs/source/semantics/usage.rst`, `leapp/leapp_graph/leapp_node.py`, and `tests/unit_tests/test_tensor_semantics.py` |
+| Variable axis sizes / shape contracts | `docs/source/semantics/variable_sizes.rst`, `leapp/utils/shape_contracts.py`, `leapp/utils/shape_export.py`, `tests/unit_tests/test_shape_contracts.py` |
 | Graph PNG layout | `packages/leapp-visualization/` |
 | Export backends | `leapp/backends/` |
 | Export/validation diagnostic messages and hint selection | `leapp/utils/diagnostics.py`; model execution, logging, and raising remain with the caller |
@@ -41,12 +43,13 @@ leapp/                      # installable package
   leapp.py                  # start / stop / compile_graph / annotate facade
   export_manager.py         # annotate.* implementations
   inference_manager.py      # runtime loader for exported YAML
-  backends/                 # jit, onnx-dynamo, onnx-torchscript, pt2, executorch, none
+  backends/                 # jit-script/-trace, onnx-dynamo/-torchscript, exported-program (pt2), executorch; trt load-only
   leapp_graph/
+    leapp_node.py           # backend selection, semantic map, I/O validation
     traced_node.py          # per-node FX capture and compile
     leapp_graph.py          # pipeline wiring, feedback, visualize hook
-    datatypes/              # TracedData, TracedTensor, TracedNpArray, TracedWpArray
-  utils/                    # logging, TensorSemantics, enums, GraphConfigs
+    datatypes/              # TracedData, TracedTensor, TracedNpArray, TracedWpArray, TracedInt
+  utils/                    # logging, diagnostics, semantics, shape_* (variable axes), GraphConfigs
 packages/leapp-visualization/   # static PNG layout (ships with leapp)
 docs/source/                # Sphinx (NVIDIA theme)
 examples/                   # runnable samples; CI runs tests/test_examples/
@@ -60,6 +63,15 @@ Public imports are only what `leapp/__init__.py` exports. Annotation names
 allowed on `leapp.annotate` are listed in `AnnotateAPI._ALLOWED_APIS` in
 `leapp/leapp.py`. Do not add a consumer API without updating both, the
 docs, and tests.
+
+## Keep agent guidance current
+
+For every new feature or change to APIs, behavior, or guidance, review both
+`AGENTS.md` and `SKILL.md`. Update the affected guidance and linked references
+in the same change. Keep repository development and testing rules in
+`AGENTS.md`, and application integration instructions in `SKILL.md` and its
+references. Keep shared guidance consistent across these files and verify
+changed examples against the implemented API.
 
 ## Testing
 
@@ -94,19 +106,25 @@ Apply these rules when adding or changing tests:
 4. **Compile once, replay several inputs.** Reuse captured/exported artifacts
    for changed-input replay. Choose inputs that expose frozen capture values and
    relevant boundaries; extra random samples need a coverage reason.
-5. **Parameterize for maintainability.** Parameterization removes repeated code
+5. **Capture over several iterations and re-enter.** LEAPP is moving toward
+   capture from real data, where each node runs many times with changing
+   values. A single pass only covers the first trace. Run annotated paths at
+   least twice, and past `max_cached_io` when cached samples matter. Re-enter
+   with changed values and declarations, and check both what is accepted and
+   what is rejected.
+6. **Parameterize for maintainability.** Parameterization removes repeated code
    but still executes every case. Combining cases into one large test or a
    subtest loop also preserves their execution cost. Reduce redundant cases and
    exports rather than optimizing the displayed test count.
-6. **Prefer behavioral assertions.** Check values, shapes, dtypes, mutation,
+7. **Prefer behavioral assertions.** Check values, shapes, dtypes, mutation,
    identity, and pipeline connections as relevant. Exact graph names, node counts,
    private helper calls, and migration-only assertions need a specific contract
    or failure mode to justify them.
-7. **Share only immutable expensive fixtures.** Reuse exported artifacts when
+8. **Share only immutable expensive fixtures.** Reuse exported artifacts when
    safe; copy fixtures that a test edits. Give independent cases fresh inference
    managers, mutable buffers, and recurrent state. Restore global patches and
    singleton state after each test.
-8. **Make validation proportional.** Run affected cases while iterating, then
+9. **Make validation proportional.** Run affected cases while iterating, then
    the relevant neighboring suites before handoff. Run the full suite for broad
    changes and in CI. After checks pass, rerun or broaden them when new changes,
    failures, or unresolved concerns justify it. Report what ran and material gaps.
@@ -146,11 +164,12 @@ use the broader commands when the change spans that area.
 | Change | Run |
 |---|---|
 | Torch tracing / indexing | `pytest tests/unit_tests/test_traced_tensor.py tests/unit_tests/test_view_mutations.py -v` |
-| NumPy tracing | `pytest tests/unit_tests/test_traced_np_array.py tests/unit_tests/test_numpy_compatibility.py tests/unit_tests/test_conversion.py -v` |
+| NumPy tracing | `pytest tests/unit_tests/test_traced_np_array.py tests/unit_tests/test_numpy_compatibility.py tests/unit_tests/test_numpy_slicing.py tests/unit_tests/test_conversion.py -v` |
+| Variable sizes | `pytest tests/unit_tests/test_shape_contracts.py tests/functional_tests/test_dynamic_shapes.py tests/functional_tests/test_data_dependent_shapes.py -v` |
 | Annotate / I/O / state | `pytest tests/functional_tests/ -v` |
 | Examples | `pytest tests/test_examples/ -v` |
-| Visualization | `pytest packages/leapp-visualization/tests/ -v` (Python 3.11+) |
-| Warp runtime build / discovery | `pytest tests/unit_tests/test_warp_runtime.py -v` |
+| Visualization | `pytest packages/leapp-visualization/tests/ -v` |
+| Native operator builds / discovery | `pytest tests/unit_tests/test_warp_runtime.py -v` |
 | Warp tracing | see [Warp guide](references/warp.md) |
 
 Full suite with timing information:
@@ -171,6 +190,12 @@ Required regression coverage for affected behavior:
   including final exported-node validation rejecting wrong outputs.
 - Annotation semantics: update the matching `tests/test_examples/` case when
   its example is affected. Examples are part of CI.
+- Add new semantic-registry regressions to
+  `tests/unit_tests/test_tensor_semantics.py`, including registration timing,
+  overrides, aliases, pruning, and exported metadata. Leave existing tests in
+  their original modules.
+- Annotation APIs and node state: cover the first capture, an accepted
+  re-entry, and a rejected re-entry for any state the API writes.
 
 ### Test cost and CI
 
@@ -205,14 +230,14 @@ Add unknown words to `docs/source/spelling_wordlist.txt`. New screenshots:
 ```bash
 python -m pip install -e ".[dev,test,warp-cu12]"  # CUDA 12
 python -m pip install -e ".[dev,test,warp-cu13]"  # CUDA 13
-python -m pip install -e ".[dev,test,warp-cu13,executorch]"  # with ExecuTorch (Python 3.11+, not with warp-cu12)
+python -m pip install -e ".[dev,test,warp-cu13,executorch]"  # with ExecuTorch (torch 2.15; not with warp-cu12)
 ```
 
 ### Python formatting
 
 Use Ruff for Python formatting. The pinned development dependency and
 `[tool.ruff]` configuration in `pyproject.toml` set an 88-character line width
-and Python 3.10 compatibility. Run these commands from the repository root
+and Python 3.11 compatibility. Run these commands from the repository root
 after editing Python code and before handing off changes:
 
 ```bash
@@ -220,9 +245,8 @@ ruff format .
 ruff format --check .
 ```
 
-This covers the main package, visualization package, tests, Python
-docs configuration, and `scripts/leapp-build-warp-runtime`. The separate
-`Ruff formatting` CI job runs `ruff format --check .` on pull requests and
+This covers the main package, visualization package, tests, and Python
+docs configuration. The separate `Ruff formatting` CI job runs `ruff format --check .` on pull requests and
 fails if formatting changes are needed. No local Git hook is required.
 
 The entire `examples/` directory is excluded from Ruff formatting, including
@@ -236,36 +260,51 @@ When upgrading Ruff, update the dependency and `required-version` in
 `pyproject.toml`, the install pin in `.github/workflows/ci.yml`, and `uv.lock`
 together.
 
-### Warp runtime build
+### Native operator builds
 
-Pip distributions ship the native sources under
-`leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/`, not
-prebuilt libraries. `scripts/leapp-build-warp-runtime` owns dependency
-validation and CMake execution. Keep `leapp/warp_runtime.py` limited to
-platform-specific artifact paths, cache paths, and runtime resolution.
+Pip distributions ship the native sources under each
+`leapp/leapp_graph/custom_operator_registry/<operator>/runtime/`, not
+prebuilt libraries. `leapp/build_operators.py` (`leapp-build-operators`)
+owns dependency validation and builds; add each new native operator to its
+`OPERATORS` table. Keep `leapp/native_runtime.py`, `leapp/warp_runtime.py`, and
+`leapp/text_runtime.py` limited to artifact paths, cache paths, and runtime
+resolution. The `leapp-build-warp-runtime` entry point
+(`deprecated_warp_main`) and `python -m leapp.text_runtime --build` are
+deprecated; keep them working.
 
 ```bash
-leapp-build-warp-runtime
-leapp-build-warp-runtime --status
+leapp-build-operators            # every operator whose tools are installed
+leapp-build-operators warp tokenizer
+leapp-build-operators --status
 ```
 
-The build always produces the ONNX and PT2 adapters together in
+Each operator builds into `$LEAPP_OPERATOR_BUILD_DIR/<operator>` when that is
+set, otherwise into its user cache directory, and runtime lookup searches the
+same place. CI sets `LEAPP_OPERATOR_BUILD_DIR` because its home directory is
+not writable. CI also installs Rust to build the tokenizer, so its native
+replay tests run instead of skipping. The Warp build always produces the ONNX and PT2 adapters
+together, by default in
 `${XDG_CACHE_HOME:-~/.cache}/leapp/warp-runtime/build` on Linux. It must
 never install dependencies: fail clearly when CMake, CUDA `nvcc`, Warp
 native/APIC resources, ONNX Runtime, or PyTorch CMake resources are
 missing. CMake downloads version-matched ONNX Runtime public headers;
 keep its header list complete, including `onnxruntime_error_code.h` for
-ONNX Runtime 1.29 and newer. Runtime replay is not CUPTI-dependent, so
+ONNX Runtime 1.29 and newer. `LEAPP_ONNXRUNTIME_INCLUDE_DIR` supplies
+matching local headers for offline builds. Runtime replay is not CUPTI-dependent, so
 do not add a blanket Linux build gate. Windows builds require
 `LEAPP_WARP_IMPORT_LIBRARY` because the `warp-lang` wheel does not ship
 `warp.lib`.
 
 Commits must be DCO signed (`git commit -s`). See `CONTRIBUTING.md`.
 
+ExecuTorch runtime versions and required delegates belong in YAML
+`system information`; keep model paths and data-file checksums on nodes.
+Preserve loading of older bundles with node-level delegate/version metadata.
+
 ## Version bump
 
 Keep these in lockstep: `leapp/__init__.py` (`__version__`),
-`pyproject.toml`, `docs/source/conf.py` fallback, and example YAML
+`pyproject.toml`, `uv.lock` (refresh it), `docs/source/conf.py` fallback, and example YAML
 `leapp version` in
 `docs/source/api/index.rst` and `docs/source/generated_configs.rst`.
 `leapp-visualization` has an independent version in
@@ -288,10 +327,13 @@ diff (`git diff origin/main...HEAD`) is the true delta.
 | `guides/nodes.rst` | `method` vs `input_tensors` / `output_tensors` |
 | `guides/export.rst` | Backends and `export_with` |
 | `guides/graph.rst` | State, `annotate.module`, feedback |
+| `guides/patching.rst` | `FunctionPatch` |
 | `guides/buffers.rst` | `static_outputs`, `mirror_leapp_tags` |
 | `guides/debugging.rst` | Validation, logs, dry_run, `non_traced` |
 | `leapp_runtime.rst` | `InferenceManager` |
-| `semantics/` | `TensorSemantics`, kinds, `TemporalAxis` |
+| `semantics/` | `TensorSemantics`, `set_semantics`, `Kind` / `Axis`, spatial; `TemporalAxis` is legacy |
+| `semantics/variable_sizes.rst` | `Axis(size=...)`, when sizes can be declared |
+| `tensor_libraries/` | Torch, NumPy, Warp support and limits |
 | `generated_configs.rst` | YAML shape |
 | `api/index.rst` | Public signatures |
 
@@ -299,6 +341,27 @@ User-facing integration recipes belong here, not in this file.
 
 ## Guardrails when changing behavior
 
+- Reject explicit states missing `update_state()` when `output_tensors()`
+  finalizes capture. Name the node and missing states, and direct ordinary
+  inputs to `input_tensors()`. Collect all annotated modules on the node before
+  this check, registering mutated buffers and removing unchanged ones.
+- Keep semantic metadata in each node's direction/name map, independent of
+  tensor values and input/output descriptions. The map is a passive registry:
+  writes check only the descriptor and any port that already exists; port
+  registration, YAML generation, and visualization look up entries for the
+  ports that actually exist. Never fail on entries without a port; report them
+  in the compile-time `Unused ... semantics` warning. Drop nodes created only
+  by `set_semantics()` at compile. Preserve declared identity through backend renaming and keep valid
+  metadata for intentionally removed inputs out of executable I/O.
+- Semantic writes are last-write-wins: inline annotations, at first capture and
+  on re-entry, and `set_semantics()` each replace the named entries, and the
+  last write before `compile_graph()` is exported.
+- Fix axis sizes when a port is registered. Later declarations may omit or
+  repeat them; reject a different size (`validate_unchanged_axis_sizes`) rather
+  than recapturing implicitly. `set_semantics()` is a no-op outside a tracing
+  session for nodes that do not exist.
+- Apply pruned-input validation exemptions only to inputs. Outputs and state
+  updates sharing a removed input's name must still validate and cache samples.
 - Tracing can enter branches that are not needed to produce the declared
   outputs. Report recoverable capture or translation failures with
   `_get_logger().error(...)`, which logs without raising; do not abort the
@@ -312,10 +375,31 @@ User-facing integration recipes belong here, not in this file.
 - Prefer extending `TracedData` once (`_map_structure`, index lowering,
   port preserve/clear) over copying logic into tensor, NumPy, and Warp
   classes. Warp value semantics live on `TracedWpArray`; `WarpPatchBackend`
-  only intercepts (Warp has no `__torch_function__`). Warp launch still
-  needs a raw `wp.array` alias because Warp rejects subclasses. Segment
+  only intercepts. Covered Warp APIs reach `TracedWpArray.__warp_function__`
+  through Warp's native dispatch (`enable_array_function_overrides`), and
+  Warp accepts `wp.array` subclasses, so pass traced carriers to Warp
+  directly; do not reintroduce raw boundary aliases. Retain explicit hooks only
+  for array construction/methods, command replay, and synchronization. Helpers
+  such as `wp.map` reach covered APIs without wrappers. Segment
   lifecycle stays in `warp/session.py`, `warp_op.py`, and
   `warp/warp_segment.py`.
+- When a node records an in-place write or autocast, `functionalize_graph`
+  rebuilds its FX graph in place from `torch.export`. Placeholders keep their
+  names; every other node is replaced and renamed, LEAPP `node.meta` keys are
+  dropped, and constants become `_leapp_lifted_N`. A common trigger is a Warp
+  input from `wp.from_torch`, whose runner output writes back into the Torch
+  tensor. Treat node metadata, saved `fx.Node`/`Proxy` references, node names
+  and constant names as trace-time handles only. Code that runs after
+  `build_graph_module` (pruning, export backends, validation, YAML) must
+  identify nodes by op target and arguments, as `iter_warp_runner_nodes` does,
+  and anything the exported model needs must be an op argument. A metadata
+  check after the rebuild sees nothing; confirm whether the rebuild also
+  removes the hazard (as for `leapp_numpy_size`) or the check must move.
+  Cover such changes with a node that triggers the rebuild.
+- Register each native custom operator (Warp, tokenizer) with
+  `custom_operator_registry/registry.py` at import: backend support, ONNX
+  lowering, and ONNX Runtime/Torch library loading. Backends call the
+  registry and contain no per-operator code.
 - Do not invent graph edges for data a node did not publish. Clearing
   `output_port` is the correct default after a transforming op.
 - Conventional commits (`feat`, `fix`, `docs`, `chore`, …). Do not bump

@@ -9,7 +9,7 @@ description: Annotate and export downstream LEAPP pipelines with a single-model 
 
 Preserve the existing computation. **Avoid rewriting pipelines, model implementations, or library call sites to make them traceable. Use `leapp.FunctionPatch` for unsupported module-level functions instead.** Keep adapters in the integration layer, scoped to the behavior the application actually uses. Supported Python helpers can execute unchanged inside a node.
 
-**Recommend ONNX unless the user specifies another format.** Explicitly set `export_with="onnx"` (the `onnx-dynamo` alias); omitting `export_with` can select no export. Try compatible alternative exporters when the first fails, before considering application changes.
+**Recommend ONNX unless the user specifies another format.** Explicitly set `export_with="onnx"` (the `onnx-dynamo` alias); omitting `export_with` exports no model, yet `compile_graph()` still reports validation success. Try compatible alternative exporters when the first fails, before considering application changes.
 
 ## Discover docs and establish the environment
 
@@ -19,13 +19,15 @@ Start with the [online LEAPP documentation](https://nvidia-isaac.github.io/leapp
 |------|------------------|
 | Public signatures and annotation patterns | [API](https://nvidia-isaac.github.io/leapp/api/index.html), [nodes](https://nvidia-isaac.github.io/leapp/guides/nodes.html) |
 | Export formats, parameters, prebuilt models | [Export](https://nvidia-isaac.github.io/leapp/guides/export.html) |
+| String inputs, tokenizers, and experimental regex patches | [String tracing](https://nvidia-isaac.github.io/leapp/guides/string_tracing.html) |
 | Unsupported functions and trace loss | [Function patches](https://nvidia-isaac.github.io/leapp/guides/patching.html), [Torch limitations](https://nvidia-isaac.github.io/leapp/tensor_libraries/torch_limitations.html), [NumPy limitations](https://nvidia-isaac.github.io/leapp/tensor_libraries/limitations.html) |
 | State and resets | [State](https://nvidia-isaac.github.io/leapp/guides/graph.html) |
+| Variable input sizes | [Variable sizes](https://nvidia-isaac.github.io/leapp/semantics/variable_sizes.html) |
 | Optional deployment metadata | [Semantics](https://nvidia-isaac.github.io/leapp/semantics/usage.html), [standard kinds](https://nvidia-isaac.github.io/leapp/semantics/kind_element_names.html), [convenience helpers](https://nvidia-isaac.github.io/leapp/semantics/convenience.html), [temporal axes](https://nvidia-isaac.github.io/leapp/semantics/kind_element_names.html#semantics-time-axes) |
 | Validation and deployment | [Debugging](https://nvidia-isaac.github.io/leapp/guides/debugging.html), [runtime](https://nvidia-isaac.github.io/leapp/leapp_runtime.html), [bundle/YAML](https://nvidia-isaac.github.io/leapp/generated_configs.html) |
 | Warp | [Setup](https://nvidia-isaac.github.io/leapp/tensor_libraries/installation.html), [capture](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp.html), [limitations](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp_limitations.html) |
 
-Use the project's established Python environment and dependency manager. If LEAPP is absent, add `leapp` using that workflow (for example, `python -m pip install leapp` inside a virtual environment). Respect project version constraints; do not broadly upgrade dependencies. Warp needs the extras and native build described below.
+Use the project's established Python environment and dependency manager. LEAPP requires Python 3.11+ and PyTorch 2.7.0+. If LEAPP is absent, add `leapp` using that workflow (for example, `python -m pip install leapp` inside a virtual environment). Respect project version constraints; do not broadly upgrade dependencies. Warp needs the extras and native build described below.
 
 Once available, record `leapp.__version__`, `leapp.__file__`, and relevant public signatures. Online docs can be newer than an installed package; verify compatibility before using an API. Resolve conflicting examples against the version's signature or matching upstream source/tests, without requiring a local checkout. Keep the user's single-model/ONNX preferences when docs illustrate other choices.
 
@@ -43,8 +45,10 @@ Once available, record `leapp.__version__`, `leapp.__file__`, and relevant publi
 | API | Use |
 |-----|-----|
 | `input_tensors` + `output_tensors` | Primary interface for explicit names, semantic metadata, and nodes spanning existing helpers or files. |
+| `annotate.set_semantics` | Define or replace named input/output/state metadata independently of tensor values; see [semantics](references/semantics.md). |
 | `@annotate.method(...)` | Shorthand when one existing function naturally defines a node. `node_name` defaults to the function name. |
 | `leapp.FunctionPatch(module, name, replacement)` | Traceable adapter for an unsupported function, registered through `start(patching=[...])`; not a node declaration. |
+| `leapp.string(name, value, max_bytes=...)` | Declare a named string input and UTF-8 byte limit in one call. Omit the value for a deferred semantics declaration. |
 | `annotate.module(name, model)` | Track registered `nn.Module` buffers used in a node; reassigned buffers become feedback. |
 | `state_tensors` + `update_state` | Explicit recurrent state and its next value. |
 | `annotate.register_buffer` | Frozen constants in the exported model, without feedback. |
@@ -97,7 +101,7 @@ for scale in (0.7, 1.5, 3.0):
 
 `max_cached_io=5` only sets cache capacity; **execute the annotated pipeline repeatedly on distinct inputs** to collect samples. A mock-input run or parity on the first captured input is insufficient. Preserve application weights, execution mode, state, and random seeds as appropriate. Never call `compile_graph()` before `stop()`. Restore session patches on errors; resolve active-wrapper errors before retrying in that process.
 
-- Raw I/O uses a top-level **dict of named tensors**. A single input returns its value, not a dict; multiple inputs return a tuple in dict insertion order. Always use these returned values for computation.
+- Raw I/O uses a top-level **dict of named tensors or strings**. A single input returns its value, not a dict; multiple inputs return a tuple in dict insertion order. Always use these returned values for computation.
 - Nested dictionaries, lists, and tuples can remain nested within named values. Inspect generated flattened port names rather than guessing them or rewriting application containers.
 - `input_tensors("node", ...)` may be called at multiple sites while assembling that node's initial trace. One `output_tensors()` finalizes it. Later iterations re-enter the same stage to validate/cache I/O and detect feedback; they do not create additional graph nodes.
 - `method()` derives return names from source. Use explicit I/O annotations for ambiguous returns or unavailable source rather than rewriting a function solely for name extraction.
@@ -113,13 +117,15 @@ Select per node through `export_with` on `output_tensors()` or `method()`. LEAPP
 | `"jit"`, `"jit-script"` | TorchScript scripting → `.pt` | A TorchScript target or an alternative when ONNX lowering is unsupported. Both names select the same backend. |
 | `"jit-trace"` | TorchScript tracing → `.pt` | Scripting cannot handle the captured graph; requires representative input and execution-path coverage. |
 | `"pt2"`, `"exported-program"` | `torch.export` → `.pt2` | A requested ExportedProgram target or a compatible modern PyTorch runtime; supports Warp with its runtime adapter. Both names select the same backend. |
-| `"executorch"` | `torch.export` and ExecuTorch → `.pte` (the CUDA backend adds a `.ptd`) | Deployment without Python or libtorch, on the CPU (XNNPACK) or an NVIDIA GPU (CUDA backend). Needs the `executorch` extra. |
+| `"executorch"`, `"pte"` | `torch.export` and ExecuTorch → `.pte` (the CUDA backend adds a `.ptd`) | CPU (XNNPACK) or NVIDIA GPU (CUDA or TensorRT) deployment without Python or libtorch. See the ExecuTorch requirements below. |
 | `None` | No compilation; optionally reference an existing model | Deliberate external/prebuilt model integration or an explicitly incomplete placeholder. Not an export-success fallback. |
+
+Variable sizes (`Axis(size=...)`) export with `onnx`, `onnx-torchscript`, `pt2`, and `executorch`, not `jit`/`jit-trace`.
 
 When the first export fails:
 
 1. Identify the failing node and whether the problem is tracing, exporter lowering, missing dependencies, or runtime/numerical validation. An exporter switch cannot recover computation already lost during tracing; use a function patch for an unsupported source operation.
-2. For ONNX lowering failures, try the **other ONNX exporter** with unchanged computation. Switching `"onnx"` to `"onnx-dynamo"` is not a new attempt. For recurrent graphs, try `onnx-torchscript` early. Warp supports Dynamo ONNX and PT2, not the legacy ONNX or JIT routes.
+2. For ONNX lowering failures, try the **other ONNX exporter** with unchanged computation. Switching `"onnx"` to `"onnx-dynamo"` is not a new attempt. For recurrent graphs, try `onnx-torchscript` early. Warp and native tokenizer nodes support Dynamo ONNX and PT2, not the legacy ONNX or JIT routes.
 3. If both ONNX routes are unsuitable and no user requirement mandates ONNX, try compatible `pt2`, `jit-script`, or `jit-trace` based on the error and target runtime. For JIT scripting failures, try `jit-trace`. Mixed per-node backends are possible when the consuming runtime supports them; report any departure from the ONNX recommendation.
 4. Honor a user-specified format. Other formats can help diagnose a failure but do not satisfy a required ONNX/PT2/JIT deliverable. Do not silently substitute formats or drop failing nodes.
 5. Change the annotation's backend settings, then retrace in a fresh session/output directory with original state reset. Validate each candidate; keep a concise record of backend, parameters, and failure. Do not retry the same failing configuration without new evidence. If suitable alternatives fail, report the narrow unsupported operation and remaining deployment gap before proposing a scoped application change.
@@ -128,8 +134,19 @@ Useful `backend_params` (check the installed implementation):
 
 - Both ONNX paths: `opset_version`, `report`; Dynamo also `verify`, `optimize`; legacy ONNX also `prescript`.
 - PT2: `strict` controls `torch.export`, distinct from `compile_graph(strict=True)` validation.
-- ExecuTorch: `delegate` (`"xnnpack"` or `"cuda"`), `device_io` (CUDA only, default `True`: inputs and outputs stay in GPU memory, except an input returned unchanged that no CUDA operator reads; an output that is a strided slice such as `x[:, ::2]` is copied through host memory on every call), and `strict` as for PT2.
+- ExecuTorch: `delegate` selects `"xnnpack"`, `"cuda"` or `"tensorrt"`; `strict` works as for PT2.
+  `device_io=True` keeps GPU inputs and outputs in device memory, subject to the copy exceptions below.
+  `tensorrt_options` passes named settings to `torch_tensorrt.dynamo.compile`; use `{"truncate_double": True}` for float64.
 - `None`: `{"model_path": "/path/model.onnx", "copy_original_model": True}` references/copies an existing `.onnx`, `.pt`, or `.pt2`. Verify its I/O contract and runtime execution.
+
+ExecuTorch needs the `executorch` extra and PyTorch 2.15. With Warp, use `warp-cu13`; `warp-cu12` is incompatible.
+The TensorRT delegate also needs `"torch_tensorrt[executorch]>=2.15.0"`.
+Generated YAML records ExecuTorch versions and required delegates once under `system information`.
+For deployment, match its `torch tensorrt version`; model parameters retain artifact paths and checksums.
+
+An unchanged input that no GPU operator reads stays in host memory.
+CUDA-backend slices such as `x[:, ::2]` or `x[:, 0]` copy through host memory on each call.
+See the [ExecuTorch guide](https://nvidia-isaac.github.io/leapp/guides/export.html#executorch-export) for deployment requirements and restrictions.
 
 Choose opset and optimizations for the actual runtime. Disabling validation, `skip_validation=True`, dry-run, or `non_traced` is diagnostic only, not evidence of a working export.
 
@@ -137,11 +154,11 @@ Choose opset and optimizations for the actual runtime. Disabling validation, `sk
 
 For recurrent policies, history buffers, or episode resets, read [state and episode lifecycle](references/state.md).
 
-- `state_tensors` requires an existing node and a **flat dict of named Torch tensors**; nested state is unsupported. `update_state` must use declared names and preserve each state's shape and dtype. One entry returns a value; multiple entries return a tuple in insertion order.
-- Only states passed to `update_state()` become explicit feedback; an unupdated state remains a regular input. Keep evolving state distinct from frozen parameters and constants.
-- After opening the node, call `annotate.module("node", model, buffer_names=[...])` before model execution to select registered buffers; omit `buffer_names` to track all. It tracks reassignment (`self.h = new_h`), not in-place updates (`self.h.copy_(...)`) or plain attributes. Use explicit state annotations for existing mutation patterns where possible; a pure function patch cannot represent mutation.
+- `state_tensors` creates or reuses the named node. Raw state values use a **flat dict of named tensors**; bound `TensorSemantics` descriptors are also accepted. Nested state is unsupported. `update_state` must use declared names and preserve each state's shape and dtype. One entry returns a value; multiple entries return a tuple in insertion order. See [state](references/state.md) for the Warp capture boundary requirement.
+- Every explicit state needs an `update_state()` before `output_tensors()` finalizes capture. Missing updates raise an error naming the node and states. Pass the current traced value to `update_state()` to retain an unchanged state. Use `input_tensors()` for ordinary inputs.
+- After opening the node, call `annotate.module("node", model, buffer_names=[...])` before model execution to select registered buffers; omit `buffer_names` to track all. Call once per module; one node may track several. It tracks reassignment (`self.h = new_h`), not in-place updates (`self.h.copy_(...)`) or plain attributes. Use explicit state annotations for existing mutation patterns where possible; a pure function patch cannot represent mutation.
 - Inferred cross-node feedback needs **at least two iterations** between `start()` and `stop()`. Explicit state/module feedback can be declared in one trace; still validate multiple time steps and initial/reset state. Confirm `pipeline.feedback_flow` and the saved initial values.
-- Re-entry does not make a Python data-dependent branch, a loop count, or shape dynamic. Verify the supported input/shape domain; do not promise dynamic shapes from a single successful example.
+- Re-entry does not make a Python data-dependent branch, a loop count, or shape dynamic. Captured shapes are fixed unless an input declares `Axis(size=(max,))` or `(min, max[, step])` before or at its first annotation; rank stays fixed and every captured sample must fit the bounds. See [variable sizes](https://nvidia-isaac.github.io/leapp/semantics/variable_sizes.html).
 
 ## Preserve graph connections and computation
 
@@ -169,18 +186,33 @@ Supported NumPy/Torch conversions such as `torch.from_numpy()` and `.numpy()` ca
 
 ## Optional deployment semantics
 
-Add semantics when a user requests them or an identified downstream consumer needs tensor meaning to bind observations, map joint order, interpret commands, or apply action chunks. They are not required for tracing, export, numerical validation, or state feedback. Default to named raw tensors for ordinary internal node connections; do not annotate every intermediate value or add nodes solely for metadata.
+Add semantics when a user requests them or an identified downstream consumer needs tensor meaning to bind observations, map joint order, interpret commands, or apply action chunks. They are not required for fixed-shape tracing, export, numerical validation, or state feedback. Variable dimensions are the exception: declare `Axis(size=...)` before or at the port's first annotation; see [variable sizes](https://nvidia-isaac.github.io/leapp/semantics/variable_sizes.html). Default to named raw tensors for ordinary internal node connections; do not annotate every intermediate value or add nodes solely for metadata.
+
+Use `annotate.set_semantics(node_name, inputs=[...], outputs=[...], states=[...])`
+for metadata supplied separately from values. Named `TensorSemantics`
+descriptors need no `ref` for this call. Call after `start()` and before
+`compile_graph()`, including after `stop()`. Calls before `start()`, or after
+`stop()` for a node that does not exist, are ignored. Existing ports are checked by
+default. Prefer calling it after the ports exist so names and shapes are
+checked on the spot; use `allow_unregistered_ports=True` only when a
+description must precede its tensor (it creates the node if needed). Unmatched
+names never fail compilation: they appear in an `Unused ... semantics` warning,
+so check the log after `compile_graph()`. Later calls replace the supplied descriptions in full; registered variable
+sizes persist when omitted and cannot change. The
+node owns the metadata independently of its executable ports; export reads
+the current map. See [semantics](references/semantics.md) for validation,
+state directions, and inline annotation conventions.
 
 When needed, read [deployment semantics](references/semantics.md). **Prefer quantity helpers or `Kind` with `Axis`** over custom strings or `extra` for new integrations whose consumers support them. These APIs remain experimental. Keep annotations compact: reuse existing ordered names, specify only consumed fields, and avoid repeated wrappers or metadata factories. Do not guess physical meaning for normalized features, latent vectors, or mixed observations. State/reset contracts are covered separately in [state](references/state.md).
 
-## Warp setup and export (experimental)
+## Warp setup and export
 
 Warp is part of this skill. **Before integrating Warp, read [the complete Warp guide](references/warp.md)** for prerequisites, native runtime setup, automatic/explicit capture, limitations, replay, and troubleshooting. No separate skill or LEAPP source checkout is required.
 
-- Use the matching `leapp[warp-cu12]` or `leapp[warp-cu13]` extra, then run `leapp-build-warp-runtime` and `leapp-build-warp-runtime --status` in that environment.
-- Export capture currently requires Linux, a CUDA GPU, the matching CUDA toolkit, and Warp >=1.19. Verify current requirements in the online setup guide.
+- Use the matching `leapp[warp-cu12]` or `leapp[warp-cu13]` extra, then run `leapp-build-operators warp` and `leapp-build-operators warp --status` in that environment.
+- Export capture currently requires Linux, Python 3.11+, a CUDA GPU, a matching CUDA toolkit with `nvcc`, and Warp >=1.20. Verify current requirements in the online setup guide.
 - Initialize Warp before `start(global_patching=True)`. Run the same Warp path at least twice: discovery then capture. A segment groups Warp calls inside a node; it is not a reason to split the full pipeline into multiple models.
-- Use ONNX Dynamo by default; PT2 is the other supported Warp exporter. Deploy the corresponding native runtime dependency along with the bundle.
+- Use ONNX Dynamo by default; PT2 is the other supported Warp exporter. Deploy the corresponding native runtime dependency along with the bundle, with the same Warp version used for export; use `start(warp_source_recovery="required")` when the destination GPU may differ.
 
 ## Validate the whole exported pipeline
 
@@ -191,7 +223,7 @@ Warp is part of this skill. **Before integrating Warp, read [the complete Warp g
 3. Load the bundle with `InferenceManager` and compare **fresh representative inputs not used during tracing** against the original pipeline. A mock-input smoke test alone is insufficient. Include realistic value ranges and relevant branches/shapes; for stateful pipelines compare a sequence from matching initial/reset state.
 4. Verify the runtime/device and any custom operators required by deployment. ONNX Runtime defaults to CPU-safe execution; GPU/Warp requirements must be checked in the actual environment.
 
-Use actual `manager.inputs` / `manager.outputs` keys (`node/port`). Inspect intermediate node values via `manager.value_dict`; seed feedback when needed with `set_input_value(node, port, value)` or a fresh manager.
+Use actual `manager.inputs` / `manager.outputs` keys (`node/port`). Inspect intermediate node values via `manager.value_dict`; seed feedback when needed with `set_input_value(node, port, value)`, `manager.reset()` to restore saved initial values, or a fresh manager.
 
 ## Debugging controls
 

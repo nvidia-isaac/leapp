@@ -104,6 +104,9 @@ set_target_properties(leapp_warp_runtime_core PROPERTIES POSITION_INDEPENDENT_CO
 
 if(LEAPP_WARP_BUILD_ONNX)
     set(ORT_INCLUDE_DIR "$ENV{ORT_INCLUDE_DIR}" CACHE PATH "ONNX Runtime C API headers")
+    if(NOT ORT_INCLUDE_DIR)
+        set(ORT_INCLUDE_DIR "$ENV{LEAPP_ONNXRUNTIME_INCLUDE_DIR}")
+    endif()
     set(LEAPP_WARP_ONNXRUNTIME_VERSION "" CACHE STRING "Target ONNX Runtime header version (defaults to the Python package)")
     if(NOT ORT_INCLUDE_DIR)
         set(ORT_HEADER_VERSION "${LEAPP_WARP_ONNXRUNTIME_VERSION}")
@@ -128,14 +131,18 @@ if(LEAPP_WARP_BUILD_ONNX)
                 list(GET ORT_HEADER_DOWNLOAD_STATUS 0 ORT_HEADER_DOWNLOAD_CODE)
                 list(GET ORT_HEADER_DOWNLOAD_STATUS 1 ORT_HEADER_DOWNLOAD_MESSAGE)
                 if(NOT ORT_HEADER_DOWNLOAD_CODE EQUAL 0)
+                    file(REMOVE "${ORT_HEADER_PATH}")
                     # Split out of onnxruntime_c_api.h in 1.29; older releases 404.
                     if(ORT_HEADER STREQUAL "onnxruntime_error_code.h")
-                        file(REMOVE "${ORT_HEADER_PATH}")
                         message(STATUS
                             "Optional ${ORT_HEADER} is not available for "
                             "ONNX Runtime ${ORT_HEADER_VERSION}; skipping.")
                     else()
-                        message(FATAL_ERROR "Failed to download ${ORT_HEADER}: ${ORT_HEADER_DOWNLOAD_MESSAGE}")
+                        message(FATAL_ERROR
+                            "Failed to download ${ORT_HEADER} for ONNX Runtime "
+                            "${ORT_HEADER_VERSION}: ${ORT_HEADER_DOWNLOAD_MESSAGE}. "
+                            "Set LEAPP_ONNXRUNTIME_INCLUDE_DIR to matching local headers "
+                            "for an offline build.")
                     endif()
                 endif()
             endif()

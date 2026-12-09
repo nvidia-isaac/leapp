@@ -31,6 +31,8 @@ from .inference_manager import InferenceManager
 # side effect, so it is available to tracing/export without explicit setup.
 from .leapp_graph.custom_operator_registry import warp_operator  # noqa: F401
 from .leapp_graph.datatypes.patching import FunctionPatch
+from .leapp_graph.datatypes.primitives.utf8 import Text as Utf8Text
+from .leapp_graph.datatypes.primitives.utf8 import regex_sub_patch, string
 from .leapp import annotate, start, stop, compile_graph
 from .utils.enums import InputKindEnum, OutputKindEnum, Kind, AxisKind, ExpressionFrame
 from .utils.tensor_description import GraphConfigs
@@ -60,7 +62,7 @@ from .utils.semantics import (
     force_application_position,
 )
 
-__version__ = "0.8.2"
+__version__ = "0.9.0"
 __config_version__ = "1.5"
 __author__ = "Frank Lai"
 __email__ = "frlai@nvidia.com"
@@ -71,6 +73,9 @@ __all__ = [
     "InputKindEnum",
     "OutputKindEnum",
     "FunctionPatch",
+    "Utf8Text",
+    "regex_sub_patch",
+    "string",
     "annotate",
     "start",
     "stop",

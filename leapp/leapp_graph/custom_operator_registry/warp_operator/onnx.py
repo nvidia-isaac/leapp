@@ -7,14 +7,9 @@
 
 from __future__ import annotations
 
-import functools
-from collections.abc import Callable
-from typing import Any
-
-import torch
-
 from leapp.utils.logging import _get_logger
 
+from ..registry import register_onnx_translation
 from .metadata import decode_runtime_metadata, output_dtypes, output_shapes
 from .schema import (
     QUALIFIED_NAME,
@@ -24,9 +19,6 @@ from .schema import (
     get_op,
     _resolve_dtype,
 )
-
-_GLOBAL_ONNX_TRANSLATIONS: dict[Any, Callable[..., Any]] = {}
-_ONNX_EXPORT_PATCHED = False
 
 
 def lower_warp_runner_to_onnx(
@@ -83,33 +75,9 @@ def lower_warp_runner_to_onnx(
     return outputs
 
 
-def _patch_torch_onnx_export() -> None:
-    """Merge LEAPP custom ONNX lowerings into every ``torch.onnx.export`` call."""
-    global _ONNX_EXPORT_PATCHED
-    if _ONNX_EXPORT_PATCHED:
-        return
-
-    original_export = torch.onnx.export
-
-    @functools.wraps(original_export)
-    def export_with_leapp_custom_ops(*args, custom_translation_table=None, **kwargs):
-        merged = dict(_GLOBAL_ONNX_TRANSLATIONS)
-        if custom_translation_table:
-            merged.update(custom_translation_table)
-        return original_export(
-            *args,
-            custom_translation_table=merged or None,
-            **kwargs,
-        )
-
-    torch.onnx.export = export_with_leapp_custom_ops
-    _ONNX_EXPORT_PATCHED = True
-
-
 def register_onnx_lowering() -> None:
     """Register the Warp segment ONNX lowering globally for dynamo export."""
-    _GLOBAL_ONNX_TRANSLATIONS[get_op().default] = lower_warp_runner_to_onnx
-    _patch_torch_onnx_export()
+    register_onnx_translation(get_op().default, lower_warp_runner_to_onnx)
     _get_logger().debug(
         f"Registered global ONNX lowering for {QUALIFIED_NAME} -> "
         f"{ONNX_WRP_DOMAIN}::{ONNX_WRP_OP_TYPE}"

@@ -8,6 +8,8 @@ PyPI
 PyTorch
 TorchScript
 TorchDynamo
+tokenizer
+tokenizers
 ONNX
 GRU
 LSTM
@@ -75,6 +77,9 @@ fx
 CMake
 nvcc
 ExecuTorch
+TensorRT
+Jetson
+glibc
 libtorch
 
 # Code identifiers used in prose
@@ -168,6 +173,9 @@ prepopulate
 prepopulates
 prepopulated
 prepopulating
+predefine
+predefinition
+predefinitions
 errored
 stateful
 recurrent
@@ -253,6 +261,7 @@ filesystem
 checksum
 checksums
 conda
+feedstock
 zip
 namespacing
 namespaced
@@ -312,3 +321,4 @@ glibc
 functionalization
 writeback
 warmup
+tokenization

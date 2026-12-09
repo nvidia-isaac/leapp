@@ -8,11 +8,11 @@ This directory contains the C++ runtime for `leapp::warp_runner` / `com.nvidia.w
 
 The runtime consumes the same `runtime_metadata` JSON emitted by the Python tracer/exporter and the same CPU `uint8` WRPB bundle tensor used by ONNX external data.
 
-Installed packages provide two commands:
+Build and inspect it with the generic operator builder:
 
 ```bash
-leapp-build-warp-runtime
-leapp-build-warp-runtime --status
+leapp-build-operators warp
+leapp-build-operators warp --status
 ```
 
 The build command runs CMake to find and validate existing SDKs, then builds both
@@ -25,7 +25,8 @@ cached build untouched. It never installs dependencies:
 - Windows: `build/leapp_wrp_onnx_custom_op.dll` and
   `build/leapp_wrp_torch_custom_op.dll`
 
-LEAPP discovers the cached libraries automatically. Use
+LEAPP discovers the cached libraries automatically. Set
+`LEAPP_OPERATOR_BUILD_DIR` to build and find them in `<dir>/warp` instead. Use
 `LEAPP_WARP_ONNX_CUSTOM_OP_LIBRARY` and
 `LEAPP_WARP_PT2_CUSTOM_OP_LIBRARY` to select other build or installation paths.
 By default, SDK discovery uses installed CUDA, CMake's Torch search paths, and

@@ -83,6 +83,8 @@ class Kind(str, Enum):
     KD = "kd"
     IMAGE = "image"
     POINT_CLOUD = "point_cloud"
+    # Reserved for UTF-8 string inputs declared with leapp.string()
+    STRING = "string"
 
 
 class AxisKind(str, Enum):
