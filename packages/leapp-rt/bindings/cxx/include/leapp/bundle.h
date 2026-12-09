@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "leapp/data_type.h"
+#include "leapp/dlpack.h"
 #include "leapp/metadata.h"
 #include "leapp/status.h"
 
@@ -83,9 +84,15 @@ class Bundle {
 
  private:
   friend class Session;
+  friend Status PackString(const Bundle&, std::string_view, std::string_view,
+                           ManagedTensor*);
   struct Data;
   std::shared_ptr<Data> data_;
 };
+
+/// Pack UTF-8 for a qualified public string input. Failure preserves *tensor.
+Status PackString(const Bundle& bundle, std::string_view port,
+                  std::string_view text, ManagedTensor* tensor);
 
 }  // namespace lrt
 

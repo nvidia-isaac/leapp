@@ -94,6 +94,8 @@ Prepare input memory
 
 These input allocations and tensor views are the ones used in
 :doc:`getting_started`. Keep them alive through the synchronous session call.
+For a traced string input, :ref:`pack the text <api-lrt-pack-string>` into a
+tensor before the call.
 
 .. tab-set::
 

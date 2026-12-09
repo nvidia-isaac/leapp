@@ -21,12 +21,14 @@ pub mod dlpack;
 mod engines;
 mod error;
 mod session;
+mod text;
 
 pub use bundle::{Bundle, DataType, Metadata, MetadataValue, PortRef, PortSpec};
 pub use engines::memory::cuda::CudaStream;
 pub use engines::{EngineKind, ExecutionDevice, MemoryLocation};
 pub use error::{BundleError, ErrorCode, RuntimeError};
 pub use session::{OutputPlacement, RunResult, Session, SessionOptions};
+pub use text::{pack_string, PackedString};
 
 #[cfg(test)]
 extern crate self as lrt;

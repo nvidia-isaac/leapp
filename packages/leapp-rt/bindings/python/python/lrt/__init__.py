@@ -20,6 +20,7 @@ from ._native import (
     RunResult,
     RuntimeError,
     Session,
+    pack_string,
 )
 
 
@@ -69,4 +70,5 @@ __all__ = [
     "RuntimeError",
     "Session",
     "SessionOptions",
+    "pack_string",
 ]

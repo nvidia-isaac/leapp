@@ -24,6 +24,27 @@ pub fn bundle_open(path: &[u8], output: &mut BundleHandle) -> ffi::StatusData {
     }
 }
 
+pub fn bundle_pack_string(
+    bundle: &BundleHandle,
+    port: &[u8],
+    text: &[u8],
+    bytes: &mut Vec<u8>,
+) -> ffi::StatusData {
+    let Some(bundle) = &bundle.0 else {
+        return crate::invalid("bundle is empty");
+    };
+    let (Ok(port), Ok(text)) = (std::str::from_utf8(port), std::str::from_utf8(text)) else {
+        return crate::invalid("expected UTF-8 input name and text");
+    };
+    match lrt::pack_string(bundle, port, text) {
+        Ok(packed) => {
+            *bytes = packed.into_bytes();
+            crate::success()
+        }
+        Err(error) => crate::error(error.code(), error.phase(), error),
+    }
+}
+
 pub fn bundle_path(bundle: &BundleHandle) -> Vec<u8> {
     bundle
         .0

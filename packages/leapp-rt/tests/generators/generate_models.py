@@ -195,12 +195,17 @@ def generate(root):
                 },
             },
         )
-    for name, shape in [("scalar", []), ("dynamic", [-1]), ("empty", [0])]:
+    for name, spec in [
+        ("scalar", port("input", [])),
+        ("dynamic", port("input", [-1])),
+        ("empty", port("input", [0])),
+        ("text", {**port("input", [1, 13], "uint8"), "kind": "string"}),
+    ]:
         model = save_model(
             root,
             name,
-            [port("input", shape)],
-            [port("output", shape)],
+            [spec],
+            [port("output", spec["shape"], spec["dtype"])],
             [helper.make_node("Identity", ["input"], ["output"])],
         )
         write(
