@@ -70,10 +70,10 @@ and backend packages on the same release.
             Download ``leapp-rt-cxx-0.1.0-linux-x86_64.tar.gz`` or
             ``leapp-rt-cxx-0.1.0-linux-aarch64.tar.gz`` from the
             `runtime-v0.1.0 GitHub release <https://github.com/nvidia-isaac/leapp/releases>`_.
-            The SDKs require glibc 2.39 or later and a libstdc++ that provides
-            ``GLIBCXX_3.4.32``. The archive includes the shared library, public
-            headers, CMake package files, and license notices. Install model
-            libraries separately as described under **Model libraries** below.
+            The SDKs require glibc 2.39 or later and a ``libstdc++`` that
+            provides ``GLIBCXX_3.4.32``. The archive includes the shared library,
+            public headers, CMake package files, and license notices. Install
+            model libraries separately as described under **Model libraries** below.
 
             Extract the archive and set ``CMAKE_PREFIX_PATH`` to the
             extracted directory. Link the SDK as shown in the CMake tab.
