@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 set -euo pipefail
-runtime_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../packages/leapp-rt" && pwd)
+scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+runtime_root=$(cd "$scripts/../../packages/leapp-rt" && pwd)
 task_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/leapp-bazel-XXXXXX")
 cleanup() {
   (cd "$runtime_root" && bazel --output_user_root="$task_dir/cache" shutdown) || true
@@ -24,7 +25,7 @@ bazel --output_user_root="$task_dir/cache" test //... \
 
 # This root module has no LEAPP setup macros, toolchain registration, or bazelrc.
 # Consume the same self-contained archive the release attaches for the registry.
-bash "$(dirname "${BASH_SOURCE[0]}")/runtime-bazel-archive.sh" "$task_dir/runtime.tar.gz"
+bash "$scripts/runtime-bazel-archive.sh" "$task_dir/runtime.tar.gz"
 cp -R tests/bazel "$task_dir/consumer"
 printf '\narchive_override(module_name = "leapp_rt", urls = ["file://%s/runtime.tar.gz"])\n' \
   "$task_dir" >> "$task_dir/consumer/MODULE.bazel"
