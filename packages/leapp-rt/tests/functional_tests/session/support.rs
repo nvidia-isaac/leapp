@@ -22,7 +22,7 @@ pub fn cuda_provider(mut options: lrt::SessionOptions) -> lrt::SessionOptions {
     if matches!(options.device, lrt::ExecutionDevice::Cuda { .. }) {
         options
             .options
-            .entry("execution_provider".into())
+            .entry("ort.execution_provider".into())
             .or_insert_with(|| "cuda".into());
     }
     options

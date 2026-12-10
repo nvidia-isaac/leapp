@@ -275,10 +275,8 @@ fn artifact_key(model: &std::path::Path) -> std::io::Result<String> {
 
 /// Checks `SessionOptions::options`, `node_options` and `cuda_graph_replay`
 /// before any SDK loads. Both engines use the native backends' registrations.
-/// Triton configures ONNX Runtime only through TensorRT accelerator parameters
-/// and can't replay.
 fn validate_options(bundle: &crate::Bundle, options: &crate::SessionOptions) -> anyhow::Result<()> {
-    use anyhow::{ensure, Context};
+    use anyhow::Context;
     use native::backends;
     let location = match options.device {
         crate::ExecutionDevice::Cpu => MemoryLocation::Cpu,
@@ -297,28 +295,15 @@ fn validate_options(bundle: &crate::Bundle, options: &crate::SessionOptions) -> 
     for (node, spec) in models {
         let parameters = backends::node_options(spec, options, node);
         if !parameters.is_empty() {
-            let backend = &spec.parameters.backend;
-            ensure!(
-                options.engine == EngineKind::Native || backend == "onnx",
-                "node {node}: {backend} nodes accept no node options"
-            );
+            if options.engine == EngineKind::Triton {
+                triton::validate_node_options(node, spec)?;
+            }
             backends::validate_options(spec, location, &parameters)
                 .with_context(|| format!("node {node}"))?;
         }
     }
     if options.engine == EngineKind::Triton {
-        let mut keys = options
-            .options
-            .keys()
-            .chain(options.node_options.values().flat_map(|own| own.keys()));
-        ensure!(
-            !keys.any(|key| key.starts_with("ort.cuda.")),
-            "ort.cuda.* requires native execution"
-        );
-        ensure!(
-            options.cuda_graph_replay.is_empty(),
-            "CUDA graph replay requires native execution"
-        );
+        triton::validate_session_options(options)?;
     }
     for node in &options.cuda_graph_replay {
         backends::validate_replay(model(node, "CUDA graph replay")?, location)

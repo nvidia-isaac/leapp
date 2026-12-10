@@ -349,7 +349,7 @@ TensorRT
 
 **ONNX models.** LEAPP uses ONNX Runtime's CUDA provider by default on GPU. To
 enable TensorRT, complete the setup for your platform below and set
-``execution_provider`` to ``tensorrt`` in :ref:`runtime-node-options`.
+``ort.execution_provider`` to ``tensorrt`` in :ref:`runtime-node-options`.
 
 * With **pip on x86-64**, install ``leapp-rt[onnx-cuda]``. The ONNX Runtime 1.32
   GPU wheel includes the provider. Install the matching runtime, plugins, and

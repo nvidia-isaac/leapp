@@ -57,7 +57,7 @@ fn replay_test(tensorrt: bool) {
 fn exercise_replay(stream: Option<crate::CudaStream>, tensorrt: bool) {
     let options = |names: &[&str], replay: bool| SessionOptions {
         device: ExecutionDevice::Cuda { device_id: 0 },
-        options: [("execution_provider".into(), "cuda".into())].into(),
+        options: [("ort.execution_provider".into(), "cuda".into())].into(),
         node_options: names
             .iter()
             .filter(|_| tensorrt)
@@ -65,7 +65,7 @@ fn exercise_replay(stream: Option<crate::CudaStream>, tensorrt: bool) {
                 (
                     (*name).into(),
                     HashMap::from([
-                        ("execution_provider".into(), "tensorrt".into()),
+                        ("ort.execution_provider".into(), "tensorrt".into()),
                         (
                             "ort.tensorrt.trt_builder_optimization_level".into(),
                             "0".into(),

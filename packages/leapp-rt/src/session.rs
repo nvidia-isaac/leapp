@@ -58,15 +58,12 @@ pub struct SessionOptions {
     /// Select the engine once at initialization; new sessions inherit that selection.
     /// Defaults to native.
     pub engine: EngineKind,
-    /// Defaults for every node's options. Each node takes the keys its backend
-    /// defines, and its `node_options` entry replaces keys of the same name;
-    /// a node that selects the CUDA provider skips `ort.tensorrt.*`. Keys no
-    /// backend defines are rejected.
+    /// Defaults for every node's options. Each node inherits the applicable
+    /// defaults for its backend and overrides them with its own `node_options`.
+    /// Unknown keys are rejected.
     pub options: HashMap<String, String>,
     /// Options by bundle node name, interpreted by that node's backend. Keys are
-    /// `name` or `namespace.name`. ONNX nodes on a GPU accept `execution_provider`
-    /// (`cuda` by default or `tensorrt`), plus provider options under `ort.tensorrt.`
-    /// and `ort.cuda.`. See documentation for supported options.
+    /// `name` or `namespace.name`. See the runtime guide for supported options.
     pub node_options: HashMap<String, HashMap<String, String>>,
     /// Node names whose backend captures their first run as a CUDA graph and
     /// replays it. Requires native CUDA execution, a backend that supports
