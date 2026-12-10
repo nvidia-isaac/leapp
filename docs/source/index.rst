@@ -168,7 +168,8 @@ Documentation Map
   :doc:`tensor_libraries/warp`.
 * Learn how to run an exported bundle in :doc:`generated_configs` and
   :doc:`leapp_runtime`.
-* Browse the full :doc:`api/index`.
+* Browse :doc:`api/index` for tracing and export, or :doc:`api/leapp_rt` for
+  running exported bundles.
 
 
 .. toctree::
@@ -218,7 +219,10 @@ Documentation Map
    :hidden:
    :maxdepth: 2
 
-   leapp_runtime
+   runtime/installation
+   runtime/getting_started
+   runtime/interface
+   runtime/session_options
    generated_configs
 
 .. toctree::
@@ -227,3 +231,4 @@ Documentation Map
    :maxdepth: 2
 
    api/index
+   api/leapp_rt

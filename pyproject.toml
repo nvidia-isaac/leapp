@@ -88,7 +88,12 @@ warp-cu13 = [
 required-version = "==0.17.1"
 target-version = "py311"
 line-length = 88
-include = ["*.py", "*.pyi", "*.ipynb"]
+include = [
+    "*.py",
+    "*.pyi",
+    "*.ipynb",
+    "scripts/leapp-build-runtime-backends",
+]
 force-exclude = true
 
 [tool.ruff.format]
@@ -119,6 +124,7 @@ Issues = "https://github.com/nvidia-isaac/leapp/issues"
 [tool.setuptools]
 include-package-data = true
 zip-safe = false
+script-files = ["scripts/leapp-build-runtime-backends"]
 
 [tool.setuptools.packages.find]
 # Include internal visualization modules shipped with leapp.

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Route native Warp dispatch and array/lifecycle hooks into APIC segments.
 
 Saved module aliases are redirected for the tracing session and restored at stop.

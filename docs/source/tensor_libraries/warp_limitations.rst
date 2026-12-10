@@ -168,3 +168,26 @@ build command:
    warp, or set LEAPP_WARP_PT2_CUSTOM_OP_LIBRARY or LEAPP_OPERATOR_BUILD_DIR.
 
 See :doc:`installation`.
+
+.. _warp-runtime-deployment:
+
+Runtime deployment
+==================
+
+Keep the Warp release used for export and for replay aligned. Embedded Warp
+execution requires CUDA device 0, even for CPU model placement. Warm each model
+serially before concurrent use. Warp operators are not supported in TorchScript
+artifacts.
+
+The LEAPP runtime's native engine includes the Warp operator and needs only the
+Warp SDK and the NVIDIA driver. The Python runtime finds an installed
+``warp-lang`` package. C++ and Rust applications set ``WARP_ROOT``, for example
+to ``site-packages/warp``. Channels built with ``build-runtime --warp`` bundle
+the SDK instead (see :ref:`manual-build-warp`). A set ``WARP_ROOT`` takes
+precedence over both.
+
+The Triton engine and ``InferenceManager`` load separately built adapters. Build
+them with ``leapp-build-operators warp`` against the deployed ONNX Runtime and
+LibTorch, and expose Warp's ``bin/`` directory to the loader. With Triton, an
+invalid installed adapter fails loading even for ordinary models of that
+backend.
