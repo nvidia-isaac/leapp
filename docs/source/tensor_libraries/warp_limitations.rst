@@ -7,26 +7,23 @@ follow from what LEAPP has to guarantee for a capture to be replayable in an
 exported model. Plain Warp restrictions that apply with or without LEAPP are
 not repeated here.
 
-Kernels are exported as PTX
-===========================
+Exports retain kernel source
+============================
 
-An exported bundle embeds the compiled Warp modules, so it has to load on a
-machine LEAPP never saw. To make that possible LEAPP forces Warp to emit PTX
-built for compute capability 7.5, before any kernel is compiled:
+Exported bundles carry compiled kernels and, where possible, their CUDA source
+(see :ref:`warp-portability`). They require the exact Warp version that
+exported them, so install the same Warp release (1.20 or newer) on the export
+and inference machines.
 
-.. code-block:: python
+Caller-provided CUDA include directories, ``LLVM-CUDA`` compilation,
+``LTO-IR``/``fatbin`` link inputs such as MathDx operations, and
+``strip_hash=True`` modules prevent retaining source. ``leapp.start`` selects
+what happens then with ``warp_source_recovery``:
 
-   wp.config.cuda_output = "ptx"
-   wp.config.ptx_target_arch = 75
-
-The driver compiles that PTX when the model loads, so one artifact runs on a
-range of CUDA GPUs instead of only the one that traced it. The cost is:
-
-* Compute capability 7.5 is the floor. Older GPUs cannot load the export.
-* Kernels cannot use hardware features newer than ``sm_75``, however new the
-  GPU running them is.
-* The driver compiles the PTX on first load, so the first inference pays a
-  one-time cost.
+* ``"auto"`` (default): export that region's binaries only and log a warning
+  naming the blocking modules. It replays only where the packaged code loads.
+* ``"required"``: reject the region with the same reason.
+* ``"off"``: always export binaries only.
 
 The two passes must match
 =========================
@@ -129,22 +126,33 @@ growing. Keep the block limited to Warp work that is meant to be replayed.
 What is not intercepted
 =======================
 
-LEAPP patches public ``warp.*`` callables. Private ``warp._*`` entry points and
-the kernel-language symbols used inside a ``@wp.kernel`` body are not patched.
+Public Warp array APIs are traced. Geometry resources (``wp.Mesh``,
+``wp.Bvh``, ``wp.HashGrid``, ``wp.Volume``), ``wp.Tape``, user-created CUDA
+graphs, and private ``warp._*`` entry points are not; keep them outside traced
+regions. Record reusable launch commands with traced arrays inside the node
+before replaying them.
+
 A Warp call that receives no traced Warp value opens no segment and leaves
 nothing in the graph, so Warp work on arrays that never passed through
-:func:`~leapp.annotate.input_tensors` is simply absent from the export.
+:func:`~leapp.annotate.input_tensors` is simply absent from the export. Inside an
+open segment, such work is captured with the segment.
+
+Warp functions imported into a module before ``leapp.start()``, as in
+``from warp import launch``, are redirected for the session. References held in
+local variables, closures, containers, or default arguments are not; obtain
+them after ``leapp.start()`` or call through the ``warp`` module.
 
 Tracing changes process-wide state
 ==================================
 
 Warp patching is installed by ``leapp.start(..., global_patching=True)``, the
-default. Two of its effects outlive the trace:
+default. It disables Torch's CUDA caching allocator for the rest of the
+process, which can slow down torch allocations afterwards.
 
-* Torch's CUDA caching allocator is disabled for the rest of the process,
-  which can slow down torch allocations afterwards.
-* The PTX settings above are Warp configuration, so every Warp kernel
-  compiled in the process uses them, not only the exported ones.
+For the duration of the session LEAPP also sets
+``wp.config.enable_array_function_overrides``, which is process-wide, and
+restores the previous value at ``leapp.stop()``. Avoid concurrent Warp calls
+from other threads while a session starts or stops.
 
 Running the export needs the native library
 ===========================================
@@ -156,7 +164,30 @@ build command:
 
 .. code-block:: text
 
-   LEAPP Warp pt2 runtime was not found at <path>. Run leapp-build-warp-runtime
-   or set LEAPP_WARP_PT2_CUSTOM_OP_LIBRARY.
+   LEAPP warp pt2 runtime was not found at <path>. Run leapp-build-operators
+   warp, or set LEAPP_WARP_PT2_CUSTOM_OP_LIBRARY or LEAPP_OPERATOR_BUILD_DIR.
 
 See :doc:`installation`.
+
+.. _warp-runtime-deployment:
+
+Runtime deployment
+==================
+
+Keep the Warp release used for export and for replay aligned. Embedded Warp
+execution requires CUDA device 0, even for CPU model placement. Warm each model
+serially before concurrent use. Warp operators are not supported in TorchScript
+artifacts.
+
+The LEAPP runtime's native engine includes the Warp operator and needs only the
+Warp SDK and the NVIDIA driver. The Python runtime finds an installed
+``warp-lang`` package. C++ and Rust applications set ``WARP_ROOT``, for example
+to ``site-packages/warp``. Channels built with ``build-runtime --warp`` bundle
+the SDK instead (see :ref:`manual-build-warp`). A set ``WARP_ROOT`` takes
+precedence over both.
+
+The Triton engine and ``InferenceManager`` load separately built adapters. Build
+them with ``leapp-build-operators warp`` against the deployed ONNX Runtime and
+LibTorch, and expose Warp's ``bin/`` directory to the loader. With Triton, an
+invalid installed adapter fails loading even for ordinary models of that
+backend.

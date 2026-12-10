@@ -17,6 +17,8 @@
 
 """Tensor semantics, axis descriptors, and experimental quantity helpers."""
 
+from leapp.leapp_graph.datatypes import TracedData
+
 import math
 import warnings
 from dataclasses import dataclass, field, fields
@@ -58,8 +60,27 @@ class Axis:
     kind: AxisKind | str | None = None
     names: list[str] | None = None
     period_ms: float | None = None
+    size: tuple[int] | tuple[int, int] | tuple[int, int, int] | None = field(
+        default=None, kw_only=True
+    )
 
     def __post_init__(self):
+        if self.size is not None:
+            if not isinstance(self.size, tuple) or not 1 <= len(self.size) <= 3:
+                raise TypeError(
+                    "Axis.size must be a tuple of (max,), (min, max), or (min, max, step)"
+                )
+            if any(type(value) is not int or value < 1 for value in self.size):
+                raise ValueError("Axis.size entries must be positive integers")
+            minimum, maximum = (
+                (1, self.size[0]) if len(self.size) == 1 else self.size[:2]
+            )
+            if minimum > maximum:
+                raise ValueError("Axis.size minimum must not exceed its maximum")
+            if maximum > 2**31 - 1:
+                raise ValueError("Axis.size maximum must be at most 2**31-1")
+        if self.is_variable and self.names is not None:
+            raise ValueError("A variable axis cannot have fixed exhaustive names")
         if self.kind is not None and (not isinstance(self.kind, str) or not self.kind):
             raise TypeError("Axis.kind must be an AxisKind, non-empty string, or None")
         if self.names is not None and (
@@ -90,12 +111,39 @@ class Axis:
             result["names"] = list(self.names)
         if self.period_ms is not None:
             result["period_ms"] = self.period_ms
+        if self.size is not None:
+            result["size"] = list(self.size)
         return result
+
+    @property
+    def is_variable(self):
+        """Whether this axis declares allowed sizes."""
+        return self.size is not None
+
+    @property
+    def size_bounds(self):
+        """Return the first and last admitted sizes and their positive step."""
+        minimum, maximum = (1, self.size[0]) if len(self.size) == 1 else self.size[:2]
+        step = self.size[2] if len(self.size) == 3 else 1
+        return minimum, minimum + (maximum - minimum) // step * step, step
+
+    def validate_length(self, size):
+        """Check an example size against the declared bounds and step."""
+        minimum, maximum, step = self.size_bounds
+        if not minimum <= size <= maximum:
+            raise ValueError(f"Example size {size} must be in [{minimum}, {maximum}]")
+        if (size - minimum) % step:
+            raise ValueError(
+                f"Example size {size} must follow step {step} from {minimum}"
+            )
 
 
 @dataclass
 class TensorSemantics:
     """User-facing semantic metadata for a tensor.
+
+    ``ref`` is optional for value-independent ``annotate.set_semantics()`` calls.
+    Layout validation is deferred until a tensor or port shape is available.
 
     ``axes``, ``is_setpoint``, ``reference``, and ``expressed_in`` are
     experimental keyword-only fields. Existing kinds and element names retain
@@ -139,10 +187,16 @@ class TensorSemantics:
 
     def __post_init__(self):
         """error checking, auto conditioning"""
+        # A string has no tensor layout. compile_graph() checks its kind.
+        is_string = isinstance(self.ref, str) or self.kind == Kind.STRING
+        if is_string and self.kind in (None, Kind.STRING):
+            self.kind = Kind.STRING
         existing_period_ms = self.temporal_period_ms
         self.temporal_period_ms = None
-        if not is_tracable_tensor_type(
-            self.ref
+        if (
+            self.ref is not None
+            and not is_string
+            and not is_tracable_tensor_type(self.ref)
         ):  # this checks for both base types and traced types
             _get_logger().fatal(
                 f"TensorSemantics 'ref' must be a traceable tensor type "
@@ -208,21 +262,35 @@ class TensorSemantics:
             raise ValueError(
                 "Use TensorSemantics fields rather than extra for axes and spatial metadata"
             )
-        if self.axes is not None:
+        if self.axes is not None and not is_string:
             if not isinstance(self.axes, list):
                 raise TypeError("axes must be a list or None")
-            _, shape = value_to_name_and_shape(self.ref)
-            if len(self.axes) != len(shape):
-                raise ValueError("axes must have one entry per tensor dimension")
-            for size, axis in zip(shape, self.axes):
+            for axis in self.axes:
                 if axis is None:
                     continue
                 if not isinstance(axis, Axis):
                     raise TypeError("axes entries must be Axis or None")
-                if axis.names is not None and len(axis.names) != size:
-                    raise ValueError("Axis label count must match its tensor dimension")
             if sum(a is not None and a.kind == AxisKind.TIME for a in self.axes) > 1:
                 raise ValueError("A tensor may contain at most one time axis")
+            if self.ref is not None:
+                _, shape = value_to_name_and_shape(
+                    self.ref.tensor if isinstance(self.ref, TracedData) else self.ref
+                )
+                self.validate_shape(shape)
+
+    def validate_shape(self, shape):
+        """Validate layout when a tensor or compiled port shape becomes available."""
+        if self.axes is None or self.kind == Kind.STRING:
+            return
+        if len(self.axes) != len(shape):
+            raise ValueError("axes must have one entry per tensor dimension")
+        for size, axis in zip(shape, self.axes):
+            if axis is None:
+                continue
+            if axis.is_variable:
+                axis.validate_length(size)
+            if axis.names is not None and len(axis.names) != size:
+                raise ValueError("Axis label count must match its tensor dimension")
 
     def to_dict(self) -> Dict[str, Any]:
         """Return all non-None semantic fields, excluding internal fields.

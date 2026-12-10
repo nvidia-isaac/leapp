@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <cstddef>
@@ -14,8 +17,7 @@ struct WRPBEntry {
 };
 
 std::vector<WRPBEntry> ParseWRPB(const std::uint8_t* data, std::size_t size);
-void ExtractWRPBToDirectory(const std::uint8_t* data,
-                            std::size_t size,
-                            const std::filesystem::path& dest_dir);
+std::vector<std::filesystem::path> ExtractWRPBToDirectory(
+    const std::uint8_t* data, std::size_t size, const std::filesystem::path& dest_dir);
 
 }  // namespace leapp::warp_runtime

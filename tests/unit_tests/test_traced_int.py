@@ -6,6 +6,7 @@
 """Unit tests for TracedInt, the traced integer read from data-dependent sizes."""
 
 import copy
+import json
 import operator
 import pickle
 import unittest
@@ -31,10 +32,12 @@ def _node_count(ctx):
 
 
 class TestTracedIntType(unittest.TestCase):
-    def test_is_int_and_traced_data(self):
+    def test_integer_protocol_and_traced_data(self):
         ctx, n = _traced_count()
         self.assertIsInstance(n, TracedInt)
         self.assertIsInstance(n, int)
+        self.assertEqual(operator.index(n), 2)
+        self.assertEqual(n**64, 2**64)
         self.assertIsInstance(n, TracedData)
         self.assertEqual(n, 2)
         self.assertIs(n.context_obj, ctx)
@@ -86,6 +89,7 @@ class TestTracedIntArithmetic(unittest.TestCase):
             (7 % n, 1, operator.mod),
             (-n, -2, operator.sub),
             (n + n, 4, operator.add),
+            (n + 2**63, 2**63 + 2, operator.add),
         ]
         for result, expected, op in cases:
             with self.subTest(op=op.__name__, expected=expected):
@@ -137,8 +141,9 @@ class TestTracedIntSerialization(unittest.TestCase):
                 self.assertIs(type(restored), int)
                 self.assertEqual(restored, 2)
 
-    def test_yaml_writes_a_plain_integer(self):
+    def test_json_and_yaml_write_plain_integers(self):
         _, n = _traced_count()
+        self.assertEqual(json.dumps({"count": n}), '{"count": 2}')
         self.assertEqual(yaml.safe_dump({"count": n}), "count: 2\n")
         self.assertEqual(yaml.dump({"count": n}), "count: 2\n")
         self.assertEqual(yaml.safe_load(yaml.safe_dump([n])), [2])

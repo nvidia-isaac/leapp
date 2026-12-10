@@ -54,7 +54,7 @@ Pass them as a single object or as a list:
                                       "hip_r", "knee_r", "ankle_r",
                                       "shoulder_l", "elbow_l", "wrist_l",
                                       "shoulder_r", "elbow_r", "wrist_r"]),
-   ])
+   ], export_with="jit")
 
    leapp.stop()
    leapp.compile_graph()

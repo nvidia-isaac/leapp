@@ -24,6 +24,442 @@ jobs:
       - name: Check formatting
         run: ruff format --check .
 
+  runtime-changes:
+    name: Detect runtime changes
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      runtime: ${{ steps.changes.outputs.runtime }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: changes
+        with:
+          filters: |
+            runtime:
+              - 'packages/leapp-rt/**'
+              - 'leapp/leapp_graph/custom_operator_registry/tokenizer_operator/runtime/**'
+              - 'leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/**'
+              - 'scripts/leapp-build-runtime-backends'
+              - '.github/scripts/runtime-backends.sh'
+              - '.github/scripts/runtime-bazel.sh'
+              - '.github/scripts/runtime-tests.sh'
+              - '.github/scripts/install-runtime-tool.sh'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/runtime-release.yml'
+              - 'LICENSE'
+
+  runtime-bazel:
+    name: Runtime Bazel module and external consumers
+    needs: runtime-changes
+    if: needs.runtime-changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bazel and Buildifier
+        run: |
+          bash .github/scripts/install-runtime-tool.sh bazel
+          bash .github/scripts/install-runtime-tool.sh buildifier
+      - name: Test runtime and independent consumers
+        run: bash .github/scripts/runtime-bazel.sh
+
+  runtime-packaging:
+    name: Runtime packaging
+    needs: runtime-changes
+    if: needs.runtime-changes.outputs.runtime == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/leapp-rt
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pixi
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-runtime-tool.sh" pixi
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/rattler
+          key: pixi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/leapp-rt/pixi.lock') }}
+      - name: Install build environment
+        run: pixi install --locked
+
+      - name: Check native backend C++ style
+        run: |
+          pixi run --locked python -m pip install clang-format==18.1.8 cpplint==2.0.2
+          files=(
+            src/engines/native/backends/include/leapp/*.h
+            src/engines/native/backends/include/leapp/native/*.h
+            src/engines/native/backends/include/leapp/native/detail/*.h
+            src/engines/native/backends/cxx/src/*.cc
+            src/engines/native/backends/cxx/tests/*.cc
+            src/engines/native/backends/bridge/tensor_view.h
+            src/engines/native/backends/torch/executor.{h,cc}
+            src/engines/native/backends/torch/plugin.cc
+            src/engines/native/backends/tensorrt/plugin.cc
+          )
+          pixi run --locked clang-format --dry-run --Werror "${files[@]}"
+          pixi run --locked cpplint --filter=-build/c++17 --root=src/engines/native/backends/include "${files[@]}"
+
+      - name: Check Rust runtime and bindings
+        run: |
+          pixi run --locked cargo clippy --locked --workspace --all-targets -- -D warnings
+          pixi run --locked cargo test --locked --test bundle --test dlpack
+          pixi run --locked cargo test --locked -p leapp-rt-bindings --test binding_lifecycle
+
+      # Build the library tests once; GPU jobs run this binary with their SDKs.
+      - name: Run fixture-free library tests and stage the test binary
+        run: |
+          binary=$(pixi run --locked cargo test --locked --lib --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "lrt" and .profile.test) | .executable')
+          bash "$GITHUB_WORKSPACE/.github/scripts/runtime-tests.sh" check "$binary"
+          bash "$GITHUB_WORKSPACE/.github/scripts/runtime-tests.sh" unit "$binary"
+          mkdir -p target/rust-tests
+          cp "$binary" target/rust-tests/lrt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-tests
+          path: packages/leapp-rt/target/rust-tests/lrt
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Test source and installed native backend SDK
+        run: |
+          pixi run --locked cmake -S src/engines/native/backends/cxx -B target/backend-sdk \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/backend-sdk"
+          pixi run --locked cmake --build target/backend-sdk --parallel 2
+          pixi run --locked ctest --test-dir target/backend-sdk --output-on-failure
+          pixi run --locked cmake --install target/backend-sdk
+          cp -R src/engines/native/backends/cxx/tests "$RUNNER_TEMP/backend-consumer"
+          pixi run --locked cmake -S "$RUNNER_TEMP/backend-consumer" -B target/backend-consumer \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/backend-sdk"
+          pixi run --locked cmake --build target/backend-consumer --parallel 2
+          pixi run --locked ctest --test-dir target/backend-consumer --output-on-failure
+          for plugins in "$PWD/target/backend-sdk/plugins" "$PWD/target/backend-consumer/plugins"; do
+            LEAPP_NATIVE_TEST_PLUGINS="$plugins" pixi run --locked cargo test --locked --lib engines::native::backends::bridge -- --test-threads=1
+          done
+
+      - name: Check dependency inventory and notices
+        run: pixi run --locked python packaging/licenses.py --check
+
+      - name: Check runtime release versions
+        run: pixi run --locked python packaging/check_release.py
+
+      - name: Test packaging and standalone build helpers
+        run: pixi run --locked python -m unittest discover -s tests/deployment -p 'test_*.py' -v
+
+      - name: Build and verify Rust source package
+        run: |
+          pixi run --locked cargo package --locked -p leapp-rt --list
+          pixi run --locked cargo package --locked -p leapp-rt
+          pixi run --locked python packaging/check_release.py --crate target/package/leapp-rt-*.crate
+
+      - name: Build Python wheel from source distribution
+        run: |
+          pixi run --locked build-sdist
+          mkdir -p target/sdist
+          tar -xzf target/distributions/leapp_rt-*.tar.gz -C target/sdist
+          pixi run --locked maturin build --locked --release --manifest-path target/sdist/leapp_rt-*/bindings/python/Cargo.toml --out target/wheels
+
+      - name: Audit core wheel contents and shared libraries
+        run: |
+          pixi run --locked python -m pip install auditwheel==6.8.2
+          pixi run --locked python packaging/check_release.py --wheel target/wheels/*.whl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-wheel-audit
+          path: packages/leapp-rt/target/wheel-audits/
+          if-no-files-found: ignore
+
+      - name: Check installed Python wheel
+        run: |
+          pixi run --locked python -m venv target/install
+          target/install/bin/python -m pip install --no-deps target/wheels/*.whl
+          target/install/bin/python -c "import lrt"
+
+      - name: Build local Pixi channel and consumer manifest
+        run: |
+          pixi run --locked build-runtime --glibc 2.39 --bindings python
+          pixi run --locked package-runtime
+          pixi run --locked consumer --channel target/packaging/channel --core-source channel --output target/consumer
+
+      - name: Audit fresh Pixi consumer
+        # Mount the channel at its original path so its generated file:// URL resolves.
+        run: |
+          docker run --rm \
+            --mount "type=bind,src=$(command -v pixi),dst=/usr/local/bin/pixi,readonly" \
+            --mount "type=bind,src=$PWD/target/packaging/channel,dst=$PWD/target/packaging/channel,readonly" \
+            --mount "type=bind,src=$PWD/target/consumer/pixi.toml,dst=/app/pixi.toml,readonly" \
+            --mount "type=bind,src=$PWD/tests/deployment,dst=/tests,readonly" \
+            ubuntu:24.04 bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates
+              pixi install --manifest-path /app/pixi.toml
+              pixi run --locked --manifest-path /app/pixi.toml python /tests/check_packages.py --report /app/audit.json
+            '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-core
+          path: packages/leapp-rt/target/wheels/*.whl
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Install cargo-deny
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-runtime-tool.sh" cargo-deny
+      - name: Check runtime dependency licenses and advisories
+        run: pixi run --locked cargo deny --locked --workspace check licenses advisories
+
+  runtime-onnx-cpu:
+    name: Runtime ONNX (CPU, native)
+    needs: runtime-packaging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/leapp-rt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-core
+          path: packages/leapp-rt/target/onnx-ci/core
+      - name: Isolate build caches
+        env:
+          LEAPP_CI_ROOT: ${{ runner.temp }}/leapp-onnx-${{ github.run_id }}-${{ github.run_attempt }}-cpu
+        run: |
+          {
+            echo "LEAPP_CI_ROOT=$LEAPP_CI_ROOT"
+            echo "PIXI_HOME=$LEAPP_CI_ROOT/pixi"
+            echo "PIXI_CACHE_DIR=$LEAPP_CI_ROOT/cache/rattler"
+            echo "XDG_CACHE_HOME=$LEAPP_CI_ROOT/cache"
+            echo "CARGO_HOME=$LEAPP_CI_ROOT/cargo"
+          } >> "$GITHUB_ENV"
+      - name: Install Pixi
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-runtime-tool.sh" pixi
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.PIXI_CACHE_DIR }}
+          key: pixi-onnx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/leapp-rt/pixi.lock') }}
+      - name: Install build environment
+        run: pixi install --locked
+
+      - name: Install ONNX SDK and generate fixtures
+        run: |
+          pixi run --locked python -m venv target/onnx-ci/sdk
+          target/onnx-ci/sdk/bin/python -m pip install --report target/onnx-ci/sdk.json onnxruntime==1.26.0 onnx==1.19.0
+          target/onnx-ci/sdk/bin/python tests/generators/generate_models.py --output target/onnx-ci/fixtures
+          target/onnx-ci/sdk/bin/python - <<'PY'
+          import json, os, sys, sysconfig
+          from pathlib import Path
+
+          site = Path(sysconfig.get_path("platlib"))
+          libraries = [Path(sys.base_prefix) / "lib", site / "onnxruntime/capi"]
+          values = {
+              "ORT_DYLIB_PATH": next((site / "onnxruntime/capi").glob("libonnxruntime.so.*")),
+              "LD_LIBRARY_PATH": ":".join(map(str, libraries)),
+          }
+          report = json.loads(Path("target/onnx-ci/sdk.json").read_text())
+          values["SDK_ORIGIN"] = ";".join(
+              item["download_info"]["url"] + "#sha256=" + item["download_info"]["archive_info"]["hashes"]["sha256"]
+              for item in report["install"]
+          )
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              for name, value in values.items():
+                  output.write(f"{name}={value}\n")
+          PY
+
+      - name: Build ONNX channel and consumer manifest
+        run: |
+          pixi run --locked build-runtime --output target/onnx-ci/packages --glibc 2.39 --backends onnx --sdk-origin "$SDK_ORIGIN"
+          pixi run --locked package-runtime --input target/onnx-ci/packages
+          pixi run --locked package-wheels --input target/onnx-ci/packages --allow-unreleased
+          pixi run --locked consumer --channel target/onnx-ci/packages/channel --core-source channel --binding none --output target/onnx-ci/consumer --backends onnx
+          pixi run --locked python - <<'PY'
+          from pathlib import Path
+
+          manifest = Path("target/onnx-ci/consumer/pixi.toml")
+          text = manifest.read_text().replace("[dependencies]\n", '[dependencies]\npython = "3.12.*"\n')
+          wheel = next(Path("target/onnx-ci/core").glob("*.whl"))
+          text += '\n[pypi-dependencies]\nleapp-rt = { path = "/wheels/' + wheel.name + '" }\n'
+          manifest.write_text(text)
+          PY
+
+      - name: Run ONNX inference in a fresh consumer
+        run: |
+          docker run --rm \
+            --mount "type=bind,src=$(command -v pixi),dst=/usr/local/bin/pixi,readonly" \
+            --mount "type=bind,src=$PWD/target/onnx-ci/packages/channel,dst=$PWD/target/onnx-ci/packages/channel,readonly" \
+            --mount "type=bind,src=$PWD/target/onnx-ci/consumer/pixi.toml,dst=/app/pixi.toml,readonly" \
+            --mount "type=bind,src=$PWD/target/onnx-ci/core,dst=/wheels,readonly" \
+            --mount "type=bind,src=$PWD/target/onnx-ci/fixtures,dst=/fixtures,readonly" \
+            --mount "type=bind,src=$PWD/tests/deployment,dst=/tests,readonly" \
+            --env LEAPP_TRITON_FIXTURES=/fixtures \
+            ubuntu:24.04 bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates
+              pixi install --manifest-path /app/pixi.toml
+              pixi run --locked --manifest-path /app/pixi.toml python /tests/check_packages.py --backends onnx --report /app/audit.json
+              pixi run --locked --manifest-path /app/pixi.toml python /tests/check_installation.py --backend onnx --engine native --installed-only --without-triton --without-cuda
+            '
+
+      - name: Run ONNX inference from pip extras without Pixi
+        run: |
+          docker run --rm \
+            --mount "type=bind,src=$PWD/target/onnx-ci/core,dst=/core,readonly" \
+            --mount "type=bind,src=$PWD/target/onnx-ci/packages/backend-wheels,dst=/backends,readonly" \
+            --mount "type=bind,src=$PWD/target/onnx-ci/fixtures,dst=/fixtures,readonly" \
+            --mount "type=bind,src=$PWD/tests/deployment,dst=/tests,readonly" \
+            --env LEAPP_TRITON_FIXTURES=/fixtures \
+            ubuntu:24.04 bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates python3-venv
+              python3 -m venv /app
+              set -- /core/*.whl
+              /app/bin/python -m pip install --only-binary=:all: --find-links=/backends "$1[onnx]"
+              /app/bin/python /tests/check_installation.py --backend onnx --engine native --installed-only --without-triton --without-cuda
+            '
+
+  runtime-backends:
+    name: Runtime ${{ matrix.backend }}
+    needs: runtime-packaging
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [onnx, torchscript, tensorrt]
+    defaults:
+      run:
+        working-directory: packages/leapp-rt
+    env:
+      BACKEND: ${{ matrix.backend }}
+      # Triton 26.05 supplies the supported server 2.69.0 and matching adapters.
+      SDK_IMAGE: nvcr.io/nvidia/tritonserver:26.05-py3@sha256:f319b4364ab48ab44c846654c4aca8ed1e1c6c1687a7c510d1c58b524ca84cdc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-core
+          path: packages/leapp-rt/target/backend-ci/core
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-tests
+          path: packages/leapp-rt/target/backend-ci/tests
+      - name: Isolate build caches
+        run: |
+          ci_root=$(mktemp -d "$RUNNER_TEMP/leapp-backends-XXXXXX")
+          {
+            echo "LEAPP_CI_ROOT=$ci_root"
+            echo "PIXI_HOME=$ci_root/pixi"
+            echo "PIXI_CACHE_DIR=$ci_root/cache/rattler"
+            echo "XDG_CACHE_HOME=$ci_root/cache"
+          } >> "$GITHUB_ENV"
+      - name: Install Pixi
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-runtime-tool.sh" pixi
+
+      - name: Build backend packages and fixtures
+        run: |
+          docker run --rm --gpus all \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=$GITHUB_WORKSPACE" \
+            --mount "type=bind,src=$LEAPP_CI_ROOT,dst=/ci" \
+            --mount "type=bind,src=$(command -v pixi),dst=/usr/local/bin/pixi,readonly" \
+            --workdir "$PWD" --env SDK_IMAGE \
+            --env PIXI_HOME=/ci/pixi --env PIXI_CACHE_DIR=/ci/cache/rattler \
+            --env XDG_CACHE_HOME=/ci/cache --env CARGO_HOME=/ci/cargo \
+            "$SDK_IMAGE" bash ../../.github/scripts/runtime-backends.sh "$BACKEND"
+
+      - name: Run runtime Rust, C++, and Python tests
+        run: |
+          # Artifacts do not keep the executable bit.
+          chmod +x target/backend-ci/tests/lrt
+          docker run --rm --gpus all \
+            --mount "type=bind,src=$GITHUB_WORKSPACE,dst=$GITHUB_WORKSPACE" \
+            --workdir "$PWD" \
+            "$SDK_IMAGE" bash ../../.github/scripts/runtime-tests.sh "$BACKEND" target/backend-ci/tests/lrt
+
+      - name: Audit supported engine consumers
+        run: |
+          for engine in native triton; do
+            docker run --rm --gpus all \
+              --mount "type=bind,src=$(command -v pixi),dst=/usr/local/bin/pixi,readonly" \
+              --mount "type=bind,src=$PWD/target/backend-ci/packages/channel,dst=$PWD/target/backend-ci/packages/channel,readonly" \
+              --mount "type=bind,src=$PWD/target/backend-ci/$engine/pixi.toml,dst=/app/pixi.toml,readonly" \
+              --mount "type=bind,src=$PWD/target/backend-ci/core,dst=/wheels,readonly" \
+              --mount "type=bind,src=$PWD/target/backend-ci/fixtures,dst=/fixtures,readonly" \
+              --mount "type=bind,src=$PWD/tests/deployment,dst=/tests,readonly" \
+              --env LEAPP_TRITON_FIXTURES=/fixtures/onnx --env LEAPP_TORCHSCRIPT_FIXTURES=/fixtures/torchscript \
+              --env LEAPP_TENSORRT_FIXTURES=/fixtures/tensorrt --env BACKEND --env ENGINE="$engine" \
+              ubuntu:24.04 bash -euc '
+                apt-get update
+                apt-get install -y --no-install-recommends ca-certificates curl
+                pixi install --manifest-path /app/pixi.toml
+                pixi run --locked --manifest-path /app/pixi.toml python /tests/check_packages.py --backends "$BACKEND" --engines "$ENGINE" --cuda --report /app/audit.json
+                if [[ "$BACKEND/$ENGINE" == onnx/native ]]; then
+                  bash /tests/check_tensorrt_installer.sh pixi
+                fi
+              '
+          done
+
+      - name: Check native pip extras in clean virtual environments
+        run: |
+          # check_installation.py opens an ONNX bundle for its missing-Triton
+          # check; the TensorRT generator writes its ONNX sources under onnx/.
+          onnx_fixtures=/fixtures/onnx
+          tensorrt_fixtures=/fixtures/tensorrt
+          pip_env=()
+          case "$BACKEND" in
+            onnx) extras=(onnx onnx-cuda) ;;
+            torchscript) extras=(torchscript nativert) ;;
+            tensorrt)
+              extras=(tensorrt)
+              # Engines from the conda-forge TensorRT release the extra installs.
+              tensorrt_fixtures=/fixtures/tensorrt-pip
+              onnx_fixtures=/fixtures/tensorrt-pip/onnx
+              # The extra requires NVIDIA's tensorrt-cu13-libs. pypi.org has only
+              # a stub that --only-binary rejects; the wheel is on NVIDIA's index.
+              pip_env=(--env PIP_EXTRA_INDEX_URL=https://pypi.nvidia.com
+                --env PIP_CONSTRAINT=/fixtures/tensorrt-pip/constraints.txt)
+              ;;
+          esac
+          for extra in "${extras[@]}"; do
+            docker run --rm --gpus all \
+              --mount "type=bind,src=$PWD/target/backend-ci/core,dst=/core,readonly" \
+              --mount "type=bind,src=$PWD/target/backend-ci/pip-packages/backend-wheels,dst=/backends,readonly" \
+              --mount "type=bind,src=$PWD/target/backend-ci/fixtures,dst=/fixtures,readonly" \
+              --mount "type=bind,src=$PWD/tests/deployment,dst=/tests,readonly" \
+              --env BACKEND --env EXTRA="$extra" --env LEAPP_TRITON_FIXTURES="$onnx_fixtures" \
+              --env LEAPP_TORCHSCRIPT_FIXTURES=/fixtures/torchscript --env LEAPP_PT2_FIXTURES=/fixtures/pt2 \
+              --env LEAPP_TENSORRT_FIXTURES="$tensorrt_fixtures" "${pip_env[@]}" \
+              ubuntu:24.04 bash -euc '
+                apt-get update
+                apt-get install -y --no-install-recommends ca-certificates curl python3-venv
+                python3 -m venv /app
+                set -- /core/*.whl
+                /app/bin/python -m pip install --only-binary=:all: --find-links=/backends "$1[$EXTRA]" cupy-cuda13x==14.2.0
+                # CuPy uses the CUDA runtime from NVIDIA'"'"'s wheel, as LEAPP does.
+                export CUDA_PATH=/app/lib/python3.12/site-packages/nvidia/cu13
+                backend=$BACKEND
+                if [[ "$EXTRA" == nativert ]]; then backend=nativert; fi
+                device=--cuda
+                if [[ "$EXTRA" == onnx ]]; then device=--without-cuda; fi
+                /app/bin/python /tests/check_installation.py --backend "$backend" --engine native "$device" --installed-only --without-triton
+                if [[ "$EXTRA" == onnx ]]; then
+                  bash /tests/check_tensorrt_installer.sh pip
+                fi
+              '
+          done
+
+      - name: Clean GPU runner build files
+        if: always() && env.LEAPP_CI_ROOT != ''
+        run: |
+          docker run --rm \
+            --mount "type=bind,src=$PWD,dst=/source" \
+            --mount "type=bind,src=$LEAPP_CI_ROOT,dst=/ci" \
+            ubuntu:24.04 bash -euc 'rm -rf /source/target/backend-ci /source/.pixi /ci/*'
+          rmdir "$LEAPP_CI_ROOT"
+
   test:
     name: ${{ matrix.name }}
     runs-on: [self-hosted, gpu]
@@ -35,11 +471,13 @@ jobs:
       matrix:
         include:
           - name: min environment
-            python-version: "3.10"
+            python-version: "3.11"
             torch-version: "2.7.0+cu128"
             torch-index: cu128
             cuda-version: "12.8.1"
             warp-extra: warp-cu12
+            executorch-extra: ""
+            tensorrt-package: ""
           # Python 3.15 is blocked by ONNX Runtime wheel availability.
           - name: max environment
             python-version: "3.14"
@@ -47,13 +485,17 @@ jobs:
             torch-index: cu132
             cuda-version: "13.2.1"
             warp-extra: warp-cu13
+            executorch-extra: ",executorch"
+            # Builds TensorRT engines in the ExecuTorch tests.
+            tensorrt-package: "torch_tensorrt[executorch]==2.15.0"
 
     steps:
-      # The CUDA devel image is minimal; checkout needs git and git-lfs.
+      # The CUDA devel image is minimal; checkout needs git and git-lfs, and
+      # the Rust installer needs curl.
       - name: Install container dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git git-lfs ca-certificates
+          apt-get install -y --no-install-recommends git git-lfs ca-certificates curl
 
       - uses: actions/checkout@v4
         with:
@@ -72,16 +514,43 @@ jobs:
           python -m pip install "torch==${{ matrix.torch-version }}"
           --index-url https://download.pytorch.org/whl/${{ matrix.torch-index }}
 
-      # Visualization modules ship with leapp; gated deps install on 3.11+.
+      # Tokenizer packages run the string tracing tests; they are not a package extra.
       - name: Install package and test dependencies
         run: >-
-          python -m pip install -e ".[dev,test,${{ matrix.warp-extra }}]"
+          python -m pip install -e ".[dev,test,${{ matrix.warp-extra }}${{ matrix.executorch-extra }}]"
           "torch==${{ matrix.torch-version }}" cmake ninja
+          "tokenizers>=0.22,<0.24" "transformers>=4.57,<6"
 
-      - name: Build Warp runtime
+      - name: Install Torch-TensorRT
+        if: matrix.tensorrt-package != ''
         run: >-
-          leapp-build-warp-runtime --build-dir
-          leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/build
+          python -m pip install "${{ matrix.tensorrt-package }}"
+          "torch==${{ matrix.torch-version }}"
+
+      - name: Select CUDA ONNX Runtime
+        # The base CPU dependency and Warp's GPU extra share the onnxruntime module.
+        # Install the resolved GPU wheel last so pip's order cannot hide CUDA support.
+        run: |
+          ort_gpu_version=$(python -c "from importlib.metadata import version; print(version('onnxruntime-gpu'))")
+          python -m pip uninstall -y onnxruntime
+          python -m pip install --force-reinstall --no-deps "onnxruntime-gpu==$ort_gpu_version"
+          python -c "import onnxruntime as ort; print(ort.__version__, ort.get_available_providers()); assert 'CUDAExecutionProvider' in ort.get_available_providers()"
+
+      - name: Install Rust
+        # The tokenizer operator builds with Cargo. HOME is not writable.
+        run: |
+          export RUSTUP_HOME="$RUNNER_TEMP/rustup" CARGO_HOME="$RUNNER_TEMP/cargo"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --no-modify-path --default-toolchain stable
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Build native operators
+        # LEAPP finds operator libraries under this root; HOME is not writable.
+        run: |
+          echo "LEAPP_OPERATOR_BUILD_DIR=$GITHUB_WORKSPACE/build/operators" >> "$GITHUB_ENV"
+          LEAPP_OPERATOR_BUILD_DIR="$GITHUB_WORKSPACE/build/operators" leapp-build-operators warp tokenizer
 
       - name: Run pytest
         env:

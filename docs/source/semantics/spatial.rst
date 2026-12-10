@@ -35,32 +35,52 @@ Annotations describe existing values; they do not rotate or transform them.
 For example, this describes a tool's velocity relative to its base, with
 components expressed along the tool's own axes:
 
-.. code-block:: python
+.. tabs::
 
-   import torch
-   from leapp import Axis, AxisKind, ExpressionFrame, frame_twist
+   .. tab:: Python
 
-   tool_velocity = torch.zeros(1, 6)
-   motion = frame_twist(
-       "tool_velocity", tool_velocity,
-       reference="base",
-       expressed_in=ExpressionFrame.SELF,
-       axes=[
-           Axis(AxisKind.ELEMENT, names=["tool"]),
-           Axis(AxisKind.COMPONENT, names=["x", "y", "z", "angular_x", "angular_y", "angular_z"]),
-       ],
-   )
+      .. code-block:: python
+
+         import torch
+         from leapp import Axis, AxisKind, ExpressionFrame, frame_twist
+
+         tool_velocity = torch.zeros(1, 6)
+         motion = frame_twist(
+             "tool_velocity", tool_velocity,
+             reference="base",
+             expressed_in=ExpressionFrame.SELF,
+             axes=[
+                 Axis(AxisKind.ELEMENT, names=["tool"]),
+                 Axis(AxisKind.COMPONENT, names=["x", "y", "z", "angular_x", "angular_y", "angular_z"]),
+             ],
+         )
+
+   .. tab:: YAML
+
+      Registering ``motion`` as an input or output produces this tensor entry:
+
+      .. code-block:: yaml
+
+         name: tool_velocity
+         dtype: float32
+         shape: [1, 6]
+         type: tensor
+         kind: frame/twist
+         axes:
+         - {kind: element, names: [tool]}
+         - {kind: component,
+            names: [x, y, z, angular_x, angular_y, angular_z]}
+         spatial: {reference: base, expressed_in: {selector: self}}
 
 .. _spatial-yaml-fields:
 
 Spatial fields in YAML
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Helpers export their accepted spatial arguments under ``spatial``, including
-global defaults as ``null``. A non-null ``expressed_in`` uses ``{frame: <name>}``
-or ``{selector: self/reference}``. Custom string kinds alone do not activate
-these defaults. Missing spatial fields also mean global for applicable
-quantities; see :ref:`yaml-minimum-contract` for the full field contract.
+In YAML, ``reference`` is a frame name or ``null`` for global.
+``expressed_in`` uses ``{frame: <name>}``, ``{selector: self}``,
+``{selector: reference}``, or ``null`` for global.
+See :ref:`yaml-minimum-contract` for the full field contract.
 
 Wrenches and the force application position
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

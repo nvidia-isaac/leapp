@@ -9,7 +9,7 @@ SPDX-License-Identifier: Apache-2.0
 
 **Export the policy code you already run: preprocessing, model inference, and action processing together.**
 
-Isaac LEAPP is NVIDIA's library for machine learning pipeline export. It traces supported PyTorch and NumPy computation across existing functions and objects. Export the complete path as **one ONNX, TorchScript, or PT2 model**, or choose separate stages when useful.
+Isaac LEAPP is NVIDIA's library for machine learning pipeline export. It traces supported PyTorch and NumPy computation across existing functions and objects. Export the complete path as **one ONNX, TorchScript, PT2, or ExecuTorch model**, or choose separate stages when useful.
 
 Input and output annotations capture computation as your application runs. A single model can capture computation across multiple input call sites, helper functions, and class methods. The annotations work directly in application code without a prescribed RL environment interface. [See annotation patterns](https://nvidia-isaac.github.io/leapp/guides/nodes.html).
 
@@ -24,7 +24,8 @@ Input and output annotations capture computation as your application runs. A sin
 pip install leapp
 ```
 
-Requires Python 3.10+ and PyTorch 2.7.0+.
+Requires Python 3.11+ and PyTorch 2.7.0+.
+For ExecuTorch export, install `leapp[executorch]` with PyTorch 2.15.
 
 This example exports NumPy preprocessing, a small PyTorch policy, and action scaling and clipping together:
 
@@ -68,3 +69,17 @@ LEAPP captures the executed tensor path. Data-dependent Python branches are not 
 ## License
 
 Copyright (c) 2026, NVIDIA Corporation & affiliates. Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [thirdparty.txt](thirdparty.txt).
+
+Runtime distributions include copies of the Apache-2.0 license so each package
+contains the full license text:
+
+- The Rust runtime under `packages/leapp-rt/` includes
+  [LICENSE](packages/leapp-rt/LICENSE) in its crates.io source package.
+- The Python binding under `packages/leapp-rt/bindings/python/` includes
+  [LICENSE-LEAPP](packages/leapp-rt/bindings/python/LICENSE-LEAPP) in its source
+  distribution and wheels.
+
+These package copies reproduce the root license. Runtime third-party licenses
+and attributions are collected in
+[THIRD-PARTY-NOTICES.txt](packages/leapp-rt/bindings/python/THIRD-PARTY-NOTICES.txt).
+Vendored code retains its original license terms and notices.

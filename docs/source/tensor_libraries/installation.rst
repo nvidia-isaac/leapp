@@ -7,12 +7,15 @@ A default ``pip install leapp`` does not install
 
 * Linux
 * a CUDA-capable GPU
-* ``warp-lang>=1.18.0``
+* ``warp-lang>=1.20.0``
 * ``nvcc`` from the CUDA Toolkit, matching the installed CUDA version
 
-Building the native runners additionally requires a C++17 compiler, CMake
-3.18 or newer, and network access so CMake can download matching ONNX
-Runtime C API headers.
+Building the native runners additionally requires a C++17 compiler and CMake
+3.18 or newer. CMake downloads matching ONNX Runtime C API headers from GitHub.
+For an offline build, set
+``LEAPP_ONNXRUNTIME_INCLUDE_DIR`` to a local directory containing the public
+headers for the installed ONNX Runtime version, including
+``onnxruntime_c_api.h``.
 
 Python packages (Export Environment Only)
 =========================================
@@ -26,8 +29,7 @@ Install the extra that matches the CUDA toolkit on the machine:
 
 These extras also install ``onnxruntime-gpu`` with the matching CUDA and
 cuDNN runtime libraries, including the CUDA execution provider used to
-validate exported ONNX models. ``warp-cu13`` needs Python 3.11 or newer
-for that GPU package.
+validate exported ONNX models.
 
 Do not install ``cupti-python`` independently. Its major version must match
 the CUDA toolkit's ``libcupti`` major version, or CUPTI initialization
@@ -50,8 +52,12 @@ adapters in the same environment that will run LEAPP:
 
 .. code-block:: bash
 
-   leapp-build-warp-runtime
-   leapp-build-warp-runtime --status
+   leapp-build-operators warp
+   leapp-build-operators --status
+
+Without operator names, ``leapp-build-operators`` builds every custom operator
+whose build tools are installed, including the
+:ref:`native tokenizer <string-tokenizer-operator>` used by string models.
 
 The build command does not install dependencies. It checks for the Warp
 library and APIC header, the ONNX Runtime shared library, PyTorch CMake
@@ -64,10 +70,27 @@ build automatically:
 * Linux: ``${XDG_CACHE_HOME:-~/.cache}/leapp/warp-runtime/build``
 * Windows: ``%LOCALAPPDATA%\leapp\warp-runtime\build``
 
+Set ``LEAPP_OPERATOR_BUILD_DIR`` to build and find every operator under
+``<dir>/<operator>`` instead, for example on a machine whose home directory is
+not writable.
+
 Rebuild after changing PyTorch, Warp, ONNX Runtime, or CUDA, and restart
 Python processes that already loaded either library. The cache is not
 versioned per environment, so the most recent build is the one every
 environment without an override discovers.
+
+.. _warp-recompilation-cache:
+
+Recompilation cache
+===================
+
+When a destination GPU rejects a packaged Warp binary, the runtime compiles the
+retained source with the installed Warp's headers (override with
+``LEAPP_WARP_INCLUDE_DIR``), which adds a one-time cost on the first load.
+Compiled code is kept in ``${XDG_CACHE_HOME:-~/.cache}/leapp/warp-apic`` (or
+``LEAPP_WARP_APIC_CACHE_DIR``) and reused by later sessions; delete the
+directory to reclaim space. If it is not writable, the runtime compiles again
+in a temporary directory each session.
 
 Overrides
 =========

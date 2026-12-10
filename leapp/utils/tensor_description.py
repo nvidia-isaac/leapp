@@ -19,6 +19,7 @@ import collections.abc
 from dataclasses import dataclass, fields
 from typing import Optional, Any, Dict, Tuple, List
 
+import numpy as np
 import torch
 
 # Dtype mapping lives in a dependency-free module; re-exported here (explicit
@@ -51,6 +52,12 @@ from leapp.utils.semantics import (
 from leapp.utils.yaml_utils import (
     CompactYamlList as CompactYamlList,
     CompactYamlDict as CompactYamlDict,
+)
+from leapp.utils.shape_contracts import (
+    get_shape_contract,
+    serialize_shape_axes,
+    size_bounds,
+    size_domain_contains,
 )
 
 
@@ -100,6 +107,8 @@ class TensorDescription:
             source_node = value.context_obj
             port = value.output_port
 
+        self.dynamic_array_supported = isinstance(value, (torch.Tensor, np.ndarray))
+
         # unwrap TracedData to the underlying tensor
         if isinstance(value, TracedData):
             value = value.tensor
@@ -107,9 +116,13 @@ class TensorDescription:
         dtype, shape = TensorDescription.get_shape_and_dtype(value)
 
         self._aliases = [name]
+        # Each alias's own axis size declarations, recorded once aliases merge.
+        self.alias_axis_bounds = {}
         # Capture-only Python identifier, assigned once when registered as an
         # FX input. Public names and aliases remain unchanged.
         self.fx_name = None
+        # Keep the declared identity when an export backend renames this port.
+        self.declared_name = name
         # Capture-only layout facts must precede safe_deepcopy's dense snapshot.
         tensor = to_export_torch_tensor(value)
         self.strides = None
@@ -176,8 +189,12 @@ class TensorDescription:
 
         return dtype, shape
 
-    def dict(self, ignore_value=True) -> Dict[str, Any]:
-        """Convert to a dictionary for YAML serialization."""
+    def dict(self, ignore_value=True, semantics=None) -> Dict[str, Any]:
+        """Convert to a dictionary for YAML serialization.
+
+        ``semantics`` replaces this description's own semantic fields; nodes
+        pass the current entry from their semantic map.
+        """
         result = {
             "name": self.name,
             "dtype": self.dtype,
@@ -186,12 +203,21 @@ class TensorDescription:
         }
         if self.value is not None and not ignore_value:
             result["value"] = self.value
-        # Merge in all non-None semantic fields
-        for key, value in self.get_semantics().items():
+        if semantics is None:
+            semantics = self.get_semantics()
+        for key, value in semantics.items():
             if hasattr(value, "value"):  # Enum → serialize to its .value string
                 result[key] = value.value
             else:
                 result[key] = value
+        contract_shape = get_shape_contract(self)["shape"]
+        if any(isinstance(size, str) for size in contract_shape):
+            result["shape"] = CompactYamlList(
+                -1 if isinstance(size, str) else size for size in contract_shape
+            )
+        axes = serialize_shape_axes(self, result.get("axes", []))
+        if axes:
+            result["axes"] = axes
         return result
 
     def change_name(self, new_name: str):
@@ -216,6 +242,11 @@ class TensorDescription:
         return self._aliases
 
     @property
+    def declared_names(self) -> Tuple[str, ...]:
+        """Capture-time port names, independent of the backend's exported name."""
+        return (self.declared_name, *self._aliases[1:])
+
+    @property
     def name_str(self) -> str:
         """Return just the name as a string."""
         return self.name
@@ -226,195 +257,35 @@ class ParameterFormat:
     name: str
     formatting: Any
 
-    def get_format_string(self, data: Any) -> Tuple[bool, str]:
-
-        if isinstance(data, collections.abc.Sequence) and not isinstance(
-            data, (str, bytes, torch.Tensor)
-        ):
-            # Warn if not a native list
-            if not isinstance(data, list):
-                type_name = type(data).__name__
-                _get_logger().debug(
-                    f"Parameter '{self.name}' has list-like type '{type_name}' which will be "
-                    f"treated as 'list' in the generated function signature. This may cause "
-                    f"issues if the exact type is required."
-                )
-
-            if len(data) == 0:
-                return True, "list"  # Empty list, can't determine child type
-
-            item_types_valid = len(set(type(item) for item in data)) == 1
-            if not item_types_valid:
-                return False, "INCONSISTENT LIST ITEM TYPES"
-            else:
-                success, child = self.get_format_string(data[0])
-                if not success:
-                    return False, "LIST CHILD FORMAT STRING NOT VALID"
-                else:
-                    return True, f"List[{child}]"
-
-        elif isinstance(data, collections.abc.Mapping):
-            # Warn if not a native dict
-            if not isinstance(data, dict):
-                type_name = type(data).__name__
-                _get_logger().debug(
-                    f"Parameter '{self.name}' has dict-like type '{type_name}' which will be "
-                    f"treated as 'dict' in the generated function signature. This may cause "
-                    f"issues if the exact type is required."
-                )
-
-            if len(data) == 0:
-                return True, "dict"  # Empty dict, can't determine child type
-
-            key_types = set(type(key) for key in data.keys())
-            if len(key_types) > 1 or key_types != {str}:
-                return False, "INCONSISTENT DICT KEY TYPES"
-            value_types = set(type(value) for value in data.values())
-            if len(value_types) > 1:
-                return False, "INCONSISTENT DICT VALUE TYPES"
-
-            success, child = self.get_format_string(list(data.values())[0])
-            if not success:
-                return False, "DICT CHILD FORMAT STRING NOT VALID"
-            else:
-                return True, f"Dict[str, {child}]"
-
-        elif isinstance(data, TensorDescription):
-            return True, type(data.value).__name__
-
-        else:
-            return False, "UNEXPECTED TYPE"
-
-    @property
-    def name_str(self) -> str:
-        """Return just the name as a string.
-        will do some modifications to me the vairable compliant with python"""
-        return self.name.replace(".", "_")
-
-    @property
-    def name_raw(self) -> str:
-        return self.name
-
-    @property
-    def dtype(self) -> str:
-        """Return the dtype as a string."""
-        success, dtype = self.get_format_string(self.formatting)
-        if not success:
-            return None
-        return dtype
-
-    @property
-    def valid(self):
-        a = self.get_format_string(self.formatting)
-        if not a:
-            return False
-        return True
-
-    @property
-    # TODO: use this to replace reference to the tensor descriptions.
-    def tensor_expr_in_order(self) -> list[str]:
-        """
-        Generate a list of tensor expressions in the order of the nested structure.
-        """
-
-        def _generate_expr(format_item) -> list[str]:
-            if isinstance(format_item, ParameterFormat):
-                return _generate_expr(format_item.formatting)
-            elif isinstance(format_item, TensorDescription):
-                return [format_item.name_str]
-            elif isinstance(format_item, list):
-                return [_generate_expr(item) for item in format_item]
-            elif isinstance(format_item, dict):
-                return [_generate_expr(value) for value in format_item.values()]
-            else:
-                return []
-
-        return _generate_expr(self.formatting)
-
-    @property
-    def packed_tensor_expr(self) -> str:
-        """
-        Generate a packing assignment expression for this parameter.
-
-        Converts flat tensor inputs into the expected nested structure.
-        Handles nested structures (lists, dicts).
-
-        Returns:
-            Assignment string like "inputA = [inputA_0, inputA_1]".
-            Empty string if no packing needed.
-        """
-
-        def _generate_expr(format_item) -> str:
-            if isinstance(format_item, ParameterFormat):
-                return _generate_expr(format_item.formatting)
-            elif isinstance(format_item, TensorDescription):
-                return format_item.name_str
-            elif isinstance(format_item, list):
-                elements = [_generate_expr(item) for item in format_item]
-                return "[" + ", ".join(elements) + "]"
-            elif isinstance(format_item, dict):
-                items = [f'"{k}": {_generate_expr(v)}' for k, v in format_item.items()]
-                return "{" + ", ".join(items) + "}"
-            else:
-                return "None"
-
-        reconstruction = _generate_expr(self.formatting)
-
-        # Skip trivial assignments where name == expression
-        if self.name_str == reconstruction:
-            return ""
-
-        return f"{self.name_str} = {reconstruction}"
-
-    @property
-    def unpacked_tensor_expr(self) -> str:
-        """
-        Generate unpacking assignment expressions that extract flat tensors from
-        a nested structure, using accessor paths.
-
-        This is the inverse of packed_tensor_expr.
-
-        Handles:
-        - List unpacking (e.g., "inputA_0 = inputA[0]", "inputA_1 = inputA[1]")
-        - Dict unpacking (e.g., 'state_pose = state["pose"]')
-        - Nested structures (e.g., 'nested_0_0 = nested[0][0]')
-
-        Returns:
-            Newline-separated assignment strings. Empty string if no unpacking needed.
-        """
-
-        def _generate_unpacking(format_item, accessor_path: str, assignments: list):
-            if isinstance(format_item, ParameterFormat):
-                _generate_unpacking(format_item.formatting, accessor_path, assignments)
-            elif isinstance(format_item, TensorDescription):
-                tensor_name = format_item.name_str
-                if tensor_name != accessor_path:
-                    assignments.append(f"{tensor_name} = {accessor_path}")
-            elif isinstance(format_item, list):
-                for idx, item in enumerate(format_item):
-                    child_path = f"{accessor_path}[{idx}]"
-                    _generate_unpacking(item, child_path, assignments)
-            elif isinstance(format_item, dict):
-                for key, value in format_item.items():
-                    child_path = f'{accessor_path}["{key}"]'
-                    _generate_unpacking(value, child_path, assignments)
-
-        assignments = []
-        _generate_unpacking(self.formatting, self.name_str, assignments)
-        return "\n".join(assignments)
-
 
 def validate_connection_compatibility(
-    source_name, source_shape, source_dtype, target_name, target_shape, target_dtype
+    source_name,
+    source_contract,
+    source_dtype,
+    target_name,
+    target_contract,
+    target_dtype,
 ):
-    """Validate shape and dtype compatibility for a single pipeline edge."""
-    if list(source_shape) != list(target_shape):
+    """Validate that a pipeline edge's input admits every shape and dtype its output gives."""
+    if len(source_contract["shape"]) != len(target_contract["shape"]):
         _get_logger().fatal(
-            f"Shape mismatch in pipeline connection: "
-            f"{source_name} {tuple(source_shape)} -> "
-            f"{target_name} {tuple(target_shape)}",
+            f"Shape mismatch in pipeline connection (rank): "
+            f"{source_name} {source_contract['shape']} -> "
+            f"{target_name} {target_contract['shape']}",
             error_type=ValueError,
         )
+
+    for index in range(len(source_contract["shape"])):
+        offered = size_bounds(source_contract, index)
+        accepted = size_bounds(target_contract, index)
+        if not size_domain_contains(offered, accepted):
+            _get_logger().fatal(
+                f"Shape mismatch in pipeline connection {source_name} -> {target_name}, "
+                f"dimension {index}: output permits [{offered[0]}, {offered[1]}] "
+                f"with step {offered[2]}, but input accepts [{accepted[0]}, {accepted[1]}] "
+                f"with step {accepted[2]}; input does not encompass output",
+                error_type=ValueError,
+            )
 
     if target_dtype != source_dtype:
         _get_logger().fatal(
@@ -551,6 +422,10 @@ def unwrap_tensor_semantics(data):
     tensors = {}
     semantics_map = {}
     for sem in data:
+        if sem.ref is None:
+            raise TypeError(
+                "Tensor annotations require ref; use annotate.set_semantics() for metadata only"
+            )
         tensors[sem.name] = sem.ref
         semantics_map[sem.name] = sem
 
@@ -655,17 +530,3 @@ def resolve_tensor_descriptions_to_names(io_format):
         If a ParameterFormat is passed, returns the resolved formatting from within it.
     """
     return _resolve_tensor_descriptions(io_format, lambda td: td.name_str)
-
-
-def resolve_tensor_descriptions_to_values(io_format):
-    """
-    Recursively resolve TensorDescription objects to their values.
-
-    Args:
-        io_format: The object to recursively process (can be ParameterFormat, TensorDescription, list, dict, etc.)
-
-    Returns:
-        The processed object with TensorDescription objects replaced by their values.
-        If a ParameterFormat is passed, returns the resolved formatting from within it.
-    """
-    return _resolve_tensor_descriptions(io_format, lambda td: td.value)

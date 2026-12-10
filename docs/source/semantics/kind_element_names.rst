@@ -42,8 +42,8 @@ You can describe the quantity in three ways:
   .. note::
 
      Use a ``Kind`` member or convenience helper for a built-in quantity.
-     A plain string alone is treated as a custom label; matching a built-in
-     kind's spelling does not activate its defaults or validation.
+     Use :doc:`convenience` helpers to check that component names are valid
+     for the quantity.
 * **No quantity:** omit ``kind`` or pass ``kind=None`` to leave it unspecified.
   This is useful for normalized observations or vectors containing several
   different measurements that do not share one physical kind. You can still
@@ -97,6 +97,13 @@ Both measured and desired joint positions use ``Kind.JOINT_POSITION``.
      - ``image``
    * - ``POINT_CLOUD``
      - ``point_cloud``
+   * - ``STRING``
+     - ``string``
+
+``Kind.STRING`` is reserved for string inputs declared with
+:ref:`leapp.string() <api-string>`. A Python string value selects it
+automatically. ``compile_graph()`` rejects it on tensors and outputs, and
+rejects any other kind on a string input.
 
 .. _semantics-axes:
 .. _semantics-time-axes:
@@ -111,6 +118,10 @@ a consumer what the entries along that dimension represent:
   or ``ELEMENT``.
 * ``names`` labels the individual entries in their tensor order. For example,
   joint names tell the consumer which value belongs to which joint.
+
+For changing dimension lengths, ``Axis`` also accepts ``size``.
+See :doc:`variable_sizes` for declarations, validation,
+and export limits.
 
 Here are two small examples:
 

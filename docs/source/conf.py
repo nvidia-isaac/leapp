@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Configuration file for the Sphinx documentation builder.
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
@@ -20,7 +23,7 @@ try:
 
     release = _pkg_version("leapp")
 except Exception:
-    release = "0.8.2"
+    release = "0.9.0"
 version = release
 
 # -- General configuration ---------------------------------------------------

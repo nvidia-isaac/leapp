@@ -1,10 +1,6 @@
-====================
-Warp (EXPERIMENTAL)
-====================
-
-.. warning::
-
-   Warp support in LEAPP is experimental. Use it with caution.
+====
+Warp
+====
 
 .. warning::
 

@@ -8,6 +8,8 @@ PyPI
 PyTorch
 TorchScript
 TorchDynamo
+tokenizer
+tokenizers
 ONNX
 GRU
 LSTM
@@ -74,6 +76,11 @@ pytest
 fx
 CMake
 nvcc
+ExecuTorch
+TensorRT
+Jetson
+glibc
+libtorch
 
 # Code identifiers used in prose
 str
@@ -166,6 +173,9 @@ prepopulate
 prepopulates
 prepopulated
 prepopulating
+predefine
+predefinition
+predefinitions
 errored
 stateful
 recurrent
@@ -250,6 +260,8 @@ deployable
 filesystem
 checksum
 checksums
+conda
+feedstock
 zip
 namespacing
 namespaced
@@ -277,6 +289,36 @@ ufunc
 namespaces
 functionalizes
 TopK
+Bazel
+Bzlmod
+booleans
+deleter
+dereferenced
+dereferencing
+discoverable
+endian
+Getter
+getter
+getters
+Getters
+inspectable
+lookups
+Maturin
+noncopyable
+nondefault
+resettable
+strided
+subgraphs
+submodule
+submodules
+toolchain
+tradeoff
+unhashable
+CPython
+Jetson
+Pixi
+glibc
 functionalization
 writeback
-strided
+warmup
+tokenization

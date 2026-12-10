@@ -18,7 +18,7 @@ import abc
 import hashlib
 import os
 import shutil
-from typing import Callable, Tuple, Any
+from typing import Tuple, Any
 
 import numpy as np
 import torch
@@ -26,8 +26,21 @@ import onnx
 import onnxruntime as ort
 
 from leapp.utils.logging import _get_logger
-from leapp.backends.module_builder import ModuleBuilder
-from leapp.warp_runtime import resolve_warp_runtime_library
+from leapp.leapp_graph.custom_operator_registry import setup_onnx_runtimes
+
+
+def _functional_copy_symbolic(graph, destination, source, non_blocking):
+    """Legacy ONNX equivalent of the functional copy emitted by PyTorch."""
+    from torch.onnx import symbolic_opset9
+
+    cast = symbolic_opset9.type_as(graph, source, destination)
+    return symbolic_opset9.expand_as(graph, cast, destination)
+
+
+# Registered here, not in the lazily imported ONNX backend, so that a legacy
+# torch.onnx.export of a LEAPP graph still lowers aten::copy after
+# "import leapp".
+torch.onnx.register_custom_op_symbolic("aten::copy", _functional_copy_symbolic, 9)
 
 
 class SimplifiedONNXProgram:
@@ -56,22 +69,6 @@ class SimplifiedONNXProgram:
         self._input_names = None
         self._output_metas = None
         self._active_provider = None
-
-    @staticmethod
-    def _load_warp_runtime(
-        session_options: ort.SessionOptions,
-        model_path: str,
-    ) -> None:
-        from leapp.leapp_graph.custom_operator_registry.warp_operator import (
-            onnx_model_contains_warp_runner,
-        )
-
-        model = onnx.load(model_path, load_external_data=False)
-        if not onnx_model_contains_warp_runner(model):
-            return
-
-        library_path = resolve_warp_runtime_library("onnx")
-        session_options.register_custom_ops_library(str(library_path))
 
     @staticmethod
     def _torch_dtype_to_numpy_dtype(dtype):
@@ -307,7 +304,9 @@ class SimplifiedONNXProgram:
             model_path = os.path.join(self._source_dir, self._source_filename)
             providers = self._get_providers()
             sess_options = ort.SessionOptions()
-            self._load_warp_runtime(sess_options, model_path)
+            setup_onnx_runtimes(
+                sess_options, onnx.load(model_path, load_external_data=False)
+            )
             # ORT_ENABLE_ALL can silently corrupt results for certain graph
             # patterns (e.g. Gemm chains produced by FX make_fx decomposition).
             # ORT_ENABLE_BASIC is safe and still applies constant folding.
@@ -387,6 +386,9 @@ def prepare_tensors_for_export(tensors):
 
 
 class ExportBackend(abc.ABC):
+    # Whether the saved model accepts the sizes declared by variable axes.
+    supports_variable_shapes = True
+
     def __init__(self, node_context, backend_params=None):
         self.node_context = node_context
         if backend_params is None:
@@ -394,14 +396,15 @@ class ExportBackend(abc.ABC):
         else:
             self.backend_params = backend_params
 
-        self.module_builder = ModuleBuilder(node_context)
-
         self.compiled_model = None
         self.compiled_module = None
         self.runtime_device = None
 
-    def override_module_builder(self, module_builder: Callable):
-        self.module_builder = module_builder
+    def export_kwargs(self):
+        """Keyword arguments this backend passes to ``torch.export.export``."""
+        if "strict" in self.backend_params:
+            return {"strict": self.backend_params["strict"]}
+        return {}
 
     def _verify_model_location_and_get_hash(self, model_path):
         if not os.path.exists(model_path):
@@ -445,7 +448,7 @@ class ExportBackend(abc.ABC):
         return {}
 
     @abc.abstractmethod
-    def compile(self, m: torch.nn.Module = None) -> Any:
+    def compile(self, m: torch.nn.Module) -> Any:
         """
         Compiles the model.
 
@@ -564,6 +567,13 @@ class NoneExportBackend(ExportBackend):
             self._load_onnx(model_path, sha256sum)
         elif model_type == "jit":
             self._load_torchscript(model_path, sha256sum)
+        elif model_type == "trt":
+            from leapp.backends.tensorrt_backend import TensorRTBackend
+
+            backend = TensorRTBackend(self.node_context, self.backend_params)
+            backend.load(model_path, sha256sum)
+            self.compiled_model = backend.compiled_model
+            self.runtime_device = backend.runtime_device
         else:
             _get_logger().fatal(
                 f"Unsupported model type: {model_type}", error_type=ValueError
@@ -585,7 +595,7 @@ class NoneExportBackend(ExportBackend):
             return "cpp"
         elif suffix == "py":
             return "py"
-        elif suffix == "engine" or suffix == "plan":
+        elif suffix in ("engine", "plan", "trt"):
             return "trt"
         else:
             _get_logger().fatal(

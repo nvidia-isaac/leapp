@@ -47,6 +47,15 @@ class TracedData(ABC):
         self._value = value
         bind_proxy(self, name, context, proxy)
 
+    @classmethod
+    def __warp_function__(cls, func, types, args=(), kwargs=None):
+        """Dispatch Warp conversions of traced Torch tensors and NumPy arrays."""
+        from .warp import TracedWpArray
+
+        if TracedWpArray is None:
+            return NotImplemented
+        return TracedWpArray.__warp_function__(func, types, args, kwargs)
+
     # =========================================================================
     # Common Properties
     # =========================================================================

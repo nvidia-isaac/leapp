@@ -37,8 +37,11 @@ from leapp.utils.tensor_description import (
 # Importing registers the ``leapp::warp_runner`` custom op (import side effect)
 # and exposes ``get_op``/``QUALIFIED_NAME`` used when emitting segment nodes.
 from leapp.leapp_graph.custom_operator_registry import warp_operator
+from leapp.leapp_graph.custom_operator_registry.warp_operator.bundle import (
+    iter_warp_runner_nodes,
+)
 import collections
-from dataclasses import replace
+from leapp.utils.shape_contracts import has_variable_inputs, merge_alias_axis_lengths
 
 if TYPE_CHECKING:
     from leapp.leapp_graph.datatypes.warp import WarpSegment
@@ -53,6 +56,8 @@ class _LeappFXGraph(fx.Graph):
         super().__init__()
         self.recording = True
         self.requires_functionalization = False
+        # per user input, the dimensions functionalization fixed to one size
+        self.fixed_input_dimensions = []
 
     def create_node(self, *args, **kwargs):
         warp_backend = get_warp_backend()
@@ -103,8 +108,8 @@ class TracedTensorNode(LeappNode):
         # State tensor tracking: name -> {"input": TracedTensor, "output": TracedTensor | None}
         self._state_tensors: dict[str, dict] = {}
 
-        # Buffer tracker for auto-detecting stateful buffers (set by annotate.module())
-        self._buffer_tracker = None
+        # Buffer trackers for modules annotated on this node.
+        self._buffer_trackers = []
         self._next_buffer_idx = 0
 
     def add_input(self, input_name, raw_input_name, input_value, semantics=None):
@@ -289,9 +294,13 @@ class TracedTensorNode(LeappNode):
         # Auto-collect buffer mutations before merging state outputs.
         # collect() may remove non-mutated buffers from _state_tensors and
         # bake them as constants, so it must run before get_state_outputs().
-        if self._buffer_tracker is not None and not self._buffer_tracker._collected:
-            self._buffer_tracker.collect()
-            self._buffer_tracker.restore()
+        trackers = [
+            tracker for tracker in self._buffer_trackers if not tracker._collected
+        ]
+        for tracker in trackers:
+            tracker.collect()
+        for tracker in trackers:
+            tracker.restore()
 
         # Merge state outputs into the tensor dict before processing
         state_outputs = self.get_state_outputs()
@@ -604,20 +613,29 @@ class TracedTensorNode(LeappNode):
         )
         adoptable = getattr(data, "output_port", None) is None and not foreign_active
         declared = self.find_declared_alias(data) if adoptable else None
+        if declared is None and adoptable:
+            candidate = self._layout_index.get(layout_key(data))
+            if (
+                candidate is not None
+                and candidate is data
+                and candidate.name != name
+                and candidate.proxy.node.op == "placeholder"
+            ):
+                declared = candidate
         if declared is not None:
             _get_logger().info(
                 f"Input '{name}' for node '{self.name}' shares memory with declared "
                 f"input '{declared.name}'. Both names describe one graph value, so "
                 f"'{declared.name}' will be the only port in the exported node interface."
             )
-            # Adoption skips add_input, which is where semantics are normally
-            # attached, so remember the alias and preserve any semantics the
-            # surviving port does not already have.
+            # Adoption skips add_input; merge its length constraints into the
+            # surviving port and retain checks for every declared alias.
             surviving = self.get_io_description_by_name(declared.name, self.inputs)
             if name not in surviving.aliases:
                 surviving.aliases.append(name)
-            if semantics is not None and surviving.semantics is None:
-                surviving.init_semantics(replace(semantics, name=None))
+            merge_alias_axis_lengths(surviving, semantics, name)
+            self._index_declared_ports([surviving], is_input=True)
+            self._record_semantics([surviving], semantics, "inputs")
             if isinstance(data, TracedData):
                 # Rebind the object the caller holds rather than returning a new
                 # carrier. A buffer promoted in place stays the same object on
@@ -720,6 +738,8 @@ class TracedTensorNode(LeappNode):
         for node in self.graph.nodes:
             node.meta.pop(STORAGE_LAYOUT_META_KEY, None)
         self.graph.recording = False
+        for desc in self.inputs:
+            desc.write_fixed_dimensions = set()
         if self.graph.requires_functionalization:
             self._validate_mutated_input_layouts()
             # A write through a view can affect an output without an explicit
@@ -730,11 +750,23 @@ class TracedTensorNode(LeappNode):
             self.graph.output(
                 output_nodes[0] if len(output_nodes) == 1 else tuple(output_nodes)
             )
+
+            dynamic_shapes = (
+                tuple(
+                    {i: torch.export.Dim.AUTO for i in range(len(desc.shape))}
+                    for desc in self.inputs
+                )
+                if has_variable_inputs(self)
+                else None
+            )
             self.tracer.root = functionalize_graph(
                 self.graph,
                 self.tracer.root,
                 [to_export_torch_tensor(desc.value) for desc in self.inputs],
+                dynamic_shapes=dynamic_shapes,
             )
+            for desc, fixed in zip(self.inputs, self.graph.fixed_input_dimensions):
+                desc.write_fixed_dimensions = fixed
             output_node = next(n for n in self.graph.nodes if n.op == "output")
             output_nodes = list(output_node.all_input_nodes)
 
@@ -744,7 +776,7 @@ class TracedTensorNode(LeappNode):
         )
 
         # After pruning, record which Warp-segment outputs survived (are actually
-        # used) as a binary mask on the segment marker node's metadata.
+        # used) as a binary mask in each runner's runtime_metadata argument.
         self._stamp_warp_used_output_masks()
 
         # Check if graph already has an output node
@@ -839,7 +871,7 @@ class TracedTensorNode(LeappNode):
                         f"could not find input description for placeholder '{node.target}'"
                     )
                     continue
-                trimmed_inputs.add(input_description.name_str)
+                trimmed_inputs.update(input_description.declared_names)
 
             if len(node.users) == 0:
                 self.graph.erase_node(node)
@@ -865,10 +897,7 @@ class TracedTensorNode(LeappNode):
         runner's serialized output specs and positional getitems remain its
         contract, so derive masks from those rather than stale segment proxies.
         """
-        op = warp_operator.get_op()
-        for node in self.graph.nodes:
-            if node.op != "call_function" or node.target not in (op, op.default):
-                continue
+        for node in iter_warp_runner_nodes(self.graph):
             metadata = warp_operator.decode_runtime_metadata(node.args[1])
             outputs = metadata["outputs"]
             used = set()
@@ -951,19 +980,19 @@ class TracedTensorNode(LeappNode):
     def get_state_outputs(self) -> dict[str, TracedTensor]:
         """Get state outputs using the original state names.
 
-        Only states explicitly updated via update_state() become feedback outputs.
-        States declared without an update are treated as regular inputs.
+        Every declared state must have an explicit update before finalization.
         """
         inactive_states = [
             name for name, info in self._state_tensors.items() if info["output"] is None
         ]
         if inactive_states:
-            _get_logger().warning(
-                f"State tensors {inactive_states} in node '{self.name}' were not updated via "
-                "update_state(). They will be treated as regular inputs and will not create feedback outputs."
+            _get_logger().fatal(
+                f"State tensors {inactive_states} in node '{self.name}' have no update. "
+                "Call annotate.update_state() for every declared state before "
+                "annotate.output_tensors(). For ordinary inputs, use "
+                "annotate.input_tensors().",
+                error_type=ValueError,
             )
-            for name in inactive_states:
-                self._state_tensors.pop(name, None)
 
         result = {}
         for name, state_info in self._state_tensors.items():

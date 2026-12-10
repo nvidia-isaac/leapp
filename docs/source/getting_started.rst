@@ -9,9 +9,7 @@ Installation
 
    pip install leapp
 
-LEAPP requires Python 3.10+ and PyTorch 2.7.0+. Graph visualization requires
-Python 3.11+; on Python 3.10, LEAPP warns and skips PNG generation while
-completing the rest of the export. The full dependency list is in
+LEAPP requires Python 3.11+ and PyTorch 2.7.0+. The full dependency list is in
 `pyproject.toml <https://github.com/nvidia-isaac/leapp/blob/develop/pyproject.toml>`_.
 
 .. note::
@@ -190,8 +188,8 @@ artifacts and the metadata needed to wire them together.
       :class-card: sd-rounded-3
 
       ``control.onnx`` contains preprocessing, policy weights and inference,
-      and action processing. Other export formats include TorchScript and
-      ExportedProgram (``.pt2``).
+      and action processing. Other export formats include TorchScript,
+      ExportedProgram (``.pt2``) and ExecuTorch (``.pte``).
 
    .. grid-item-card:: Pipeline specification
       :class-card: sd-rounded-3
@@ -219,12 +217,14 @@ Try it yourself
 2. Open the generated ``sample_pipeline/`` directory.
 3. Inspect the files to see your exported pipeline.
 
+Next, deploy this same bundle from Python, C++, or Rust with
+:doc:`runtime/getting_started`.
+
 Graph visualization
 -------------------
 
-On Python 3.11+, LEAPP writes a PNG graph visualization showing exported
-nodes, graph inputs and outputs, and data-flow connections between nodes.
-Python 3.10 warns and skips this artifact. Use it to verify that LEAPP
+LEAPP writes a PNG graph visualization showing exported nodes, graph inputs
+and outputs, and data-flow connections between nodes. Use it to verify that LEAPP
 captured the external inputs and final outputs you intended.
 
 .. image:: _static/images/getting_started_graph.png
@@ -262,3 +262,4 @@ Next steps
   runtime details in :doc:`generated_configs`.
 * Add recurrent state and feedback with :doc:`guides/graph`.
 * Browse the full :doc:`api/index`.
+* :ref:`Run this sample on GPU with TensorRT or CUDA <runtime-optimize-sample>`.

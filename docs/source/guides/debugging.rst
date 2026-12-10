@@ -39,7 +39,9 @@ that were captured as constants. ``max_cached_io`` limits the samples per node.
    leapp.compile_graph(validate=True, strict=True)
 
 Re-entry checks names, shapes, dtypes, and connectivity during tracing.
-Export validation checks the recorded values after compilation.
+Export validation checks the recorded values after compilation. It does not
+create new inputs or rerun decorated functions. For nodes with variable
+dimensions, see :ref:`variable-sizes-validation`.
 
 When validation fails
 ---------------------
@@ -76,6 +78,13 @@ tolerances, and error statistics.
 
    Diagnostic hints suggest possible causes; they do not establish that a
    difference is harmless.
+
+Variable shape warnings
+-----------------------
+
+Warnings about a size used by Python mean the computation may be fixed to the
+captured size. See :doc:`/semantics/variable_sizes` for supported size
+calculations and restrictions.
 
 Data-dependent shapes
 ---------------------
@@ -116,7 +125,7 @@ outputs. Check it for missing inputs or unexpected constants.
 Graph image
 -----------
 
-On Python 3.11+, ``compile_graph(visualize=True)`` also writes a PNG showing
+``compile_graph(visualize=True)`` also writes a PNG showing
 node connections, boundary tensors, and dtypes.
 
 Isolate the failure

@@ -17,6 +17,7 @@
 
 import os
 import site
+import sys
 import sysconfig
 import traceback
 from dataclasses import dataclass
@@ -97,16 +98,20 @@ def caller_identity_has_same_anchor(lhs, rhs) -> bool:
 def get_caller_stack_identity():
     """Return a normalized identity for the current annotation call site.
 
-    The closest non-LEAPP frame is treated as the stable annotation origin.
-    A short, filtered caller context is also recorded so LEAPP can warn when
-    outer orchestration changes without rejecting the re-entry outright.
+    The closest frame outside LEAPP and Warp's internals is treated as the
+    stable annotation origin. A short, filtered caller context is also
+    recorded so LEAPP can warn when outer orchestration changes without
+    rejecting the re-entry outright.
     """
     frames = []
-    for frame in traceback.extract_stack():
-        filename = _normalize_frame_path(frame.filename)
+    for frame, lineno in reversed(list(traceback.walk_stack(sys._getframe(1)))):
+        filename = _normalize_frame_path(frame.f_code.co_filename)
         if filename and filename.startswith(_LEAPP_PKG_DIR):
             continue
-        frames.append(CallerFrame(filename, frame.lineno, frame.name))
+        package = frame.f_globals.get("__package__") or ""
+        if package == "warp._src" or package.startswith("warp._src."):
+            continue
+        frames.append(CallerFrame(filename, lineno, frame.f_code.co_name))
 
     if not frames:
         return CallerIdentity(CallerFrame("<unknown>", -1, "<unknown>"))
@@ -117,6 +122,17 @@ def get_caller_stack_identity():
         frame for frame in closest_first[1:] if _is_context_relevant_frame(frame)
     )[:2]
     return CallerIdentity(anchor=anchor, context=context)
+
+
+def get_caller_location() -> str:
+    """Return ``file:line`` of the closest frame outside LEAPP."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        filename = _normalize_frame_path(frame.f_code.co_filename)
+        if filename and not filename.startswith(_LEAPP_PKG_DIR):
+            return f"{filename}:{frame.f_lineno}"
+        frame = frame.f_back
+    return "<unknown>"
 
 
 def format_caller_identity(identity):
