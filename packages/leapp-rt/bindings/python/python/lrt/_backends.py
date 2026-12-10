@@ -64,6 +64,9 @@ def configure(bundle=None, cuda=False):
     """
     defaults, problems, preload = _discover()
     used = set(BACKENDS.values()) if bundle is None else _used(bundle)
+    if not os.environ.get("WARP_ROOT") and used & {"onnx", "nativert"}:
+        if warp_root := _warp_root(sys.prefix):
+            os.environ["WARP_ROOT"] = warp_root
     for backend in sorted(used & problems.keys()):
         raise RuntimeError(problems[backend])
     for name, value in defaults.items():
@@ -137,6 +140,21 @@ def _discover():
     if cudart := cuda_libs.get(f"cu{CUDA}/lib/libcudart.so.{CUDA}"):
         defaults["CUDA_ROOT"] = str(cudart.parent.parent)
     return defaults, problems, preload
+
+
+@cache
+def _warp_root(prefix):
+    # The native loader finds the SDK bundled in the interpreter's prefix,
+    # activated or not.
+    if (Path(prefix) / "lib/leapp/vendor/warp.so").is_file():
+        return None
+    # Look up the optional wheel without importing Warp or initializing CUDA.
+    warp = find_spec("warp")
+    if warp is not None:
+        for location in warp.submodule_search_locations or ():
+            if (Path(location) / "bin/warp.so").is_file():
+                return str(location)
+    return None
 
 
 @cache

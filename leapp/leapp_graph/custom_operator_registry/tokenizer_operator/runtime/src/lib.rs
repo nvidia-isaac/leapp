@@ -2,17 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Native tokenizer library shared by the ONNX Runtime and Torch adapters.
+#[cfg(feature = "standalone")]
 use std::{ffi::CString, panic::catch_unwind, ptr, sync::OnceLock};
 
+#[cfg(feature = "standalone")]
 use ort::{operator::OperatorDomain, AsPointer};
+#[cfg(feature = "standalone")]
 use ort_sys::{OrtApiBase, OrtErrorCode, OrtSessionOptions, OrtStatus};
 
 // ORT sessions borrow the operator domain. Keep one domain alive for the plugin's
 // lifetime, rather than leaking a domain per session. usize stores its address
 // without claiming that arbitrary ORT pointer operations are thread-safe.
+#[cfg(feature = "standalone")]
 static DOMAIN: OnceLock<Result<usize, String>> = OnceLock::new();
+#[cfg(feature = "standalone")]
 static API_ADDRESS: OnceLock<usize> = OnceLock::new();
 
+#[cfg(feature = "standalone")]
 #[no_mangle]
 /// Register LEAPP text operators with an ONNX Runtime host.
 ///
@@ -64,8 +70,8 @@ pub unsafe extern "system" fn RegisterCustomOps(
     }
 }
 
-/// Shared tokenizer engine, ONNX adapter, and ownership-safe C ABI for Torch.
-mod engine {
+/// Shared tokenizer engine and ONNX kernel.
+pub(crate) mod engine {
     use ort::{
         operator::{
             BoxedKernel, ComputeContext, KernelContext, Operator, OperatorInput, OperatorOutput,
@@ -74,16 +80,19 @@ mod engine {
         Error, Result,
     };
     use std::{
-        cell::RefCell,
         collections::HashMap,
-        ffi::{c_char, CString},
         panic::{catch_unwind, AssertUnwindSafe},
-        ptr,
         sync::{Arc, Mutex, OnceLock},
     };
     use tokenizers::{Encoding, Tokenizer};
 
-    fn tokenizer(json: &[u8]) -> std::result::Result<Arc<Tokenizer>, String> {
+    // ORT calls kernels through non-unwinding C callbacks, where a panic would abort.
+    fn guarded<T>(function: impl FnOnce() -> Result<T>) -> Result<T> {
+        catch_unwind(AssertUnwindSafe(function))
+            .unwrap_or_else(|_| Err(Error::new("panic in native tokenizer")))
+    }
+
+    pub(super) fn tokenizer(json: &[u8]) -> std::result::Result<Arc<Tokenizer>, String> {
         static CACHE: OnceLock<Mutex<HashMap<Vec<u8>, Arc<Tokenizer>>>> = OnceLock::new();
         let cache = CACHE.get_or_init(Mutex::default);
         if let Some(item) = cache.lock().map_err(|e| e.to_string())?.get(json) {
@@ -97,7 +106,7 @@ mod engine {
         Ok(Arc::clone(cache.entry(json.to_vec()).or_insert(parsed)))
     }
 
-    fn field(encoded: &[Encoding], index: usize) -> impl Iterator<Item = i64> + '_ {
+    pub(super) fn field(encoded: &[Encoding], index: usize) -> impl Iterator<Item = i64> + '_ {
         encoded
             .iter()
             .flat_map(move |row| match index {
@@ -138,6 +147,9 @@ mod engine {
                     .map_err(|e| e.to_string())
             })
             .collect::<std::result::Result<Vec<_>, String>>()?;
+        // Batches hold one string. Parallel encoding would start rayon's global
+        // pool, one thread per CPU, in each statically linked copy.
+        tokenizers::utils::parallelism::set_parallelism(false);
         let encoded = tokenizer
             .encode_batch(texts, special)
             .map_err(|e| e.to_string())?;
@@ -175,7 +187,7 @@ mod engine {
                 .ok_or_else(|| Error::new("missing tokenizer_json"))?;
             let tokenizer = tokenizer(json.as_bytes()).map_err(Error::new)?;
             let special = context.get::<i64>("add_special_tokens").unwrap_or(1) != 0;
-            Ok(Box::new(move |context: &ComputeContext| {
+            let kernel = move |context: &ComputeContext| {
                 let input = context
                     .input(0)?
                     .ok_or_else(|| Error::new("missing UTF-8 bytes"))?;
@@ -199,9 +211,22 @@ mod engine {
                     }
                 }
                 Ok(())
+            };
+            Ok(Box::new(move |context: &ComputeContext| {
+                guarded(|| kernel(context))
             }))
         }
     }
+}
+#[cfg(feature = "standalone")]
+mod ffi {
+    use super::engine::{encode, field, tokenizer};
+    use std::{
+        cell::RefCell,
+        ffi::{c_char, CString},
+        panic::{catch_unwind, AssertUnwindSafe},
+        ptr,
+    };
 
     thread_local! { static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default()); }
     fn ffi<T>(function: impl FnOnce() -> std::result::Result<T, String>) -> Option<T> {

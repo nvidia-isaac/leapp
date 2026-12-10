@@ -387,6 +387,9 @@ assert ctypes.CDLL(str(path)).load() == 1
         plugins.mkdir(parents=True)
         sdk.mkdir(parents=True)
         ort = str(sdk / "lib/libonnxruntime.so")
+        warp = prefix / "warp"
+        write(warp / "bin/warp.so")
+        write(prefix / "lib/leapp/vendor/warp.so")
         for overrides, expected in (
             (
                 {},
@@ -404,7 +407,15 @@ assert ctypes.CDLL(str(path)).load() == 1
                 {"ORT_DYLIB_PATH": ort},
             ),
             ({"LEAPP_NATIVE_BACKENDS": "/explicit/plugins"}, {}),
-            ({"ORT_DYLIB_PATH": "/explicit/ort"}, {}),
+            (
+                {"CONDA_PREFIX": str(prefix)},
+                {
+                    "LEAPP_NATIVE_BACKENDS": str(plugins),
+                    "ORT_DYLIB_PATH": ort,
+                    "CUDA_ROOT": str(sdk),
+                },
+            ),
+            ({"ORT_DYLIB_PATH": "/explicit/ort", "WARP_ROOT": "/explicit/warp"}, {}),
         ):
             with (
                 self.subTest(overrides=overrides),
@@ -412,7 +423,20 @@ assert ctypes.CDLL(str(path)).load() == 1
             ):
                 backends._discover.cache_clear()
                 backends.configure(bundle("onnx"), cuda=True)
+                # The prefix bundles Warp, so the native loader resolves it.
                 self.assertEqual(dict(os.environ), {**expected, **overrides})
+
+        # Without a bundled SDK the Warp wheel applies, activated or not, and
+        # an empty WARP_ROOT counts as unset.
+        (prefix / "lib/leapp/vendor/warp.so").unlink()
+        backends._warp_root.cache_clear()
+        for overrides in ({}, {"CONDA_PREFIX": str(prefix)}, {"WARP_ROOT": ""}):
+            with (
+                self.subTest(overrides=overrides),
+                patch.dict(os.environ, overrides, clear=True),
+            ):
+                backends.configure(bundle("onnx"), cuda=True)
+                self.assertEqual(os.environ["WARP_ROOT"], str(warp))
 
     def test_conda_json_notice_comes_from_owning_package(self):
         from payloads import triton_json_notices
@@ -481,6 +505,13 @@ assert ctypes.CDLL(str(path)).load() == 1
         recipes = root / "recipes"
         recipe = yaml.safe_load((recipes / f"{name}.yaml").read_text())
         self.assertIn("MIT AND (BSD-2-Clause OR BSL-1.0)", recipe["context"]["license"])
+        # Only the backend links the tokenizer and its BSD-2-Clause Oniguruma code.
+        import payloads
+
+        self.assertNotIn("AND BSD-2-Clause AND", recipe["context"]["license"])
+        self.assertIn(
+            "AND BSD-2-Clause AND", payloads.component_license("leapp-backend-nativert")
+        )
         with tarfile.open(recipes / f"{name}.tar") as archive:
             contents = [
                 archive.extractfile(entry).read().decode()

@@ -9,7 +9,13 @@ Bindings
 --------
 
 Each binding compiles the Rust core into itself, so every build below needs
-Rust 1.88+. Build only the interface you use.
+Rust 1.88+ and a C++17 compiler for the built-in Warp operator. The core also
+needs the ONNX Runtime C API header: by default the build downloads a
+checksum-pinned copy with CMake 3.22+, so ``cmake`` must be on ``PATH`` and
+GitHub reachable. pip installs CMake for an isolated build. For an offline
+build, set ``ORT_INCLUDE_DIR`` to a directory containing
+``onnxruntime_c_api.h`` from ONNX Runtime 1.18 or newer; the C++ build also
+accepts ``-DORT_INCLUDE_DIR``. Build only the interface you use.
 
 .. tab-set::
 

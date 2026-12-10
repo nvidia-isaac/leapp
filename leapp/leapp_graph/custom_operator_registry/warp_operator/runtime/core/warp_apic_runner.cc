@@ -3,14 +3,13 @@
 
 #include "warp_apic_runner.h"
 
+#include "sdk.h"
 #include "wrpb_archive.h"
 
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <stdexcept>
-
-#include "warp.h"
 
 namespace leapp::warp_runtime {
 namespace {
@@ -34,7 +33,20 @@ class ScopedCudaContext {
 // default matches the Warp the runtime links; LEAPP_WARP_INCLUDE_DIR overrides it.
 const char* WarpIncludeDir() {
     const char* override_dir = std::getenv("LEAPP_WARP_INCLUDE_DIR");
-    return override_dir != nullptr && override_dir[0] != '\0' ? override_dir : LEAPP_WARP_INCLUDE_DIR;
+    if (override_dir && *override_dir) return override_dir;
+#ifdef LEAPP_WARP_BUILTIN
+    static const std::string headers = [] {
+        if (const char* root = NonEmptyEnv("WARP_ROOT"))
+            return (std::filesystem::path(root) / "native").string();
+        Dl_info info{};
+        if (dladdr(SdkSymbol<void*>(WarpLibrary(), "wp_init"), &info) && info.dli_fname)
+            return (std::filesystem::path(info.dli_fname).parent_path().parent_path() / "native").string();
+        return std::string();
+    }();
+    return headers.empty() ? nullptr : headers.c_str();
+#else
+    return LEAPP_WARP_INCLUDE_DIR;
+#endif
 }
 
 std::string WarpErrorString() {
@@ -81,11 +93,17 @@ WarpApicRunner::~WarpApicRunner() {
     }
 }
 
-void WarpApicRunner::EnsureCudaInitialized() {
+void* WarpApicRunner::CudaContext() {
     static std::once_flag init_once;
     static void* cached_context = nullptr;
     std::call_once(init_once, []() {
-        if (wp_init(nullptr) != 0) {
+#ifdef LEAPP_WARP_BUILTIN
+        // Cleanup must not discover a missing entry point in a noexcept destructor.
+        for (const char* name : {"wp_apic_destroy_graph", "wp_cuda_event_synchronize", "wp_cuda_event_destroy"})
+            SdkSymbol<void*>(WarpLibrary(), name);
+#endif
+        // Python Warp may share this library. Initializing it again would reset its CUDA state.
+        if (!wp_cuda_driver_is_initialized() && wp_init(nullptr) != 0) {
             throw std::runtime_error("Failed to initialize Warp: " + WarpErrorString());
         }
         if (!wp_is_cuda_enabled() || wp_cuda_device_get_count() == 0) {
@@ -96,7 +114,7 @@ void WarpApicRunner::EnsureCudaInitialized() {
             throw std::runtime_error("Failed to get CUDA primary context: " + WarpErrorString());
         }
     });
-    cuda_context_ = cached_context;
+    return cached_context;
 }
 
 void WarpApicRunner::LoadOnce(const std::uint8_t* bundle_data, std::size_t bundle_size) {
@@ -104,7 +122,7 @@ void WarpApicRunner::LoadOnce(const std::uint8_t* bundle_data, std::size_t bundl
         if (bundle_data == nullptr || bundle_size == 0) {
             throw std::runtime_error("Warp APIC bundle input is empty");
         }
-        EnsureCudaInitialized();
+        cuda_context_ = CudaContext();
         const ScopedCudaContext context(cuda_context_);
         // Warp caches code it recompiles from retained source beside the
         // .wrp file, so a persistent extraction lets later sessions reuse it.

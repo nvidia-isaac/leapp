@@ -264,10 +264,12 @@ def main():
                     args.engine,
                     inspect_provider,
                 )
-        for backend in ["onnx", "nativert"]:
+        for backend in sorted(set(args.backends) & {"onnx", "nativert"}):
             if list(
                 (prefix / "conda-meta").glob(
-                    f"leapp-warp-{args.engine}-{backend}-*.json"
+                    "leapp-libs-warp-*.json"
+                    if args.engine == "native"
+                    else f"leapp-warp-triton-{backend}-*.json"
                 )
             ):
                 check_installation.execute_warp(backend, args.engine, inspect)

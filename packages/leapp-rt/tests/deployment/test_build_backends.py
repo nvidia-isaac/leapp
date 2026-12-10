@@ -185,10 +185,17 @@ class BackendBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "--source-dir.*matching"):
             builder.runtime_source(self.root / "missing")
 
-    def test_missing_cmake_reports_the_required_tool(self):
+    def test_missing_build_tool_reports_the_required_tool(self):
         with patch.object(builder.shutil, "which", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "CMake 3.24"):
                 builder.build_backends(["torchscript"], self.source)
+        # Only the PT2 plugin compiles Rust.
+        tools = {"cmake": "cmake"}.get
+        with patch.object(builder.shutil, "which", side_effect=tools):
+            with patch.object(builder.subprocess, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "Cargo is required"):
+                    builder.build_backends(["nativert"], self.source)
+                run.assert_not_called()
 
     def test_torchscript_does_not_require_pytorch_sources(self):
         def install(source, build, prefix, options, jobs):

@@ -295,6 +295,23 @@ do not add a blanket Linux build gate. Windows builds require
 `LEAPP_WARP_IMPORT_LIBRARY` because the `warp-lang` wheel does not ship
 `warp.lib`.
 
+The Warp `core/` and `onnx/` sources and the tokenizer crate are also
+compiled into `packages/leapp-rt` (through symlinks under
+`packages/leapp-rt/src/operators/`) and into its NativeRT plugin, so changes
+here ship in the runtime too. Under `LEAPP_WARP_BUILTIN` they must build
+without CUDA or Warp headers, reaching Warp and CUDA only through the symbols
+in `core/sdk.h`. The NativeRT plugin links the tokenizer's C ABI, which the
+crate's `standalone` feature provides. The built-in ONNX op reports
+`OrtCustomOp` version 19, so it needs ONNX Runtime 1.18+ headers. The
+tokenizer `Cargo.lock` must lock a subset of the crates in
+`packages/leapp-rt/Cargo.lock`, which drives the runtime's license notices;
+`packages/leapp-rt/packaging/licenses.py --check` enforces this. Run the
+leapp-rt checks in `packages/leapp-rt/AGENTS.md` after changing these
+sources. Both builds read `ORT_INCLUDE_DIR`, and it takes precedence over
+`LEAPP_ONNXRUNTIME_INCLUDE_DIR`: exporting the runtime's pinned headers
+also retargets the exporter's Warp adapter, so set it only for the
+runtime build.
+
 Commits must be DCO signed (`git commit -s`). See `CONTRIBUTING.md`.
 
 ExecuTorch runtime versions and required delegates belong in YAML

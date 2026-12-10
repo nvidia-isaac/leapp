@@ -71,12 +71,14 @@ The manager packs them into their ``uint8`` ports and rejects inputs longer
 than their declared UTF-8 capacity. Outputs are tensors.
 ``set_input_value()`` also accepts strings. For string ports,
 ``get_mock_input()`` returns packed tensors representing empty strings, and
-``reset()`` clears the input buffers. Tokenizer nodes need the
-:ref:`native tokenizer operator <string-tokenizer-operator>` on the deployment
-machine.
+``reset()`` clears the input buffers. With ``InferenceManager``, tokenizer nodes
+need the :ref:`native tokenizer libraries <string-tokenizer-operator>` built on
+the deployment machine.
 
 With ``leapp-rt``, use :ref:`pack_string <api-lrt-pack-string>` to prepare each
-scalar string input before passing its tensor to the session.
+scalar string input before passing its tensor to the session. The runtime's
+native engine includes the tokenizer operator for ONNX and PT2, so nothing needs
+to be built.
 
 .. _string-tokenizer-operator:
 
@@ -89,10 +91,11 @@ operator instead: ``com.leapp.text::HfTokenizerUtf8`` in ONNX and
 ``leapp_text::tokenize`` in PT2. It runs the Hugging Face ``tokenizers`` library
 with the tokenizer configuration stored in the model.
 
-LEAPP ships the operator's source, not its libraries. ``compile_graph()`` needs
-them to validate a tokenizer node, and ``InferenceManager`` needs them to replay
-one. Build them on each machine that does either, in the Python environment
-that runs LEAPP:
+The exporter ships the operator's source, not its libraries. ``compile_graph()``
+needs them to validate a tokenizer node, and ``InferenceManager`` needs them to
+replay one. Build them on each machine that does either, in the Python
+environment that runs LEAPP. Deployments with the ``leapp-rt`` native engine
+need no separate build.
 
 .. code-block:: bash
 

@@ -101,7 +101,10 @@ def main():
                 "-cuda" if engine == "triton" and name == "onnx" and args.cuda else ""
             )
             selected.append(f"leapp-{kind}-{name}{variant}")
-        selected += [f"leapp-warp-{engine}-{name}" for name in args.warp]
+        if engine == "native" and args.warp:
+            selected.append("leapp-libs-warp")
+        elif engine == "triton":
+            selected += [f"leapp-warp-triton-{name}" for name in args.warp]
     if "triton" in args.engines:
         selected.append("leapp-libs-triton")
     if args.cuda:

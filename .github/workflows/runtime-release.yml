@@ -139,3 +139,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$RELEASE_TAG" distributions/*.crate distributions/*.tar.gz distributions/*.whl --clobber
+      - name: Attach the Bazel module source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          archive="$RUNNER_TEMP/leapp_rt-bazel-${RELEASE_TAG#runtime-v}.tar.gz"
+          bash .github/scripts/runtime-bazel-archive.sh "$archive"
+          gh release upload "$RELEASE_TAG" "$archive" --clobber

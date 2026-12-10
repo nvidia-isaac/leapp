@@ -174,9 +174,32 @@ See :doc:`installation`.
 Runtime deployment
 ==================
 
-Build adapters against the ONNX Runtime and LibTorch versions used for deployment.
-Keep Warp export and runtime releases aligned and expose Warp's ``bin/`` directory
-to the loader. Embedded Warp execution requires CUDA device 0, even for CPU model
-placement. Warm each model serially before concurrent use. These adapters do not
-support Warp operators in TorchScript artifacts. Invalid installed adapters fail
-loading even for ordinary models using the same backend.
+Keep the Warp release used for export and for replay aligned. Embedded Warp
+execution requires CUDA device 0, even for CPU model placement. Warm each model
+serially before concurrent use. Warp operators are not supported in TorchScript
+artifacts.
+
+**LEAPP runtime, native engine.** Native ONNX and PT2 include the Warp operator,
+so there is no adapter to build. Replay needs only the Warp SDK and the NVIDIA
+driver; CUDA work goes through Warp itself, so no separate CUDA runtime library
+is required. The runtime looks for ``warp.so`` in this order:
+
+#. ``$WARP_ROOT/bin/warp.so``. When ``WARP_ROOT`` is set, no other location is
+   tried.
+#. ``lib/leapp/vendor/warp.so`` in the environment where the runtime is
+   installed, then under ``$CONDA_PREFIX``: the SDK bundled by a channel built
+   with ``build-runtime --warp`` (see :ref:`manual-build-warp`).
+#. ``warp.so`` on the loader's search path.
+
+The Python runtime sets ``WARP_ROOT`` to an installed ``warp-lang`` package when
+no bundled SDK exists, so ``pip install warp-lang`` or conda-forge's
+``warp-lang`` is enough. C++ and Rust applications set ``WARP_ROOT`` themselves,
+for example to ``site-packages/warp``. To recompile retained CUDA source, Warp
+reads headers from ``LEAPP_WARP_INCLUDE_DIR``, else ``$WARP_ROOT/native``, else
+the ``native/`` directory next to the one holding the loaded ``warp.so``.
+
+**Triton engine and** ``InferenceManager``. These load the separately built
+adapters. Build them with ``leapp-build-operators warp`` against the ONNX Runtime
+and LibTorch versions used for deployment, and expose Warp's ``bin/`` directory
+to the loader. With Triton, an invalid installed adapter fails loading even for
+ordinary models that use the same backend.

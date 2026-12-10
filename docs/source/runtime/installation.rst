@@ -149,8 +149,12 @@ and backend packages on the same release.
    .. tab-item:: Rust
       :sync: rust
 
-      Rust 1.88+ is required. Building the core needs no model-runtime or CUDA
-      SDK. Rust applications need **both** steps:
+      Rust 1.88+ and a C++17 compiler are required. Building the core needs no
+      model-runtime or CUDA SDK. It downloads the checksum-pinned ONNX Runtime
+      C API header with CMake 3.22+, so ``cmake`` must be on ``PATH`` and GitHub
+      reachable. For offline builds, set ``ORT_INCLUDE_DIR`` to a directory
+      containing ``onnxruntime_c_api.h`` from ONNX Runtime 1.18 or newer. Rust
+      applications need **both** steps:
 
       1. Add the crate. Cargo builds the core:
 
@@ -229,7 +233,8 @@ Use **one** of these sources, matching the method chosen above:
 
       ONNX on GPU uses the CUDA provider by default. For optional TensorRT
       acceleration, see :ref:`onnx-tensorrt-provider`.
-      Embedded Warp operators need Pixi or manual adapter installation.
+      For native Warp replay, install the matching ``warp-lang`` wheel. The
+      Python runtime discovers it automatically. Warp executes on CUDA device 0.
 
       The extras are discovered when a session opens and need neither Pixi
       activation nor ``LD_LIBRARY_PATH``. Explicit ``LEAPP_NATIVE_BACKENDS`` or
@@ -286,8 +291,12 @@ Use **one** of these sources, matching the method chosen above:
       Keep only the backends the bundle needs. C++ applications replace
       ``python`` and ``leapp-rt`` with ``libleapp-rt``; Rust applications list
       only the backends. Build ``trt`` engines with TensorRT 11, the version
-      ``leapp-backend-tensorrt`` installs. Packages for embedded Warp operators
-      are not published; build the adapters as described in
+      ``leapp-backend-tensorrt`` installs. For embedded Warp operators, add
+      conda-forge's ``warp-lang`` package matching the exporting Warp version,
+      with a ``cuda*`` build. The Python runtime discovers it automatically. C++
+      and Rust applications set ``WARP_ROOT`` to its package directory, for
+      example ``$CONDA_PREFIX/lib/python3.12/site-packages/warp``. Channels you
+      build yourself can vendor the SDK instead, as described in
       :ref:`manual-build-warp`.
 
    .. tab-item:: SDKs and CMake
@@ -296,7 +305,9 @@ Use **one** of these sources, matching the method chosen above:
       without Pixi, and CMake for the TensorRT engine plugin. Follow
       :doc:`build_individual_components` for the build commands. To package
       backends from your own SDKs, follow :doc:`build_with_scripts`. Plugin builds require
-      CMake 3.24+ and C++20. SDK headers and sources are build dependencies;
+      CMake 3.24+ and C++20. The PT2 plugin also builds the built-in tokenizer,
+      so it needs Rust 1.88+ with Cargo and access to crates.io, or a
+      pre-fetched Cargo cache. SDK headers and sources are build dependencies;
       deployment needs the resulting libraries and their shared dependencies.
 
       Set the backend directory before launching the application:

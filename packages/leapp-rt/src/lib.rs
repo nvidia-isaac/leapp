@@ -22,6 +22,12 @@ mod engines;
 mod error;
 mod session;
 mod text;
+// The exporter crate uses this source with its standalone plugin ABI enabled.
+#[allow(
+    unexpected_cfgs,
+    reason = "the standalone feature belongs to the exporter crate"
+)]
+mod tokenizer;
 
 pub use bundle::{Bundle, DataType, Metadata, MetadataValue, PortRef, PortSpec};
 pub use engines::memory::cuda::CudaStream;

@@ -81,14 +81,18 @@ TORCH_NOTICES = {
         TORCH_LICENSE + " AND MIT AND (BSD-2-Clause OR BSL-1.0)",
         NATIVERT_HEADERS,
     ),
+    # The backend also links the Rust tokenizer, including Oniguruma's C code.
+    "nativert-backend": (
+        TORCH_LICENSE + " AND MIT AND BSD-2-Clause AND (BSD-2-Clause OR BSL-1.0)",
+        NATIVERT_HEADERS,
+    ),
 }
 TORCH_COMPONENTS = {
     "leapp-backend-torchscript": "torch",
     "leapp-triton-torchscript": "triton-torchscript",
-    "leapp-backend-nativert": "nativert",
+    "leapp-backend-nativert": "nativert-backend",
     "leapp-triton-nativert": "nativert",
     "leapp-libs-nativert": "nativert",
-    "leapp-warp-native-nativert": "torch",
     "leapp-warp-triton-nativert": "torch",
 }
 
@@ -190,6 +194,8 @@ def licenses(path, sdk):
             if path.is_relative_to(root):
                 candidates += list(root.glob("LICENSE*"))
                 candidates += list(path.parent.glob("LICENSE*"))
+    if path.name == "warp.so":
+        candidates += list(path.parent.parent.glob("LICENSE*"))
     if sdk.get("onnx") and path.name.startswith("libonnxruntime"):
         parent = Path(sdk["onnx"]).parent
         candidates += list(parent.glob("LICENSE*"))
@@ -328,6 +334,32 @@ def prepare_payloads(work):
         + environment.get("LD_LIBRARY_PATH", "")
     )
     vendor_roots = []
+    warp = Path(sdk["warp"]) if sdk.get("warp") else None
+    header_digests = {}
+    if warp is None and sdk.get("warp_adapter"):
+        linked = libraries(Path(sdk["warp_adapter"]), environment)
+        warp = next((library for library in linked if library.name == "warp.so"), None)
+        if warp is None:
+            raise RuntimeError(
+                "Warp adapter does not link warp.so; supply its SDK root"
+            )
+    if warp is not None:
+        vendor_roots.append(warp)
+        warp_headers = warp.resolve().parent.parent / "native"
+        if not (warp_headers / "builtin.h").is_file():
+            raise RuntimeError(
+                f"Missing Warp SDK headers for kernel recompilation: {warp_headers}"
+            )
+        for header in sorted(warp_headers.rglob("*")):
+            if header.is_file() and header.suffix in {".h", ".hpp", ".inl", ".cuh"}:
+                dest = (
+                    stage
+                    / "leapp-libs-warp/lib/leapp/native"
+                    / header.relative_to(warp_headers)
+                )
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(header, dest)
+                header_digests[str(header.relative_to(warp_headers))] = digest(header)
     if sdk.get("triton"):
         vendor_roots.append(Path(sdk["triton"]) / "lib/libtritonserver.so")
     if sdk.get("cuda"):
@@ -530,6 +562,8 @@ def prepare_payloads(work):
             for r in rows
         ),
     }
+    if header_digests:
+        identity["warp_headers"] = header_digests
     build = f"h{hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]}_0"
     for name in components:
         if (
@@ -558,6 +592,8 @@ def prepare_payloads(work):
             or name == "leapp-libs-nativert"
         ):
             shutil.copy2(ROOT.parents[1] / "LICENSE", license_dir / "LEAPP-LICENSE")
+        if name in {"leapp-backend-nativert", "leapp-rt-cxx"}:
+            shutil.copy2(ROOT / "bindings/python/THIRD-PARTY-NOTICES.txt", license_dir)
         if not license_sources[name] and records[name]:
             raise RuntimeError(
                 f"Missing license files for {name}: {[r['source'] for r in records[name]]}"

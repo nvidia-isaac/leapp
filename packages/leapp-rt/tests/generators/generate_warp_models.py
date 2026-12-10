@@ -40,15 +40,44 @@ class WarpModel(torch.nn.Module):
         )
 
 
-def write_bundle(root, name, backend, model_path):
+class TokenizerWarpModel(WarpModel):
+    def __init__(self, archive, metadata):
+        super().__init__(archive, metadata)
+        from tokenizers import Tokenizer, models, pre_tokenizers
+
+        tokenizer = Tokenizer(
+            models.WordLevel(
+                {"[UNK]": 0, "unused": 1, "hello": 2, "world": 3}, unk_token="[UNK]"
+            )
+        )
+        tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+        self.configuration = tokenizer.to_str()
+
+    def forward(self, x, text):
+        from leapp.leapp_graph.datatypes.primitives.utf8 import unpack
+
+        value = unpack(text)
+        ids, _, _ = torch.ops.leapp_text.tokenize(
+            value.data, value.lengths, self.configuration, False
+        )
+        gain = ids.sum().to(torch.int32).expand(4)
+        return super().forward(x, gain)
+
+
+def write_bundle(root, name, backend, model_path, mixed=False):
     def port(name, dtype, shape):
         return {"name": name, "dtype": dtype, "shape": shape, "type": "tensor"}
 
+    second = (
+        {**port("text", "uint8", [1, 32]), "kind": "string"}
+        if mixed
+        else port("gain", "int32", [4])
+    )
     bundle = {
         "system information": {"leapp config version": "1.3"},
         "models": {
             "model": {
-                "inputs": [port("x", "float32", [4, 3]), port("gain", "int32", [4])],
+                "inputs": [port("x", "float32", [4, 3]), second],
                 "outputs": [port("result", "float32", [4, 3])],
                 "parameters": {"backend": backend, "model_path": str(model_path)},
             }
@@ -56,7 +85,7 @@ def write_bundle(root, name, backend, model_path):
         "pipeline": {
             "data_flow": {},
             "feedback_flow": {},
-            "inputs": {"model": ["x", "gain"]},
+            "inputs": {"model": ["x", second["name"]]},
             "outputs": {"model": ["result"]},
             "configs": {},
         },
@@ -64,7 +93,7 @@ def write_bundle(root, name, backend, model_path):
     (root / f"{name}.yaml").write_text(json.dumps(bundle))
 
 
-def generate(root):
+def generate(root, mixed=False):
     root.mkdir(parents=True, exist_ok=True)
     wp.init()
     x = wp.zeros(4, dtype=wp.vec3, device="cuda:0")
@@ -99,25 +128,33 @@ def generate(root):
             torch.zeros((4, 3), device=device),
             torch.ones(4, dtype=torch.int32, device=device),
         )
-        program = torch.export.export(WarpModel(archive, metadata).to(device), args)
-        name = f"warp_pt2_{device}"
+        model_type = TokenizerWarpModel if mixed else WarpModel
+        if mixed:
+            args = (args[0], torch.zeros((1, 32), dtype=torch.uint8, device=device))
+        program = torch.export.export(model_type(archive, metadata).to(device), args)
+        prefix = "tokenizer_warp" if mixed else "warp"
+        name = f"{prefix}_pt2_{device}"
         torch.export.save(program, root / f"{name}.pt2")
-        write_bundle(root, name, "pt2", f"{name}.pt2")
+        write_bundle(root, name, "pt2", f"{name}.pt2", mixed)
         if device == "cpu":
             torch.onnx.export(
                 program,
                 args,
-                root / "warp.onnx",
-                input_names=["x", "gain"],
+                root / f"{prefix}.onnx",
+                input_names=["x", "text" if mixed else "gain"],
                 output_names=["result"],
                 opset_version=18,
                 dynamo=True,
                 external_data=False,
             )
-            write_bundle(root, "warp_onnx", "onnx", "warp.onnx")
+            write_bundle(root, f"{prefix}_onnx", "onnx", f"{prefix}.onnx", mixed)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
-    generate(parser.parse_args().output)
+    parser.add_argument("--with-tokenizer", action="store_true")
+    args = parser.parse_args()
+    generate(args.output)
+    if args.with_tokenizer:
+        generate(args.output, mixed=True)

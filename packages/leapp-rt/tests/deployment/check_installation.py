@@ -96,6 +96,20 @@ def execute(backend, engine, device, inspect):
             )
             inspect()
         print(f"PASS {engine}/{backend}/{device}: convolution")
+        if engine == "native" and device == "cpu":
+            tokenizer = lrt.Bundle.open(root / "tokenizer.yaml")
+            with lrt.Session.open(
+                tokenizer, session_options(engine, device)
+            ) as session:
+                for prompt, ids in [("hello 世界", [1, 2]), ("", []), ("unknown", [0])]:
+                    packed = lrt.pack_string(tokenizer, "tokenizer/text", prompt)
+                    result = session.run({"tokenizer/text": packed})
+                    np.testing.assert_array_equal(
+                        np.from_dlpack(result["tokenizer/ids"]),
+                        np.array([ids], dtype=np.int64),
+                        strict=True,
+                    )
+                inspect()
 
 
 def execute_mixed(engine, inspect):
