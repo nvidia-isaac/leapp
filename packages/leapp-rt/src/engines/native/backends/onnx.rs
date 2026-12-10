@@ -23,6 +23,7 @@ use ort::{
     AsPointer,
 };
 use std::{
+    borrow::Cow,
     collections::HashMap,
     ffi::{c_char, CStr, CString},
     path::PathBuf,
@@ -480,6 +481,7 @@ impl BackendPlugin for Model {
                 .collect::<Result<Vec<_>>>()?;
             let run_options = ort::session::RunOptions::new()?;
             let count = inputs.len();
+            let output_count = outputs.len();
             let name_ptrs = names.iter().map(|n| n.as_ptr()).collect();
             let inputs: Vec<_> = values[..count].iter().map(|v| v.ptr()).collect();
             let outputs: Vec<_> = values[count..].iter_mut().map(|v| v.ptr_mut()).collect();
@@ -491,6 +493,9 @@ impl BackendPlugin for Model {
                 name_ptrs,
                 inputs,
                 outputs,
+                cached_inputs: (0..count).map(|_| None).collect(),
+                cached_outputs: (0..output_count).map(|_| None).collect(),
+                api: ort::api(),
             })
         };
         self.prepared = Some(prepare()?);
@@ -504,43 +509,57 @@ impl BackendPlugin for Model {
         outputs: &[(usize, DLTensor)],
     ) -> Result<()> {
         let prepared = self.prepared.as_mut().context("unprepared ONNX model")?;
-        let api = ort::api();
-        let output_values = outputs
-            .iter()
-            .map(|output| unsafe { borrowed_value(&output.1) })
-            .collect::<Result<Vec<_>>>()?;
+        let api = prepared.api;
+        for (position, descriptor) in outputs {
+            // SAFETY: the run contract supplies validated, contiguous output metadata.
+            let (shape, bytes) = unsafe { dlpack::layout_unchecked(*descriptor) };
+            let key = BindingKey::new(descriptor, shape, bytes);
+            let cached = &mut prepared.cached_outputs[*position];
+            if !cached.as_ref().is_some_and(|binding| binding.key == key) {
+                let value = unsafe { borrowed_value_with_layout(descriptor, shape, bytes) }?;
+                *cached = Some(CachedBinding {
+                    key: key.into_owned(),
+                    value,
+                });
+            }
+        }
         let output_values_guard = OutputValues {
             pointers: &mut prepared.outputs,
             owners: &prepared.values[prepared.inputs.len()..],
             bindings: outputs,
         };
-        for (output, value) in outputs.iter().zip(&output_values) {
-            output_values_guard.pointers[output.0] = value.ptr().cast_mut();
+        for &(position, _) in outputs {
+            let value = &prepared.cached_outputs[position].as_ref().unwrap().value;
+            output_values_guard.pointers[position] = value.ptr().cast_mut();
         }
-        // Reuse the pointer array, but release all caller-backed handles on return.
-        let mut values = InputValues {
+        // Reuse cached OrtValue wrappers when caller input addresses stay stable
+        // (e.g. coalesced slabs or pre-allocated RT tensors).
+        let values = InputValues {
             pointers: &mut prepared.inputs,
             owners: &prepared.values,
             routes,
-            initialized: 0,
-            api,
         };
-        // Drop this guard before the wrappers, including on failure or unwind.
+        // Drop this guard before restoring pointers, including on failure or unwind.
         let mut completion = Completion::new(self.loaded.location)?;
         for &InputRoute { position, boundary } in routes {
             let metadata = &prepared.input_metadata[position];
             let descriptor = inputs[boundary].1.descriptor();
+            // Boundary validation checks the fixed input layout. The prepared
+            // shape is the one ORT sees, including TensorRT's flat shape inputs.
+            let key = BindingKey::new(descriptor, &metadata.shape, metadata.bytes);
+            let cached = &mut prepared.cached_inputs[position];
+            if let Some(binding) = cached.as_ref().filter(|binding| binding.key == key) {
+                values.pointers[position] = binding.value.as_ptr();
+                continue;
+            }
             let mut raw = ptr::null_mut();
-            // Boundary validation checked this run's shape, dtype, contiguous layout
-            // and device. Only immutable model metadata survives between calls.
+            // SAFETY: the validated input storage stays readable through completion.
             unsafe {
                 ort::Error::result_from_status((api.CreateTensorWithDataAsOrtValue)(
                     metadata.info.ptr(),
                     descriptor
                         .data
-                        .cast::<u8>()
-                        .wrapping_add(descriptor.byte_offset as usize)
-                        .cast(),
+                        .wrapping_byte_add(descriptor.byte_offset as usize),
                     metadata.bytes,
                     metadata.shape.as_ptr(),
                     metadata.shape.len(),
@@ -548,10 +567,15 @@ impl BackendPlugin for Model {
                     &mut raw,
                 ))?;
             }
-            values.pointers[position] = NonNull::new(raw)
-                .context("ORT returned null borrowed tensor")?
-                .as_ptr();
-            values.initialized += 1;
+            let value = NonNull::new(raw).context("ORT returned null borrowed tensor")?;
+            if let Some(old) = cached.replace(CachedBinding {
+                key: key.into_owned(),
+                value,
+            }) {
+                // SAFETY: the previous call finished and this cache owns the wrapper.
+                unsafe { (api.ReleaseValue)(old.value.as_ptr()) };
+            }
+            values.pointers[position] = value.as_ptr();
         }
         // Same entry point and lifetime handling for CPU and CUDA tensors.
         let result = unsafe {
@@ -789,6 +813,54 @@ struct Prepared {
     name_ptrs: Vec<*const c_char>,
     inputs: Vec<*const ort::sys::OrtValue>,
     outputs: Vec<*mut ort::sys::OrtValue>,
+    cached_inputs: Vec<Option<CachedBinding<NonNull<ort::sys::OrtValue>>>>,
+    cached_outputs: Vec<Option<CachedBinding<DynValue>>>,
+    api: &'static ort::sys::OrtApi,
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        for binding in self.cached_inputs.drain(..).flatten() {
+            // SAFETY: this workspace owns the wrappers. CreateTensorWithDataAsOrtValue
+            // leaves storage ownership with the caller, and ReleaseValue drops metadata only.
+            unsafe { (self.api.ReleaseValue)(binding.value.as_ptr()) };
+        }
+    }
+}
+
+struct CachedBinding<T> {
+    key: BindingKey<'static>,
+    value: T,
+}
+
+/// Metadata for one contiguous ORT binding. Allocation lifetime is a separate
+/// requirement from key equality. Compare borrowed shapes and copy only on a miss.
+#[derive(Debug, PartialEq, Eq)]
+struct BindingKey<'a> {
+    address: usize,
+    device: (i32, i32),
+    dtype: (u8, u8, u16),
+    shape: Cow<'a, [i64]>,
+    bytes: usize,
+}
+
+impl<'a> BindingKey<'a> {
+    fn new(tensor: &DLTensor, shape: &'a [i64], bytes: usize) -> Self {
+        Self {
+            address: tensor.data.addr() + tensor.byte_offset as usize,
+            device: (tensor.device.device_type, tensor.device.device_id),
+            dtype: (tensor.dtype.code, tensor.dtype.bits, tensor.dtype.lanes),
+            shape: Cow::Borrowed(shape),
+            bytes,
+        }
+    }
+
+    fn into_owned(self) -> BindingKey<'static> {
+        BindingKey {
+            shape: Cow::Owned(self.shape.into_owned()),
+            ..self
+        }
+    }
 }
 
 struct InputMetadata {
@@ -814,16 +886,11 @@ struct InputValues<'a> {
     pointers: &'a mut [*const ort::sys::OrtValue],
     owners: &'a [DynValue],
     routes: &'a [InputRoute],
-    initialized: usize,
-    api: &'static ort::sys::OrtApi,
 }
 
 impl Drop for InputValues<'_> {
     fn drop(&mut self) {
-        for &InputRoute { position, .. } in &self.routes[..self.initialized] {
-            // SAFETY: only successfully created caller-backed wrappers are released;
-            // completion drained all work. Forwarded inputs keep their prepared wrappers.
-            unsafe { (self.api.ReleaseValue)(self.pointers[position].cast_mut()) };
+        for &InputRoute { position, .. } in self.routes {
             self.pointers[position] = self.owners[position].ptr();
         }
     }
@@ -842,8 +909,9 @@ impl Drop for OutputValues<'_> {
     }
 }
 
-// SAFETY: pointers refer to owned wrappers/names and fixed workspace storage.
-// The workspace mutex exclusively owns these handles and all referenced buffers.
+// SAFETY: the workspace mutex serializes access to these handles. Prepared
+// storage is workspace-owned. Invocation pointers are used with validated buffers
+// supplied for the current run.
 unsafe impl Send for Prepared {}
 
 fn synchronize(location: MemoryLocation) -> Result<()> {
@@ -897,6 +965,15 @@ impl Drop for Completion {
 unsafe fn borrowed_value(descriptor: &DLTensor) -> Result<DynValue> {
     // SAFETY: preparation and invocation boundaries validated this unchanged view.
     let (shape, bytes) = unsafe { dlpack::layout_unchecked(*descriptor) };
+    unsafe { borrowed_value_with_layout(descriptor, shape, bytes) }
+}
+
+// The caller supplies the validated layout and keeps the storage alive through use.
+unsafe fn borrowed_value_with_layout(
+    descriptor: &DLTensor,
+    shape: &[i64],
+    bytes: usize,
+) -> Result<DynValue> {
     let info = memory(dlpack::location(descriptor.device)?)?;
     let mut raw = ptr::null_mut();
     // SAFETY: caller supplies the storage lifetime, exclusivity for outputs, and completion.
@@ -970,4 +1047,50 @@ fn native_type(dtype: TensorElementType) -> Result<DataType> {
         TensorElementType::Float64 => DataType::Float64,
         _ => anyhow::bail!("unsupported ONNX tensor dtype {dtype}"),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn binding_keys_use_effective_address_and_layout() {
+    let mut storage = [0_f32; 5];
+    let shape = [2, 2];
+    let tensor = DLTensor {
+        data: storage.as_mut_ptr().cast(),
+        device: dlpack::device(MemoryLocation::Cuda { device_id: 0 }).unwrap(),
+        dtype: dlpack::dl_type(DataType::Float32),
+        ndim: 2,
+        shape: ptr::null_mut(),
+        strides: ptr::null_mut(),
+        byte_offset: 4,
+    };
+    let key = BindingKey::new(&tensor, &shape, 16).into_owned();
+    let rebased = DLTensor {
+        data: tensor.data.wrapping_byte_add(4),
+        byte_offset: 0,
+        ..tensor
+    };
+    assert_eq!(key, BindingKey::new(&rebased, &[2, 2], 16));
+
+    for changed in [
+        DLTensor {
+            byte_offset: 0,
+            ..tensor
+        },
+        DLTensor {
+            device: dlpack::device(MemoryLocation::Cpu).unwrap(),
+            ..tensor
+        },
+        DLTensor {
+            device: dlpack::device(MemoryLocation::Cuda { device_id: 1 }).unwrap(),
+            ..tensor
+        },
+        DLTensor {
+            dtype: dlpack::dl_type(DataType::Int32),
+            ..tensor
+        },
+    ] {
+        assert_ne!(key, BindingKey::new(&changed, &shape, 16));
+    }
+    assert_ne!(key, BindingKey::new(&tensor, &[1, 4], 16));
+    assert_ne!(key, BindingKey::new(&tensor, &shape, 8));
 }
