@@ -701,14 +701,19 @@ prunes the unrelated C++ workspace entries from the source archive's Cargo lock
 file without changing any retained dependency version. The resulting archive
 builds with `--locked`. The `runtime-release.yml` workflow handles published
 `runtime-vVERSION` releases. It checks the tag and versions, runs
-`cargo publish --dry-run`, and builds eight manylinux_2_28 wheels from that archive:
-CPython 3.11–3.14 on native x86-64 and aarch64 runners. Each wheel is installed
-and imported before the complete artifact set is attached to the GitHub release.
+`cargo publish --dry-run`, and builds one `cp311-abi3` manylinux_2_28 wheel per
+architecture from that archive. Native x86-64 and aarch64 runners audit the
+stable ABI and install the same wheel on CPython 3.11–3.14. CPU DLPack tests
+must pass on all eight combinations before the release assets are uploaded.
+The workflow also builds one C++ SDK archive per Linux architecture.
+Before upload, an independent CMake consumer links against each extracted SDK
+and runs CPU ONNX inference.
 The exporter uses `publish.yml` for its `v*` and `release-v*` tags.
 Neither workflow uploads packages to a registry.
 
-This workflow produces only the core crate, sdist, and wheels. Backend wheels
-come from `package-wheels`, and conda packages from the conda-forge feedstock,
+This workflow produces the core crate, sdist, wheels, C++ SDK archives, and
+Bazel module source archive. Backend wheels come from `package-wheels`, and
+conda packages from the conda-forge feedstock,
 not from this repository. `--auditwheel skip` is only for the local SDK
 producer's Conda packages.
 
@@ -780,8 +785,7 @@ tools, except the public LEAPP/DLPack headers in the C++ package.
 Builds target the native Linux architecture (`linux-64` or `linux-aarch64`). SDK
 versions are inspected and recorded; the runtime and adapters enforce their
 compatibility requirements. Python and build tools are pinned in `pixi.toml` and
-`pixi.lock`. The Python package requires the interpreter's major/minor version;
-it is not an `abi3` wheel.
+`pixi.lock`. Maturin builds the core Python wheel with the CPython 3.11 stable ABI.
 
 The producer declares a minimum glibc version with `--glibc`; packaging rejects
 binaries for another architecture or requiring newer glibc symbols. This check
@@ -910,10 +914,10 @@ wheel with its extras:
 
 ```sh
 python -m pip install --find-links=target/pip-sdk/backend-wheels \
-  './target/wheels/leapp_rt-0.1.0-cp312-cp312-linux_x86_64.whl[torchscript]'
+  './target/wheels/leapp_rt-0.1.0-cp311-abi3-linux_x86_64.whl[torchscript]'
 ```
 
-Use the host interpreter's actual wheel filename. `--allow-unreleased` does not
+Use the wheel filename for your architecture. `--allow-unreleased` does not
 publish. All plugin wheels must come from one producer build; SDK changes need
 a new backend release, not mixed builds under one distribution version.
 

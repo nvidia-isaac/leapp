@@ -20,8 +20,8 @@ and backend packages on the same release.
    .. tab-item:: Python
       :sync: python
 
-      Python 3.11+ is required. Release wheels target CPython 3.11–3.14 on Linux
-      ``x86-64`` and ``aarch64`` with glibc 2.28+. Backend libraries can require a newer
+      Each Linux architecture (``x86-64`` or ``aarch64``) has one core wheel for
+      standard CPython 3.11–3.14 with glibc 2.28+. Backend libraries can require a newer
       deployment OS. NumPy is a dependency; PyTorch and CuPy are optional
       DLPack producers and consumers. Import the runtime with ``import lrt``.
 
@@ -64,6 +64,19 @@ and backend packages on the same release.
       Install with **one** of these methods:
 
       .. tab-set::
+
+         .. tab-item:: GitHub release
+
+            Download ``leapp-rt-cxx-0.1.0-linux-x86_64.tar.gz`` or
+            ``leapp-rt-cxx-0.1.0-linux-aarch64.tar.gz`` from the
+            `runtime-v0.1.0 GitHub release <https://github.com/nvidia-isaac/leapp/releases>`_.
+            The SDKs require glibc 2.39 or later and a libstdc++ that provides
+            ``GLIBCXX_3.4.32``. The archive includes the shared library, public
+            headers, CMake package files, and license notices. Install model
+            libraries separately as described under **Model libraries** below.
+
+            Extract the archive and set ``CMAKE_PREFIX_PATH`` to the
+            extracted directory. Link the SDK as shown in the CMake tab.
 
          .. tab-item:: Pixi
 
