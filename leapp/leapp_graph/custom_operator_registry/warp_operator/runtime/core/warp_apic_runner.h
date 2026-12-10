@@ -13,9 +13,8 @@
 #include <mutex>
 #include <string>
 
-#include <cuda_runtime_api.h>
-
-#include "apic.h"
+struct APICGraph;
+struct CUevent_st;
 
 namespace leapp::warp_runtime {
 
@@ -31,9 +30,10 @@ class WarpApicRunner {
     void Run(const RuntimeInvocation& invocation);
 
     const RuntimeMetadata& metadata() const { return metadata_; }
+    // Initializes Warp's CUDA support once and returns device 0's primary context.
+    static void* CudaContext();
 
  private:
-    void EnsureCudaInitialized();
     void ValidateTensor(const TensorView& tensor) const;
     void ValidateInput(const TensorView& tensor, const InputSpec& spec) const;
     void ValidateOutput(const TensorView& tensor, const OutputSpec& spec) const;
@@ -44,7 +44,7 @@ class WarpApicRunner {
     std::mutex run_mutex_;
     void* cuda_context_ = nullptr;
     APICGraph* graph_ = nullptr;
-    cudaEvent_t completed_ = nullptr;
+    CUevent_st* completed_ = nullptr;
 };
 
 }  // namespace leapp::warp_runtime

@@ -17,6 +17,7 @@ import tomllib
 
 from sdk import ROOT, cuda_library, inspect_sdk, jetson_release, native_platform
 
+SHARED_OPERATORS = (ROOT / "src/operators/warp", ROOT / "src/operators/tokenizer")
 BACKENDS = ("onnx", "torchscript", "nativert", "tensorrt")
 
 
@@ -77,7 +78,15 @@ def release_source(version):
         capture_output=True,
     )
     dirty = subprocess.check_output(
-        ["git", "status", "--porcelain", "--", ".", "../../LICENSE"],
+        [
+            "git",
+            "status",
+            "--porcelain",
+            "--",
+            ".",
+            "../../LICENSE",
+            *(p.resolve() for p in SHARED_OPERATORS),
+        ],
         cwd=ROOT,
         text=True,
     ).strip()
@@ -134,7 +143,9 @@ def main():
         help="Optionally stage local bindings for unreleased source builds",
     )
     parser.add_argument(
-        "--warp", type=Path, help="Directory containing built Warp ONNX/PT2 adapters"
+        "--warp",
+        type=Path,
+        help="Warp SDK root for native, or built Warp adapters for Triton",
     )
     parser.add_argument(
         "--sdk-origin",
@@ -159,6 +170,17 @@ def main():
     pytorch = required("PYTORCH_SOURCE") if "nativert" in args.backends else None
     if pytorch:
         sdk["pytorch_source"] = str(pytorch)
+    if args.warp and "native" in args.engines:
+        library = args.warp.resolve() / "bin/warp.so"
+        if library.is_file():
+            sdk["warp"] = str(library)
+        else:
+            # Legacy invocations pass a directory of already-linked Triton adapters.
+            backend = "onnx" if "onnx" in args.backends else "torch"
+            adapter = args.warp.resolve() / f"libleapp_wrp_{backend}_custom_op.so"
+            if not adapter.is_file():
+                parser.error(f"expected a Warp SDK containing bin/warp.so or {adapter}")
+            sdk["warp_adapter"] = str(adapter)
     versions = inspect_sdk(sdk, args.backends)
     if "python" in args.bindings:
         versions["python"] = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -173,9 +195,11 @@ def main():
     source_revision, runtime_release = release_source(version)
     source_hash = hashlib.sha256()
     # Include uncommitted source. Ignore caches and build products, not source edits.
-    for path in sorted(ROOT.rglob("*")):
+    trees = [ROOT, *(p for p in SHARED_OPERATORS if p.is_symlink())]
+    for path in sorted(path for tree in trees for path in tree.rglob("*")):
         if any(
-            part in {"target", ".pixi", ".venv", "__pycache__", ".pytest_cache"}
+            part
+            in {"target", "build", ".pixi", ".venv", "__pycache__", ".pytest_cache"}
             for part in path.relative_to(ROOT).parts
         ):
             continue
@@ -333,23 +357,20 @@ def main():
                 triton_prefix / "lib/leapp/triton-backends",
                 dirs_exist_ok=True,
             )
-    if args.warp:
-        for backend, library, native_name, triton_name in [
-            ("onnx", "libleapp_wrp_onnx_custom_op.so", "onnxruntime", "onnxruntime"),
-            ("nativert", "libleapp_wrp_torch_custom_op.so", "nativert", "leapp_pt2"),
+    if args.warp and "triton" in args.engines:
+        for backend, library, triton_name in [
+            ("onnx", "libleapp_wrp_onnx_custom_op.so", "onnxruntime"),
+            ("nativert", "libleapp_wrp_torch_custom_op.so", "leapp_pt2"),
         ]:
             if backend not in args.backends:
                 continue
             source = args.warp.resolve() / library
             if not source.is_file():
                 raise RuntimeError(f"Missing Warp adapter: {source}")
-            for engine, name in [("native", native_name), ("triton", triton_name)]:
-                if engine not in args.engines:
-                    continue
-                prefix = stage / f"leapp-warp-{engine}-{backend}"
-                dest = prefix / f"lib/leapp/{engine}-backends/{name}"
-                dest.mkdir(parents=True)
-                shutil.copy2(source, dest)
+            prefix = stage / f"leapp-warp-triton-{backend}"
+            dest = prefix / f"lib/leapp/triton-backends/{triton_name}"
+            dest.mkdir(parents=True)
+            shutil.copy2(source, dest)
     print(f"Built outputs in {stage}; next run package-runtime --input {out}")
 
 

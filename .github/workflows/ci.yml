@@ -38,6 +38,8 @@ jobs:
           filters: |
             runtime:
               - 'packages/leapp-rt/**'
+              - 'leapp/leapp_graph/custom_operator_registry/tokenizer_operator/runtime/**'
+              - 'leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/**'
               - 'scripts/leapp-build-runtime-backends'
               - '.github/scripts/runtime-backends.sh'
               - '.github/scripts/runtime-bazel.sh'

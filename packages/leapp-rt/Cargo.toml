@@ -22,12 +22,15 @@ include = [
     "/src/**", "/build.rs", "/Cargo.lock", "/LICENSE", "/examples/*.rs",
     "/tests/unit_tests/**/*.rs", "/tests/functional_tests/**/*.rs",
     "/tests/fixtures/feedback.yaml", "/tests/fixtures/pipeline.yaml", "/tests/fixtures/policy.yaml",
+    # Build output in the symlinked operator sources is outside Git's view.
+    "!/src/operators/**/build/**", "!/src/operators/**/target/**",
 ]
 
 [lib]
 name = "lrt"
 
 [dependencies]
+tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
 libloading = "=0.9.0"
 protobuf = "=3.7.2"
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "api-24", "cuda", "tensorrt"] }
@@ -42,6 +45,7 @@ sha2 = "0.10"
 safetensors = "=0.6.2"
 
 [build-dependencies]
+cc = "1"
 protobuf-codegen = "=3.7.2"
 
 [[test]]

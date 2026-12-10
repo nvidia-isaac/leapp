@@ -22,23 +22,52 @@ cargo_build_script(
         "src/engines/build.rs",
         "src/engines/triton/build.rs",
     ],
+    build_script_env = {"LEAPP_BAZEL_WARP_ARCHIVE": "1"},
     crate_root = "build.rs",
     data = ["src/engines/triton/convert/model_config.proto"],
     edition = "2021",
     deps = all_crate_deps(build = True),
 )
 
+genrule(
+    name = "ort_header",
+    srcs = ["@leapp_ort_header//file"],
+    outs = ["ort_include/onnxruntime_c_api.h"],
+    cmd = "cp $< $@",
+)
+
+cc_library(
+    name = "warp_onnx",
+    srcs = ["src/operators/warp/onnx/ort_wrp_runner_op.cc"] + glob(["src/operators/warp/core/*.cc"]),
+    hdrs = [":ort_header"] + glob(["src/operators/warp/core/*.h"]),
+    copts = [
+        "-std=c++17",
+        "-fvisibility=hidden",
+    ],
+    includes = ["ort_include"],
+    linkopts = [
+        "-ldl",
+        "-lstdc++",
+    ],
+    local_defines = ["LEAPP_WARP_BUILTIN"],
+)
+
 rust_library(
     name = "lrt",
-    srcs = glob([
-        "src/**/*.rs",
-        "tests/**/*.rs",
-    ]),
+    # The standalone crate is already included through src/tokenizer.rs.
+    srcs = glob(
+        [
+            "src/**/*.rs",
+            "tests/**/*.rs",
+        ],
+        exclude = ["src/operators/tokenizer/**"],
+    ),
     aliases = aliases(),
     compile_data = glob(["tests/fixtures/*.yaml"]),
     crate_name = "lrt",
     crate_root = "src/lib.rs",
     edition = "2021",
+    link_deps = [":warp_onnx"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     target_compatible_with = ["@platforms//os:linux"],
     version = "0.1.0",

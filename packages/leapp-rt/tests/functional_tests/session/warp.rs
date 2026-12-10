@@ -7,7 +7,7 @@ use crate::{Bundle, ExecutionDevice, MemoryLocation, OutputPlacement, Session, S
 use std::path::PathBuf;
 
 #[test]
-#[ignore = "requires Warp adapters, CUDA, and generated Warp fixtures"]
+#[ignore = "requires the Warp SDK, CUDA, generated fixtures, and adapters for Triton"]
 fn warp_plugins_execute_through_sessions() {
     let root = std::env::var_os("LEAPP_WARP_FIXTURES")
         .map(PathBuf::from)
@@ -130,66 +130,54 @@ fn warp_plugins_execute_through_sessions() {
 }
 
 #[test]
-#[ignore = "requires native backend libraries and generated Warp fixtures"]
-fn native_warp_plugin_load_errors_are_reported() {
-    const CHILD: &str = "LEAPP_TEST_BAD_WARP_PLUGIN";
-    let fixtures = PathBuf::from(std::env::var_os("LEAPP_WARP_FIXTURES").unwrap());
-    if let Ok(fixture) = std::env::var(CHILD) {
-        let bundle = Bundle::open(fixtures.join(format!("{fixture}.yaml"))).unwrap();
-        let error = super::support::open(
+#[ignore = "requires built-in Warp and tokenizer fixtures and CUDA"]
+fn native_tokenizer_and_warp_share_a_graph() {
+    let root = PathBuf::from(std::env::var_os("LEAPP_WARP_FIXTURES").unwrap());
+    for (fixture, device) in [
+        ("tokenizer_warp_onnx", ExecutionDevice::Cpu),
+        (
+            "tokenizer_warp_onnx",
+            ExecutionDevice::Cuda { device_id: 0 },
+        ),
+        ("tokenizer_warp_pt2_cpu", ExecutionDevice::Cpu),
+        (
+            "tokenizer_warp_pt2_cuda",
+            ExecutionDevice::Cuda { device_id: 0 },
+        ),
+    ] {
+        let bundle = Bundle::open(root.join(format!("{fixture}.yaml"))).unwrap();
+        let mut session = Session::open(
             &bundle,
             SessionOptions {
                 engine: crate::EngineKind::Native,
+                device,
                 ..Default::default()
             },
         )
-        .err()
-        .expect("an invalid installed adapter must fail model loading");
-        assert_eq!(error.phase(), "load");
-        assert!(error.to_string().contains("libleapp_wrp_"), "{error}");
-        return;
-    }
-
-    let backends = PathBuf::from(std::env::var_os("LEAPP_NATIVE_BACKENDS").unwrap());
-    for (fixture, backend, filename) in [
-        ("warp_onnx", "onnxruntime", "libleapp_wrp_onnx_custom_op.so"),
-        (
-            "warp_pt2_cpu",
-            "nativert",
-            "libleapp_wrp_torch_custom_op.so",
-        ),
-    ] {
-        for dangling in [false, true] {
-            let installation = tempfile::tempdir().unwrap();
-            let directory = installation.path().join(backend);
-            std::fs::create_dir(&directory).unwrap();
-            for entry in std::fs::read_dir(backends.join(backend)).unwrap() {
-                let entry = entry.unwrap();
-                if entry.file_name() != filename {
-                    std::os::unix::fs::symlink(entry.path(), directory.join(entry.file_name()))
-                        .unwrap();
-                }
-            }
-            let library = directory.join(filename);
-            if dangling {
-                std::os::unix::fs::symlink(directory.join("missing.so"), library).unwrap();
-            } else {
-                std::fs::write(library, b"invalid library").unwrap();
-            }
-            // Library handles are cached process-wide. Isolate both that cache
-            // and environment overrides from concurrent tests.
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "engines::tests::warp::native_warp_plugin_load_errors_are_reported",
-                    "--ignored",
-                    "--test-threads=1",
-                ])
-                .env(CHILD, fixture)
-                .env("LEAPP_NATIVE_BACKENDS", installation.path())
-                .status()
+        .unwrap();
+        let location = match device {
+            ExecutionDevice::Cpu => MemoryLocation::Cpu,
+            ExecutionDevice::Cuda { device_id } => MemoryLocation::Cuda { device_id },
+        };
+        let x = placed(&[2f32; 12], &[4, 3], location).unwrap();
+        for (prompt, expected) in [("hello", 8.), ("hello world", 14.), ("world", 10.)] {
+            let packed = crate::pack_string(&bundle, "model/text", prompt).unwrap();
+            let input = placed(packed.as_bytes(), &[1, 32], location).unwrap();
+            let result = session
+                .run(&std::collections::HashMap::from([
+                    ("model/x", x.view()),
+                    ("model/text", input.view()),
+                ]))
                 .unwrap();
-            assert!(status.success(), "{fixture}, dangling link: {dangling}");
+            assert_eq!(
+                result
+                    .get("model/result")
+                    .unwrap()
+                    .to_cpu_vec::<f32>()
+                    .unwrap(),
+                [expected; 12],
+                "{fixture} {device:?} {prompt}"
+            );
         }
     }
 }

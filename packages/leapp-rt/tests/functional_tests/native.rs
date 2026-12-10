@@ -125,6 +125,7 @@ fn onnx_peers_share_models_and_run_with_independent_workspaces() {
             },
         )
         .unwrap();
+        assert!(engine.execution_guard.is_none());
         let peer = assert_private_peer(&engine);
         // Lock the original workspace throughout the peer's call. This proves
         // the peer can execute without acquiring the original workspace lock.

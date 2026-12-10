@@ -109,14 +109,17 @@ as wheels:
 Warp operators
 --------------
 
-* Build the ONNX/PT2 adapters with ``leapp-build-warp-runtime``; see
-  :doc:`Warp installation <../tensor_libraries/installation>`. They are written
-  to ``~/.cache/leapp/warp-runtime/build`` (``--status`` shows the directory).
-* To package them, add ``--cuda --warp ~/.cache/leapp/warp-runtime/build`` to
-  ``build-runtime`` with ``onnx``, ``nativert``, or both. Then add
-  ``--warp onnx`` (or ``nativert``) to ``consumer``.
-* Backend wheels do not include the adapters.
-* Check the :ref:`Warp runtime requirements <warp-runtime-deployment>` before
-  deployment.
+* Native ONNX and PT2 include Warp and tokenizer operators. To package the
+  Warp SDK, add ``--cuda --warp /path/to/warp-sdk`` to ``build-runtime``.
+* For Triton, or for a channel with both engines, build the adapters with
+  ``leapp-build-operators warp``, then add ``--cuda --warp /path/to/adapters``
+  to ``build-runtime``. The adapters are written to
+  ``$LEAPP_OPERATOR_BUILD_DIR/warp`` when that is set, otherwise to
+  ``${XDG_CACHE_HOME:-~/.cache}/leapp/warp-runtime/build``;
+  ``leapp-build-operators --status warp`` prints their paths. To match Triton's
+  ONNX Runtime, set ``LEAPP_ONNXRUNTIME_INCLUDE_DIR`` to its headers.
+
+In ``consumer``, add ``--cuda`` and select ``--warp onnx`` or ``--warp nativert``.
+See :ref:`Warp runtime requirements <warp-runtime-deployment>`.
 
 After installing the packages, :ref:`check the installation <manual-build-check>`.

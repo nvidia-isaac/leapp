@@ -17,7 +17,9 @@ def port(name, shape, dtype="float32"):
     return {"name": name, "dtype": dtype, "shape": shape, "type": "tensor"}
 
 
-def save_model(root, name, inputs, outputs, nodes, initializers=(), external=False):
+def save_model(
+    root, name, inputs, outputs, nodes, initializers=(), external=False, opsets=()
+):
     def value(spec):
         shape = [None if dim == -1 else dim for dim in spec["shape"]]
         return helper.make_tensor_value_info(
@@ -34,7 +36,7 @@ def save_model(root, name, inputs, outputs, nodes, initializers=(), external=Fal
         list(initializers),
     )
     model = helper.make_model(
-        graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=10
+        graph, opset_imports=[helper.make_opsetid("", 18), *opsets], ir_version=10
     )
     directory = root / name
     directory.mkdir(exist_ok=True)
@@ -98,6 +100,55 @@ def generate(root):
         data["system information"] = {"leapp config version": "1.3"}
         (root / f"{name}.yaml").write_text(json.dumps(data, indent=2) + "\n")
 
+    # With capacity 24 the low byte holds the entire packed length.
+    tokenizer = save_model(
+        root,
+        "tokenizer",
+        [{**port("text", [1, 32], "uint8"), "kind": "string"}],
+        [port("ids", [1, -1], "int64")],
+        [
+            helper.make_node("Split", ["text", "sizes"], ["header", "data"], axis=1),
+            helper.make_node("Gather", ["header", "zero"], ["low_byte"], axis=1),
+            helper.make_node(
+                "Cast", ["low_byte"], ["lengths"], to=onnx.TensorProto.INT64
+            ),
+            helper.make_node(
+                "HfTokenizerUtf8",
+                ["data", "lengths"],
+                ["ids", "mask", "types"],
+                domain="com.leapp.text",
+                add_special_tokens=0,
+                tokenizer_json=json.dumps(
+                    {
+                        "model": {
+                            "type": "WordLevel",
+                            "unk_token": "[UNK]",
+                            "vocab": {"[UNK]": 0, "hello": 1, "世界": 2},
+                        },
+                        "pre_tokenizer": {"type": "Whitespace"},
+                    }
+                ),
+            ),
+        ],
+        [
+            numpy_helper.from_array(np.array([8, 24], dtype=np.int64), "sizes"),
+            numpy_helper.from_array(np.array(0, dtype=np.int64), "zero"),
+        ],
+        opsets=[helper.make_opsetid("com.leapp.text", 1)],
+    )
+    write(
+        "tokenizer",
+        {
+            "models": {"tokenizer": tokenizer},
+            "pipeline": {
+                "data_flow": {},
+                "feedback_flow": {},
+                "inputs": {"tokenizer": ["text"]},
+                "outputs": {"tokenizer": ["ids"]},
+                "configs": {},
+            },
+        },
+    )
     write("policy", bundle)
     defaults = copy.deepcopy(bundle)
     del defaults["pipeline"]["inputs"]["policy"]

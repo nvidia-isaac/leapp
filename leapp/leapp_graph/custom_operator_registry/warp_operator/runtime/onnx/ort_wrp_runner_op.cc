@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -10,7 +11,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef LEAPP_WARP_BUILTIN
+#include "../core/sdk.h"
+#else
 #include <cuda_runtime_api.h>
+#endif
 
 #include "onnxruntime_c_api.h"
 
@@ -67,22 +72,6 @@ ElementType FromOrtType(ONNXTensorElementDataType dtype) {
         case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT: return ElementType::Float32;
         case ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE: return ElementType::Float64;
         default: return ElementType::Unknown;
-    }
-}
-
-ONNXTensorElementDataType ToOrtType(ElementType dtype) {
-    switch (dtype) {
-        case ElementType::Bool: return ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL;
-        case ElementType::UInt8: return ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8;
-        case ElementType::Int8: return ONNX_TENSOR_ELEMENT_DATA_TYPE_INT8;
-        case ElementType::Int16: return ONNX_TENSOR_ELEMENT_DATA_TYPE_INT16;
-        case ElementType::Int32: return ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32;
-        case ElementType::Int64: return ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64;
-        case ElementType::Float16: return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;
-        case ElementType::BFloat16: return ONNX_TENSOR_ELEMENT_DATA_TYPE_BFLOAT16;
-        case ElementType::Float32: return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
-        case ElementType::Float64: return ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE;
-        default: return ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
     }
 }
 
@@ -153,6 +142,7 @@ struct Kernel {
             std::vector<std::uint8_t> host_bundle;
             const auto* data = static_cast<const std::uint8_t*>(bundle_view.data);
             if (bundle_view.is_cuda) {
+                WarpApicRunner::CudaContext();
                 host_bundle.resize(bundle_view.num_bytes);
                 auto stream = static_cast<cudaStream_t>(invocation.cuda_stream);
                 CheckCuda(cudaMemcpyAsync(host_bundle.data(), data, host_bundle.size(),
@@ -190,9 +180,15 @@ struct Kernel {
     std::unique_ptr<WarpApicRunner> runner;
 };
 
-OrtStatusPtr CreateKernelV2(const OrtCustomOp*, const OrtApi* api, const OrtKernelInfo* info, void** kernel) {
+struct WarpOp : OrtCustomOp {
+    const char* provider;
+    std::atomic<bool>* used;
+};
+
+OrtStatusPtr CreateKernelV2(const OrtCustomOp* op, const OrtApi* api, const OrtKernelInfo* info, void** kernel) {
     try {
         *kernel = new Kernel(*api, info);
+        static_cast<const WarpOp*>(op)->used->store(true, std::memory_order_relaxed);
         return nullptr;
     } catch (const std::exception& e) {
         return api->CreateStatus(ORT_FAIL, e.what());
@@ -214,10 +210,6 @@ OrtStatusPtr KernelComputeV2(void* kernel, OrtKernelContext* context) {
         return value->api.CreateStatus(ORT_FAIL, "Unknown exception in Warp kernel");
     }
 }
-
-struct WarpOp : OrtCustomOp {
-    const char* provider;
-};
 
 const char* GetName(const OrtCustomOp*) { return kOpName; }
 const char* GetExecutionProviderType(const OrtCustomOp* op) {
@@ -246,10 +238,17 @@ int GetVariadicOutputHomogeneity(const OrtCustomOp*) { return 0; }
 int GetStartVersion(const OrtCustomOp*) { return 1; }
 int GetEndVersion(const OrtCustomOp*) { return 1; }
 
-WarpOp CreateOp(const char* provider) {
+WarpOp CreateOp(const char* provider, std::atomic<bool>& used) {
     WarpOp op{};
     op.provider = provider;
+    op.used = &used;
+#ifdef LEAPP_WARP_BUILTIN
+    // Version 19 promises the OrtCustomOp layout that ONNX Runtime 1.18 introduced.
+    static_assert(ORT_API_VERSION >= 18, "ORT_INCLUDE_DIR must hold ONNX Runtime 1.18+ C API headers");
+    op.version = 19;  // The embedded kernel uses the ORT 1.19 C API prefix.
+#else
     op.version = ORT_API_VERSION;
+#endif
     op.GetName = GetName;
     op.GetExecutionProviderType = GetExecutionProviderType;
     op.GetInputTypeCount = GetInputTypeCount;
@@ -271,31 +270,49 @@ WarpOp CreateOp(const char* provider) {
     return op;
 }
 
+// ORT borrows both the domain and its op descriptors for the session lifetime.
+struct WarpDomain {
+    explicit WarpDomain(const OrtApi& api) : domain(nullptr, api.ReleaseCustomOpDomain) {
+        OrtCustomOpDomain* value = nullptr;
+        CheckOrt(api, api.CreateCustomOpDomain(kDomain, &value));
+        domain.reset(value);
+        CheckOrt(api, api.CustomOpDomain_Add(value, &cpu));
+        CheckOrt(api, api.CustomOpDomain_Add(value, &cuda));
+    }
+
+    std::atomic<bool> used{false};
+    WarpOp cpu = CreateOp(nullptr, used);
+    WarpOp cuda = CreateOp("CUDAExecutionProvider", used);
+    std::unique_ptr<OrtCustomOpDomain, decltype(OrtApi::ReleaseCustomOpDomain)> domain;
+};
+
+#ifndef LEAPP_WARP_BUILTIN
 OrtCustomOpDomain* GetDomain(const OrtApi& api) {
-    static const WarpOp cpu_op = CreateOp(nullptr);
-    static const WarpOp cuda_op = CreateOp("CUDAExecutionProvider");
-    using Domain = std::unique_ptr<OrtCustomOpDomain, decltype(api.ReleaseCustomOpDomain)>;
-    // Domains must outlive every session using them; reuse one per runtime API.
-    static std::vector<std::pair<const OrtApi*, Domain>> domains;
+    // Standalone ORT plugin sessions share a domain per API. Sessions may be
+    // destroyed after static destructors run, so the domains are never freed.
+    static auto* domains = new std::vector<std::pair<const OrtApi*, WarpDomain*>>;
     static std::mutex mutex;
     std::lock_guard<std::mutex> guard(mutex);
-    for (const auto& entry : domains) {
-        if (entry.first == &api) {
-            return entry.second.get();
-        }
+    for (const auto& entry : *domains) {
+        if (entry.first == &api) return entry.second->domain.get();
     }
-    OrtCustomOpDomain* value = nullptr;
-    CheckOrt(api, api.CreateCustomOpDomain(kDomain, &value));
-    Domain domain(value, api.ReleaseCustomOpDomain);
-    CheckOrt(api, api.CustomOpDomain_Add(value, &cpu_op));
-    CheckOrt(api, api.CustomOpDomain_Add(value, &cuda_op));
-    domains.emplace_back(&api, std::move(domain));
-    return value;
+    return domains->emplace_back(&api, new WarpDomain(api)).second->domain.get();
 }
+#endif
 
 }  // namespace
 }  // namespace leapp::warp_runtime::onnx_adapter
 
+#ifdef LEAPP_WARP_BUILTIN
+using leapp::warp_runtime::onnx_adapter::WarpDomain;
+
+extern "C" bool leapp_warp_used(const WarpDomain* warp) {
+    return warp->used.load(std::memory_order_relaxed);
+}
+extern "C" void leapp_warp_release(WarpDomain* warp) { delete warp; }
+
+extern "C" OrtStatus* leapp_warp_attach(OrtSessionOptions* options, const OrtApi* api, WarpDomain** out) {
+#else
 extern "C" OrtStatus* ORT_API_CALL RegisterCustomOps(OrtSessionOptions* options,
                                                       const OrtApiBase* api_base) {
     using namespace leapp::warp_runtime::onnx_adapter;
@@ -304,8 +321,16 @@ extern "C" OrtStatus* ORT_API_CALL RegisterCustomOps(OrtSessionOptions* options,
         return api_base->GetApi(1)->CreateStatus(
             ORT_FAIL, "Warp adapter was built for a newer ONNX Runtime API");
     }
+#endif
     try {
+#ifdef LEAPP_WARP_BUILTIN
+        auto warp = std::make_unique<WarpDomain>(*api);
+        if (auto* error = api->AddCustomOpDomain(options, warp->domain.get())) return error;
+        *out = warp.release();
+        return nullptr;
+#else
         return api->AddCustomOpDomain(options, GetDomain(*api));
+#endif
     } catch (const std::exception& e) {
         return api->CreateStatus(ORT_FAIL, e.what());
     } catch (...) {

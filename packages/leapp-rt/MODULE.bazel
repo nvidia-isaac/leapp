@@ -38,3 +38,12 @@ crate.from_cargo(
 bazel_dep(name = "cxx.rs", version = "1.0.205")
 
 use_repo(crate, "leapp_crates")
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "leapp_ort_header",
+    downloaded_file_path = "onnxruntime_c_api.h",
+    sha256 = "f4047359e0dbf2078fff0e88bfb806de3c2b8891a895ac0dffdc3dfcb8bb489b",
+    urls = ["https://raw.githubusercontent.com/microsoft/onnxruntime/v1.19.2/include/onnxruntime/core/session/onnxruntime_c_api.h"],
+)

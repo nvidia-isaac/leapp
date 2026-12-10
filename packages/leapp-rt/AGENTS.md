@@ -300,6 +300,19 @@ SDKs and sources are build dependencies; deployment needs the installed librarie
 The backend library paths and `LEAPP_NATIVE_BACKENDS` override are listed in
 [Installation](../../docs/source/runtime/installation.rst).
 
+### Built-in operator interfaces
+
+- **ONNX.** Add a Rust `ort::operator::Operator` or a C++ `OrtCustomOp` to its
+  ONNX domain. Attach it in [`BuiltinOperators::attach`](src/engines/native/backends/onnx/operators.rs)
+  before model loading, including on CPU-only hosts. Keep any domain borrowed by
+  ORT alive until the session drops. Report guard and prepared-input borrowing
+  requirements for kernels ORT actually instantiated. CUDA replay sets its own alignment.
+- **PT2.** Provide a Torch schema and dispatcher kernels for the supported devices.
+  Link the adapter sources into the [NativeRT backend target](src/engines/native/backends/nativert/CMakeLists.txt).
+  A C++ adapter can call a Rust kernel through a C ABI, as the tokenizer does.
+
+Validate each supported backend by running an exported graph and checking its outputs.
+
 ### Manual plugin builds
 
 Use these CMake recipes when developing plugins outside the package producer.
@@ -333,23 +346,22 @@ cmake --build target/pt2 -j4
 cmake --install target/pt2
 ```
 
-#### Warp adapters
+#### Built-in Warp and tokenizer
 
-Build both adapters against the deployed ONNX Runtime and LibTorch, then install
-and link them beside their native backends. Set
-`LEAPP_WARP_ONNXRUNTIME_VERSION` to the deployed ONNX Runtime version:
-
-```sh
-leapp-build-warp-runtime --build-dir target/warp-build -- \
-  -DLEAPP_WARP_ONNXRUNTIME_VERSION=1.32.0 \
-  -DCMAKE_INSTALL_LIBDIR=lib
-cmake --install target/warp-build --prefix "$PWD/target/warp-adapters"
-mkdir -p "$LEAPP_NATIVE_BACKENDS/onnxruntime" "$LEAPP_NATIVE_BACKENDS/nativert"
-ln -s "$PWD/target/warp-adapters/lib/libleapp_wrp_onnx_custom_op.so" \
-  "$LEAPP_NATIVE_BACKENDS/onnxruntime/libleapp_wrp_onnx_custom_op.so"
-ln -s "$PWD/target/warp-adapters/lib/libleapp_wrp_torch_custom_op.so" \
-  "$LEAPP_NATIVE_BACKENDS/nativert/libleapp_wrp_torch_custom_op.so"
-```
+Native ONNX and PT2 link their adapter sources at build time. Cargo uses CMake
+(`$CMAKE`, else `cmake` on `PATH`) to download the checksum-pinned ONNX Runtime
+1.19.2 C header, and Bazel fetches the same header through its repository rule.
+Do not commit the header. For offline Cargo builds, set `ORT_INCLUDE_DIR` to a
+directory holding ONNX Runtime 1.18+ headers; the adapter's `OrtCustomOp`
+layout needs 1.18, which a `static_assert` enforces. The C++ binding forwards
+its CMake and `-DORT_INCLUDE_DIR`. docs.rs (`DOCS_RS`) skips the adapter. Warp
+replay calls CUDA through Warp's own exports, so it needs only the Warp SDK
+(`WARP_ROOT`, the vendored channel SDK, or the Python `warp-lang` package) and
+the driver. It calls `wp_init` only when Warp's driver is not yet initialized,
+because Python Warp may share the library. Kernel panics in the built-in
+tokenizer must become ORT errors: ORT calls kernels through non-unwinding
+callbacks. NativeRT's tokenizer lock must stay a subset of `Cargo.lock`;
+`packaging/licenses.py` enforces it.
 
 ### Adding a backend
 
@@ -503,7 +515,11 @@ override fixture directories.
 
 ### Warp operators
 
-Build LEAPP's native Warp adapters with PyTorch matching NativeRT. Select the
+Native ONNX and PT2 include the Warp and Hugging Face tokenizer kernels. Set
+`WARP_ROOT` to the matching Warp SDK when running a Warp graph. Native ONNX
+loads the Warp SDK on demand.
+
+For Triton, build the Warp adapters with PyTorch matching NativeRT. Select the
 ONNX Runtime header version shipped by Triton's ONNX backend, for example:
 
 ```sh
@@ -541,7 +557,7 @@ available to the loader, alongside NativeRT and Triton, through `LD_LIBRARY_PATH
 or an explicitly configured `CMAKE_INSTALL_RPATH`. The installation contains the
 LEAPP adapters; the SDK libraries stay in their existing locations.
 
-Session construction discovers adapters for the backends used by the bundle.
+Triton session construction discovers adapters for the backends used by the bundle.
 Absent adapters leave ordinary models unchanged; Warp models need their adapter
 installed. An invalid installed adapter causes a load error, even for ordinary
 models using that backend. PT2 loads the library before creating model instances
@@ -550,7 +566,7 @@ and retains its handle until those instances are destroyed.
 Generate and run the optional integration fixtures from this package directory:
 
 ```sh
-python tests/generators/generate_warp_models.py --output target/warp-fixtures
+python tests/generators/generate_warp_models.py --with-tokenizer --output target/warp-fixtures
 export LEAPP_WARP_FIXTURES="$PWD/target/warp-fixtures"
 export WARP_APIC_TMPDIR="$(mktemp -d)"
 LEAPP_TEST_ENGINE=triton cargo test --locked engines::tests::warp -- --ignored --test-threads=1
@@ -638,7 +654,11 @@ public. The first release is being prepared, but nothing has been uploaded yet:
   It installs a private native SDK on demand and extracts the matching provider
   from conda-forge's Python package. Retire this workaround when upstream ships
   the provider with the native ORT libraries.
-- **Bazel Central Registry:** the docs use `bazel_dep(name="leapp_rt")`.
+- **Bazel Central Registry:** the docs use `bazel_dep(name="leapp_rt")`. The
+  module compiles the shared Warp and tokenizer sources through symlinks that
+  leave `packages/leapp-rt`, so the registry `source.json` must use the
+  `leapp_rt-bazel-VERSION.tar.gz` release asset, not the GitHub tag archive with
+  `strip_prefix`. `runtime-bazel.sh` tests the same archive.
 - **Backend wheels:** built by `package-wheels` in this repository. They
   contain only the plugins LEAPP compiles and never copy third-party binaries:
   the extras require PyPI's `onnxruntime`/`onnxruntime-gpu`, `torch`,
@@ -742,7 +762,8 @@ packages, and the CUDA provider comes with the `cuda` build of
 | `leapp-triton-{backend}` | Selected backend's Triton adapter and server dependencies |
 | `leapp-triton-onnx-cuda` | GPU variant of the Triton ONNX adapter, with the stock SDK's matching TensorRT provider and builder resources |
 | `leapp-onnx-cuda` | Optional ONNX Runtime CUDA provider and runtime dependencies |
-| `leapp-warp-{engine}-{backend}` | Optional Warp adapter for the selected engine and backend |
+| `leapp-warp-triton-{backend}` | Optional Triton Warp adapter |
+| `leapp-libs-warp` | Vendor Warp runtime used for native replay |
 | `leapp-rt-python`, `leapp-rt-cxx` | Optional local bindings, built with `--bindings`, for development builds |
 
 `leapp-libs-*` dependencies resolve once per environment. Core-only installs
@@ -967,10 +988,10 @@ invoke it. Neither relocation tool is included in consumer environments.
 
 `--backends onnx tensorrt --engines native triton` selects producer work.
 The `tensorrt` backend is packaged for both engines. Backends and local bindings are
-opt-in; `--engines native` is the default. To package Warp,
-build the existing [Warp adapters](#warp-operators)
-against the same SDK, then pass `--warp /path/to/adapter-libraries`. Each adapter
-is packaged separately and only depends on its own model backend.
+opt-in; `--engines native` is the default. To package Warp for native, pass
+`--cuda --warp /path/to/warp-sdk`. For Triton or a channel with both engines,
+build the [Warp adapters](#warp-operators) against the same SDK and pass
+`--cuda --warp /path/to/adapter-libraries`.
 
 Outputs are under ignored `target/packaging/`:
 

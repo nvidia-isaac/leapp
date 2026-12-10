@@ -19,6 +19,8 @@ option(LEAPP_BUILD_TESTING "Build LEAPP runtime tests" ${LEAPP_TEST_DEFAULT})
 
 find_package(Threads REQUIRED)
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
+set(ORT_INCLUDE_DIR "$ENV{ORT_INCLUDE_DIR}" CACHE PATH
+  "ONNX Runtime 1.18+ C API headers for offline builds (default: download the pinned header)")
 set(LEAPP_NATIVE_INCLUDE_DIR
   "${CMAKE_CURRENT_SOURCE_DIR}/../../src/engines/native/backends/include")
 set(RUST_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo/$<CONFIG>")
@@ -28,7 +30,7 @@ set(RUST_LIBRARY "${RUST_TARGET_DIR}/${RUST_PROFILE}/libleapp_rt_cxx.a")
 # Cargo tracks Rust sources and dependencies; this also refreshes generated headers.
 add_custom_target(leapp_rt_rust
   COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS
-          --unset=CARGO_BUILD_TARGET
+          --unset=CARGO_BUILD_TARGET "CMAKE=${CMAKE_COMMAND}" "ORT_INCLUDE_DIR=${ORT_INCLUDE_DIR}"
           "${CARGO_EXECUTABLE}" build --locked
           --profile "$<IF:$<CONFIG:Debug>,dev,release>"
           --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
@@ -64,7 +66,7 @@ install(FILES "${LEAPP_NATIVE_INCLUDE_DIR}/leapp/data_type.h"
               "${LEAPP_NATIVE_INCLUDE_DIR}/leapp/status.h"
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/leapp")
 install(DIRECTORY ../../src/dlpack/include/dlpack DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-install(FILES ../../LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/leapp-rt")
+install(FILES ../../LICENSE ../python/THIRD-PARTY-NOTICES.txt DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/leapp-rt")
 install(EXPORT leapp_rtTargets NAMESPACE lrt::
   DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/leapp-rt")
 

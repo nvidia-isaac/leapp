@@ -229,6 +229,10 @@ def write_wheel(backend, output, info, build, files, sdk, versions, tag):
     if backend in ("torchscript", "nativert"):
         upstream = torch_notices(sdk, versions["torch"], f"leapp-backend-{backend}")
         notices.update((f"{digest(path)[:12]}-{path.name}", path) for path in upstream)
+    if backend == "nativert":
+        notices["THIRD-PARTY-NOTICES.txt"] = (
+            ROOT / "bindings/python/THIRD-PARTY-NOTICES.txt"
+        )
     requirements = set()
     rows = []
     installed = {}

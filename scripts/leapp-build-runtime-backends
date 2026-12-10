@@ -6,7 +6,9 @@
 """Build LEAPP's TorchScript/PT2 plugins from a matching runtime checkout.
 
 Uses only the Python standard library and installed build tools/SDKs. SDKs are
-never downloaded or installed. CMake owns SDK version, ABI, and linkage checks.
+never downloaded or installed; the PT2 plugin's Rust tokenizer needs Cargo, which
+fetches its locked crates from crates.io unless they are vendored or cached.
+CMake owns SDK version, ABI, and linkage checks.
 """
 
 import argparse
@@ -99,6 +101,11 @@ def build_backends(
     source = runtime_source(source_dir)
     if shutil.which("cmake") is None:
         raise RuntimeError("CMake 3.24+ is required but was not found.")
+    if "nativert" in selected and shutil.which("cargo") is None:
+        raise RuntimeError(
+            "Cargo is required to build the PT2 (nativert) plugin's tokenizer "
+            "but was not found; install Rust, for example with rustup."
+        )
     torch = sdk_path("TORCH_ROOT")
     pytorch = sdk_path("PYTORCH_SOURCE") if "nativert" in selected else None
     nativert = os.environ.get("NATIVERT_LIBRARY") if pytorch else None

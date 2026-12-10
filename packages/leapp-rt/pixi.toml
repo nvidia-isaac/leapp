@@ -22,6 +22,20 @@ pyyaml = "6.*"
 ruff = "=0.17.1"
 auditwheel = "==6.8.2"
 
+# Rust links with the conda toolchain, so build.rs must compile its C++ (the
+# built-in Warp operator) against the same sysroot, not the host's glibc.
+[target.linux-64.dependencies]
+gxx_impl_linux-64 = "*"
+
+[target.linux-64.activation.env]
+CXX_x86_64_unknown_linux_gnu = "x86_64-conda-linux-gnu-c++"
+
+[target.linux-aarch64.dependencies]
+gxx_impl_linux-aarch64 = "*"
+
+[target.linux-aarch64.activation.env]
+CXX_aarch64_unknown_linux_gnu = "aarch64-conda-linux-gnu-c++"
+
 [tasks]
 build-runtime = "python packaging/build.py"
 package-runtime = "python packaging/channel.py"

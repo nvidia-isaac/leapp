@@ -4,6 +4,7 @@
 //! ONNX loading and cached CPU/CUDA bindings, refactored from the native prototype.
 
 // ORT TensorRT shape-input workaround: see onnx/tensorrt_shape_inputs.rs.
+mod operators;
 mod tensorrt_shape_inputs;
 
 use super::{BackendPlugin, InputRoute, LoadContext};
@@ -78,14 +79,15 @@ fn initialize(directory: &std::path::Path) -> Result<()> {
 // Bindings must drop before the SDK session and the workspace they reference.
 pub(in crate::engines::native) struct Model {
     prepared: Option<Prepared>,
-    loaded: Arc<Loaded>,
     // Dynamic results lent to the engine until release_outputs, by position.
     lent: Vec<Option<DynValue>>,
+    // Drop session-backed values before the session and its custom-op domain.
+    loaded: Arc<Loaded>,
 }
 
 struct Loaded {
     session: Session,
-    custom_ops: bool,
+    builtins: operators::BuiltinOperators,
     // Workspace arguments/results follow bundle order, not ONNX graph order.
     input_names: Vec<String>,
     output_names: Vec<String>,
@@ -299,23 +301,7 @@ impl Model {
                 .with_execution_providers(providers)
                 .map_err(ort::Error::<()>::from)?;
         }
-        // Reuse the optional Warp custom-op adapter installed for ONNX Runtime.
-        let custom = directory.join("onnxruntime/libleapp_wrp_onnx_custom_op.so");
-        let custom_ops = match custom.symlink_metadata() {
-            Ok(_) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("inspect ONNX custom operators {}", custom.display())
-                });
-            }
-        };
-        if custom_ops {
-            builder = builder
-                .with_operator_library(&custom)
-                .map_err(ort::Error::<()>::from)
-                .with_context(|| format!("register ONNX custom operators {}", custom.display()))?;
-        }
+        let (mut builder, builtins) = operators::BuiltinOperators::attach(builder)?;
         // ORT TensorRT shape-input workaround: see onnx/tensorrt_shape_inputs.rs.
         let session = shape_inputs
             .commit(&mut builder, &model.parameters.model_path)
@@ -346,7 +332,7 @@ impl Model {
             lent: Vec::new(),
             loaded: Arc::new(Loaded {
                 session,
-                custom_ops,
+                builtins,
                 input_names,
                 output_names,
                 output_locations,
@@ -362,7 +348,7 @@ impl Model {
 
 impl BackendPlugin for Model {
     fn needs_guard(&self) -> bool {
-        self.loaded.custom_ops
+        self.loaded.builtins.needs_guard()
     }
 
     fn new_session(&self) -> Result<Box<dyn BackendPlugin>> {
@@ -400,7 +386,7 @@ impl BackendPlugin for Model {
         if self.loaded.replay {
             256
         } else {
-            usize::from(!self.loaded.custom_ops)
+            usize::from(self.loaded.builtins.allows_borrowed_inputs())
         }
     }
 
