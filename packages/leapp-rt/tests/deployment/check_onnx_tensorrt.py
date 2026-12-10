@@ -14,7 +14,7 @@ import numpy as np
 def tensorrt(options):
     """Select TensorRT and pass through its provider settings."""
     return {
-        "execution_provider": "tensorrt",
+        "ort.execution_provider": "tensorrt",
         **{f"ort.tensorrt.{key}": value for key, value in options.items()},
     }
 

@@ -19,7 +19,7 @@
 //! their SDK execution resources.
 
 mod bridge;
-mod onnx;
+pub(in crate::engines) mod onnx;
 
 use super::Transfers;
 use crate::{

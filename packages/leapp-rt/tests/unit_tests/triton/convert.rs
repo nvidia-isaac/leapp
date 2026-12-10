@@ -83,7 +83,7 @@ fn onnx_tensorrt_preserves_per_node_triton_parameters() {
             .iter()
             .map(|(key, value)| (format!("ort.tensorrt.{key}"), value.clone()))
             .collect();
-        policy.insert("execution_provider".into(), "tensorrt".into());
+        policy.insert("ort.execution_provider".into(), "tensorrt".into());
         configure_tensorrt(
             &mut pipeline,
             &bundle,
@@ -139,21 +139,27 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
         ),
         (
             "a_policy",
-            ExecutionDevice::Cpu,
+            ExecutionDevice::Cuda { device_id: 0 },
             [("execution_provider".into(), "tensorrt".into())].into(),
+            "unknown ONNX node option execution_provider",
+        ),
+        (
+            "a_policy",
+            ExecutionDevice::Cpu,
+            [("ort.execution_provider".into(), "tensorrt".into())].into(),
             "require CUDA",
         ),
         (
             "a_policy",
             ExecutionDevice::Cuda { device_id: 0 },
             [("ort.tensorrt.trt_fp16_enable".into(), "1".into())].into(),
-            "requires execution_provider: tensorrt",
+            "requires ort.execution_provider: tensorrt",
         ),
         (
             "a_policy",
             ExecutionDevice::Cuda { device_id: 0 },
             [
-                ("execution_provider".into(), "tensorrt".into()),
+                ("ort.execution_provider".into(), "tensorrt".into()),
                 ("ort.tensorrt.user_compute_stream".into(), "123".into()),
             ]
             .into(),
@@ -173,7 +179,7 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
             "a_policy",
             ExecutionDevice::Cuda { device_id: 0 },
             [
-                ("execution_provider".into(), "tensorrt".into()),
+                ("ort.execution_provider".into(), "tensorrt".into()),
                 (
                     "ort.tensorrt.trt_cuda_graph_enable".into(),
                     "invalid".into(),
@@ -241,7 +247,7 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
             device: ExecutionDevice::Cuda { device_id: 0 },
             node_options: [(
                 "a_policy".into(),
-                [("execution_provider".into(), "tensorrt".into())].into(),
+                [("ort.execution_provider".into(), "tensorrt".into())].into(),
             )]
             .into(),
             ..Default::default()
@@ -250,6 +256,36 @@ fn onnx_tensorrt_rejects_invalid_selection_before_loading_sdks() {
     .err()
     .unwrap();
     assert!(error.to_string().contains("accept no node options"));
+}
+
+#[test]
+fn onnx_session_options_are_validated_before_loading_sdks() {
+    use crate::{engines::validate_options, EngineKind, SessionOptions};
+
+    let fixture = Fixture::new();
+    let bundle = fixture.open();
+    for (key, valid, invalid) in [
+        ("ort.intra_threads", "2", "2147483648"),
+        ("ort.graph_optimization_level", "2", "4"),
+    ] {
+        let mut options = SessionOptions {
+            options: [(key.into(), valid.into())].into(),
+            ..Default::default()
+        };
+        validate_options(&bundle, &options).unwrap();
+
+        options.engine = EngineKind::Triton;
+        let error = validate_options(&bundle, &options).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("{key} requires native execution")
+        );
+
+        options.engine = EngineKind::Native;
+        options.options.insert(key.into(), invalid.into());
+        let error = validate_options(&bundle, &options).unwrap_err();
+        assert!(format!("{error:#}").contains(&format!("{key} must be")));
+    }
 }
 
 #[test]
@@ -264,7 +300,7 @@ fn tensorrt_engine_cache_is_kept_until_the_model_changes() {
             &bundle,
             &crate::SessionOptions {
                 device: cuda,
-                options: [("execution_provider".into(), "tensorrt".into())].into(),
+                options: [("ort.execution_provider".into(), "tensorrt".into())].into(),
                 ..Default::default()
             },
         )
@@ -302,7 +338,7 @@ fn session_options_are_defaults_for_node_options() {
         &crate::SessionOptions {
             device: cuda,
             options: pairs(&[
-                ("execution_provider", "tensorrt"),
+                ("ort.execution_provider", "tensorrt"),
                 ("ort.tensorrt.precision_mode", "FP16"),
                 ("ort.tensorrt.trt_engine_cache_enable", "0"),
             ]),

@@ -24,7 +24,7 @@ def open_session(name="feedback", device="cpu", **options):
     options.setdefault("engine", ENGINE)
     # Keep these CUDA tests independent of TensorRT.
     if device.startswith("cuda"):
-        options.setdefault("options", {"execution_provider": "cuda"})
+        options.setdefault("options", {"ort.execution_provider": "cuda"})
     return lr.Session.open(
         lr.Bundle.open(FIXTURES / f"{name}.yaml"),
         lr.SessionOptions(device=device, **options),

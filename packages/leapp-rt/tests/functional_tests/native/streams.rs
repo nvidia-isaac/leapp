@@ -90,7 +90,7 @@ fn external_streams_support_onnx_tensorrt() {
             node_options: [(
                 "accumulator".into(),
                 [
-                    ("execution_provider".into(), "tensorrt".into()),
+                    ("ort.execution_provider".into(), "tensorrt".into()),
                     ("ort.tensorrt.trt_engine_cache_enable".into(), "0".into()),
                 ]
                 .into(),

@@ -31,6 +31,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(in crate::engines) mod option_key {
+    pub(in crate::engines) const EXECUTION_PROVIDER: &str = "ort.execution_provider";
+    pub(super) const INTRA_THREADS: &str = "ort.intra_threads";
+    pub(super) const GRAPH_OPTIMIZATION_LEVEL: &str = "ort.graph_optimization_level";
+}
+
+use option_key::{EXECUTION_PROVIDER, GRAPH_OPTIMIZATION_LEVEL, INTRA_THREADS};
+
 // ORT's library/environment are process-wide; execution contexts are not.
 // Keep the environment with the dynamically loaded library. In particular,
 // ort's late ELF finalizer must not release it after CUDA's C++ globals exit.
@@ -122,11 +130,14 @@ impl Loaded {
 
 /// ONNX Runtime selections parsed from one ONNX node's options.
 ///
-/// The bare key `execution_provider` is interpreted here; on CUDA it defaults to
-/// `cuda`. `ort.tensorrt.*` and `ort.cuda.*` configure ONNX Runtime's
+/// On CUDA, `ort.execution_provider` selects a provider and defaults to `cuda`.
+/// `ort.tensorrt.*` and `ort.cuda.*` configure ONNX Runtime's
 /// TensorRT and CUDA providers: keys are forwarded unchanged, without the
-/// prefix, and override the runtime's defaults.
+/// prefix, and override the runtime's defaults. `ort.intra_threads` and
+/// `ort.graph_optimization_level` configure the ONNX Runtime session.
 struct NodeOptions {
+    intra_threads: Option<usize>,
+    graph_optimization_level: GraphOptimizationLevel,
     /// Whether to register the TensorRT provider ahead of the CUDA provider.
     tensorrt: bool,
     /// TensorRT provider options using ORT's names.
@@ -137,12 +148,16 @@ struct NodeOptions {
 
 impl NodeOptions {
     fn parse(parameters: &HashMap<String, String>) -> Result<Self> {
-        let tensorrt = match parameters.get("execution_provider").map(String::as_str) {
+        let tensorrt = match parameters.get(EXECUTION_PROVIDER).map(String::as_str) {
             None | Some("cuda") => false,
             Some("tensorrt") => true,
-            Some(other) => bail!("execution_provider must be tensorrt or cuda; got {other}"),
+            Some(other) => {
+                bail!("{EXECUTION_PROVIDER} must be tensorrt or cuda (got {other:?})")
+            }
         };
         let mut result = Self {
+            intra_threads: None,
+            graph_optimization_level: GraphOptimizationLevel::Level1,
             tensorrt,
             tensorrt_options: HashMap::new(),
             cuda_options: HashMap::new(),
@@ -152,41 +167,91 @@ impl NodeOptions {
                 !key.contains('\0') && !value.contains('\0'),
                 "options must not contain NUL"
             );
-            let (options, name, value) = if let Some(name) = key.strip_prefix("ort.tensorrt.") {
-                ensure!(
-                    tensorrt,
-                    "{key} requires execution_provider: tensorrt in node_options or options"
-                );
-                (&mut result.tensorrt_options, name, value.as_str())
-            } else if let Some(name) = key.strip_prefix("ort.cuda.") {
-                (&mut result.cuda_options, name, value.as_str())
-            } else if let Some((namespace, _)) = key.rsplit_once('.') {
-                bail!("unknown ONNX node option namespace {namespace}; expected ort.tensorrt or ort.cuda")
-            } else {
-                ensure!(
-                    key == "execution_provider",
-                    "unknown ONNX node option {key}"
-                );
-                continue;
-            };
-            ensure!(
-                !matches!(
-                    name,
-                    "device_id" | "user_compute_stream" | "has_user_compute_stream"
-                ),
-                "{key} is controlled by SessionOptions"
-            );
-            ensure!(
-                !matches!(name, "trt_cuda_graph_enable" | "enable_cuda_graph"),
-                "{key} is controlled by SessionOptions::cuda_graph_replay"
-            );
-            ensure!(
-                options.insert(name.to_owned(), value.to_owned()).is_none(),
-                "duplicate provider option {key}"
-            );
+            match key.as_str() {
+                EXECUTION_PROVIDER => {}
+                INTRA_THREADS => result.intra_threads = Some(parse_intra_threads(value)?),
+                GRAPH_OPTIMIZATION_LEVEL => {
+                    result.graph_optimization_level = parse_graph_optimization_level(value)?;
+                }
+                _ => result.set_provider_option(key, value)?,
+            }
         }
         Ok(result)
     }
+
+    fn set_provider_option(&mut self, key: &str, value: &str) -> Result<()> {
+        let provider_option = key.strip_prefix("ort.").and_then(|key| key.split_once('.'));
+        let (options, name) = match provider_option {
+            Some(("tensorrt", name)) => {
+                ensure!(
+                    self.tensorrt,
+                    "{key} requires {EXECUTION_PROVIDER}: tensorrt in node_options or options"
+                );
+                (&mut self.tensorrt_options, name)
+            }
+            Some(("cuda", name)) => (&mut self.cuda_options, name),
+            _ => match key.rsplit_once('.') {
+                Some((namespace, _)) => {
+                    bail!("unknown ONNX node option {key}; unsupported namespace or setting in {namespace}")
+                }
+                None => bail!("unknown ONNX node option {key}"),
+            },
+        };
+        ensure!(
+            !matches!(
+                name,
+                "device_id" | "user_compute_stream" | "has_user_compute_stream"
+            ),
+            "{key} is controlled by SessionOptions"
+        );
+        ensure!(
+            !matches!(name, "trt_cuda_graph_enable" | "enable_cuda_graph"),
+            "{key} is controlled by SessionOptions::cuda_graph_replay"
+        );
+        options.insert(name.to_owned(), value.to_owned());
+        Ok(())
+    }
+}
+
+fn parse_intra_threads(value: &str) -> Result<usize> {
+    // ORT passes this count to its C API as a signed 32-bit integer.
+    value
+        .parse::<i32>()
+        .ok()
+        .filter(|&threads| threads > 0)
+        .map(|threads| threads as usize)
+        .with_context(|| format!("{INTRA_THREADS} must be a positive 32-bit integer"))
+}
+
+fn parse_graph_optimization_level(value: &str) -> Result<GraphOptimizationLevel> {
+    let level = match value {
+        "0" => GraphOptimizationLevel::Disable,
+        "1" => GraphOptimizationLevel::Level1,
+        "2" => GraphOptimizationLevel::Level2,
+        "3" => GraphOptimizationLevel::Level3,
+        "99" => GraphOptimizationLevel::All,
+        _ => {
+            bail!("{GRAPH_OPTIMIZATION_LEVEL} must be one of 0, 1, 2, 3, or 99 (got {value:?})")
+        }
+    };
+    Ok(level)
+}
+
+fn is_ort_session_option(key: &str) -> bool {
+    matches!(key, INTRA_THREADS | GRAPH_OPTIMIZATION_LEVEL)
+}
+
+/// Checks engine support after shared ONNX option validation.
+pub(in crate::engines) fn validate_triton_option(key: &str) -> Result<()> {
+    ensure!(
+        !key.starts_with("ort.cuda."),
+        "ort.cuda.* requires native execution"
+    );
+    ensure!(
+        !is_ort_session_option(key),
+        "{key} requires native execution"
+    );
+    Ok(())
 }
 
 /// Checks one node's options, or the ONNX keys of `SessionOptions::options`,
@@ -197,8 +262,9 @@ pub(super) fn validate_options(
 ) -> Result<()> {
     NodeOptions::parse(parameters)?;
     ensure!(
-        matches!(location, MemoryLocation::Cuda { .. }),
-        "ONNX options require CUDA execution"
+        matches!(location, MemoryLocation::Cuda { .. })
+            || parameters.keys().all(|key| is_ort_session_option(key)),
+        "ONNX execution provider options require CUDA execution"
     );
     Ok(())
 }
@@ -209,10 +275,10 @@ pub(super) fn validate_options(
 pub(super) fn inherits(key: &str, own: &HashMap<String, String>) -> bool {
     if key.starts_with("ort.tensorrt.") {
         return own
-            .get("execution_provider")
+            .get(EXECUTION_PROVIDER)
             .is_none_or(|provider| provider != "cuda");
     }
-    key == "execution_provider" || key.starts_with("ort.cuda.")
+    key == EXECUTION_PROVIDER || is_ort_session_option(key) || key.starts_with("ort.cuda.")
 }
 
 impl Model {
@@ -262,12 +328,17 @@ impl Model {
         let mut builder = Session::builder()?
             .with_no_environment_execution_providers()
             .map_err(ort::Error::<()>::from)?
-            .with_optimization_level(GraphOptimizationLevel::Level1)
+            .with_optimization_level(onnx.graph_optimization_level)
             .map_err(ort::Error::<()>::from)?
             .with_parallel_execution(false)
             .map_err(ort::Error::<()>::from)?
             .with_independent_thread_pool()
             .map_err(ort::Error::<()>::from)?;
+        if let Some(threads) = onnx.intra_threads {
+            builder = builder
+                .with_intra_threads(threads)
+                .map_err(ort::Error::<()>::from)?;
+        }
         if let MemoryLocation::Cuda { device_id } = location {
             let mut providers = Vec::new();
             let mut provider = ort::ep::CUDA::default()

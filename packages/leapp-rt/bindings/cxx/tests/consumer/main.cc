@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     }
     options.device = lrt::ExecutionDevice::kCuda;
     options.node_options["accumulator"] = {
-        {"execution_provider", "tensorrt"},
+        {"ort.execution_provider", "tensorrt"},
         {"ort.tensorrt.trt_engine_cache_enable", "1"},
         {"ort.tensorrt.trt_engine_cache_path", argv[4]},
         {"ort.tensorrt.trt_builder_optimization_level", "0"}};

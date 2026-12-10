@@ -47,7 +47,7 @@ lrt::EngineKind TestEngine() {
 
 // Keep these CUDA tests independent of TensorRT and its engine cache.
 void UseCudaProvider(lrt::SessionOptions& options) {
-  options.options["execution_provider"] = "cuda";
+  options.options["ort.execution_provider"] = "cuda";
 }
 
 lrt::Session Open(const std::filesystem::path& fixtures,

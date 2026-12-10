@@ -6,8 +6,10 @@ mod convert;
 mod memory;
 mod native;
 
+use super::native::backends::onnx;
 use crate::dlpack::{BorrowedTensor, SharedTensor};
 use crate::OutputPlacement;
+use anyhow::ensure;
 use native::error::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 
@@ -29,6 +31,34 @@ impl Default for Options {
                 }),
         }
     }
+}
+
+/// Checks that the node's backend supports options in Triton.
+pub(super) fn validate_node_options(
+    node: &str,
+    spec: &crate::bundle::schema::NodeSpec,
+) -> anyhow::Result<()> {
+    let backend = &spec.parameters.backend;
+    ensure!(
+        backend == "onnx",
+        "node {node}: {backend} nodes accept no node options"
+    );
+    Ok(())
+}
+
+pub(super) fn validate_session_options(options: &crate::SessionOptions) -> anyhow::Result<()> {
+    let keys = options
+        .options
+        .keys()
+        .chain(options.node_options.values().flat_map(|own| own.keys()));
+    for key in keys {
+        onnx::validate_triton_option(key)?;
+    }
+    ensure!(
+        options.cuda_graph_replay.is_empty(),
+        "CUDA graph replay requires native execution"
+    );
+    Ok(())
 }
 
 struct TritonEngine {

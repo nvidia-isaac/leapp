@@ -262,7 +262,7 @@ targets.
        gpu_inputs = {name: cp.asarray(value) for name, value in inputs.items()}
        options = lrt.SessionOptions(
            engine="native", device="cuda:0", output_device="cpu",
-           node_options={"control": {"execution_provider": "tensorrt"}},
+           node_options={"control": {"ort.execution_provider": "tensorrt"}},
        )
        with lrt.Session.open(bundle, options) as session:
            session.warmup()

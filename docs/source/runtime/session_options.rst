@@ -116,13 +116,12 @@ Node options
 
 Set ``SessionOptions.node_options`` to a map from node names to string-valued
 options interpreted by each node's backend; nodes without an entry use the
-default options described below and their backend's defaults. Keys are ``name`` or ``namespace.name``. Each backend
-defines its keys and namespaces: bare keys are settings the backend interprets,
-and namespaces, which can nest as in ``ort.tensorrt``, group options for the
-backend's own library. Unknown nodes, keys, and namespaces are rejected when the
-session opens. ONNX is currently the only backend that accepts options.
+default options described below and their backend's defaults. Each backend
+defines its accepted keys. Namespaces such as ``ort.tensorrt`` group related
+settings. Unknown nodes, keys, and namespaces are rejected when the session
+opens. ONNX is currently the only backend that accepts options.
 
-ONNX node options require CUDA execution:
+ONNX nodes support the following options. The execution provider settings require CUDA.
 
 .. list-table::
    :header-rows: 1
@@ -130,20 +129,28 @@ ONNX node options require CUDA execution:
 
    * - Key
      - Behavior
-   * - ``execution_provider``
+   * - ``ort.execution_provider``
      - ``cuda`` (default) or ``tensorrt``. TensorRT requires the
        :ref:`TensorRT setup <onnx-tensorrt-provider>` and falls back to the CUDA
        provider for operations it does not run.
+   * - ``ort.intra_threads``
+     - Number of threads ONNX Runtime uses within an operator. Set a positive
+       integer up to 2,147,483,647. If omitted, ONNX Runtime chooses the thread
+       count. Supported by the native runtime on CPU and CUDA.
+   * - ``ort.graph_optimization_level``
+     - Graph optimization level for the native ONNX Runtime session on CPU or
+       CUDA. Use ``0`` for disabled, ``1`` for basic (default), ``2`` for extended,
+       ``3`` for layout, or ``99`` for all optimizations.
    * - ``ort.tensorrt.<option>``
      - ONNX Runtime TensorRT provider option, such as ``trt_fp16_enable``,
-       forwarded unchanged. Set ``execution_provider`` to ``tensorrt`` for the
+       forwarded unchanged. Set ``ort.execution_provider`` to ``tensorrt`` for the
        node, or in ``SessionOptions.options`` for session-wide TensorRT settings.
        It overrides the engine cache defaults below.
    * - ``ort.cuda.<option>``
      - ONNX Runtime CUDA provider option, forwarded unchanged. It also applies
        when the CUDA provider is TensorRT's fallback.
 
-Within the namespaces, ``device_id``, ``user_compute_stream``, and
+Within the provider namespaces, ``device_id``, ``user_compute_stream``, and
 ``has_user_compute_stream`` are controlled by session options, and
 ``trt_cuda_graph_enable`` and ``enable_cuda_graph`` by
 :ref:`cuda_graph_replay <runtime-cuda-graph-replay>`; setting them is rejected.
@@ -167,8 +174,8 @@ This example keeps every ONNX node on the CUDA provider except ``control``:
 
          options = lrt.SessionOptions(
              device="cuda:0",
-             options={"execution_provider": "cuda"},
-             node_options={"control": {"execution_provider": "tensorrt"}},
+             options={"ort.execution_provider": "cuda"},
+             node_options={"control": {"ort.execution_provider": "tensorrt"}},
          )
 
    .. tab-item:: C++
@@ -179,8 +186,8 @@ This example keeps every ONNX node on the CUDA provider except ``control``:
          lrt::SessionOptions options;
          options.device = lrt::ExecutionDevice::kCuda;
          options.device_id = 0;
-         options.options["execution_provider"] = "cuda";
-         options.node_options["control"]["execution_provider"] = "tensorrt";
+         options.options["ort.execution_provider"] = "cuda";
+         options.node_options["control"]["ort.execution_provider"] = "tensorrt";
 
    .. tab-item:: Rust
       :sync: rust
@@ -191,10 +198,10 @@ This example keeps every ONNX node on the CUDA provider except ``control``:
 
          let options = lrt::SessionOptions {
              device: lrt::ExecutionDevice::Cuda { device_id: 0 },
-             options: HashMap::from([("execution_provider".into(), "cuda".into())]),
+             options: HashMap::from([("ort.execution_provider".into(), "cuda".into())]),
              node_options: HashMap::from([(
                  "control".into(),
-                 HashMap::from([("execution_provider".into(), "tensorrt".into())]),
+                 HashMap::from([("ort.execution_provider".into(), "tensorrt".into())]),
              )]),
              ..Default::default()
          };
@@ -357,7 +364,7 @@ with ``cuda_graph_replay`` using node names, not qualified port names. Two
 backends support replay:
 
 * ONNX nodes, through the default CUDA provider or through TensorRT when the
-  node's ``execution_provider`` option is ``tensorrt``.
+  node's ``ort.execution_provider`` option is ``tensorrt``.
 * :ref:`TensorRT engine <runtime-native-tensorrt>` (``trt``) nodes.
 
 An unknown node, another backend, CPU execution, or the Triton engine is
