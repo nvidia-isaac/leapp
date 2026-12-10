@@ -556,6 +556,19 @@ class TestFunctional(unittest.TestCase):
         func = partial(F.interpolate, scale_factor=2.0, mode="nearest")
         self._run_trace_and_compile(func, (2, 3, 16, 16), "test_interpolate_scale")
 
+        def upsample_then_write(x, mode, **kwargs):
+            # The in-place write sends the graph through functionalization.
+            y = F.interpolate(x, scale_factor=(2.0, 1.5), mode=mode, **kwargs)
+            y[:, :, 0] = 0.0
+            return y
+
+        for mode, kwargs in (("nearest", {}), ("bilinear", {"align_corners": True})):
+            self._run_trace_and_compile(
+                partial(upsample_then_write, mode=mode, **kwargs),
+                (2, 3, 16, 16),
+                f"test_interpolate_scale_{mode}_write",
+            )
+
     def test_interpolate_trilinear(self):
         """Test F.interpolate with trilinear mode for 3D."""
         func = partial(
