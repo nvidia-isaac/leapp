@@ -7,6 +7,7 @@ name = "leapp-rt"
 version = "0.1.0"
 requires-python = ">=3.11"
 description = "Synchronous LEAPP inference through native backends or Triton"
+readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE-LEAPP", "THIRD-PARTY-NOTICES.txt"]
 dependencies = ["numpy>=1.26"]
