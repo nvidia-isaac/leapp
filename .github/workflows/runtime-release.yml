@@ -36,6 +36,7 @@ jobs:
       - name: Check crate contents and dry-run publication
         run: |
           pixi run --locked cargo package --locked -p leapp-rt --list
+          pixi run --locked cargo package --locked -p leapp-rt
           pixi run --locked cargo publish --dry-run --locked -p leapp-rt
           pixi run --locked python packaging/check_release.py --crate target/package/leapp-rt-*.crate
       - name: Build Python source distribution
