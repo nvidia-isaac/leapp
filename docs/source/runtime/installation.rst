@@ -20,8 +20,8 @@ and backend packages on the same release.
    .. tab-item:: Python
       :sync: python
 
-      Python 3.11+ is required. Release wheels target CPython 3.11–3.14 on Linux
-      ``x86-64`` and ``aarch64`` with glibc 2.28+. Backend libraries can require a newer
+      Each Linux architecture (``x86-64`` or ``aarch64``) has one core wheel for
+      standard CPython 3.11–3.14 with glibc 2.28+. Backend libraries can require a newer
       deployment OS. NumPy is a dependency; PyTorch and CuPy are optional
       DLPack producers and consumers. Import the runtime with ``import lrt``.
 

@@ -47,16 +47,25 @@ jobs:
           name: leapp-rt-sources
           path: packages/leapp-rt/target/distributions/
           if-no-files-found: error
+      - name: Generate shared ONNX fixtures
+        run: |
+          pixi run --locked python -m venv "$RUNNER_TEMP/onnx-fixtures"
+          "$RUNNER_TEMP/onnx-fixtures/bin/python" -m pip install --only-binary=:all: onnx==1.21.0
+          "$RUNNER_TEMP/onnx-fixtures/bin/python" tests/generators/generate_models.py --output target/triton-fixtures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-onnx-fixtures
+          path: packages/leapp-rt/target/triton-fixtures/
+          if-no-files-found: error
 
   wheels:
-    name: CPython ${{ matrix.python-version }} (${{ matrix.platform.arch }})
+    name: Build stable ABI wheel (${{ matrix.platform.arch }})
     needs: sources
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
         platform:
           - {runner: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu}
           - {runner: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu}
@@ -79,35 +88,64 @@ jobs:
           manylinux: "2_28"
           args: >-
             --locked --release --manifest-path source/bindings/python/Cargo.toml
-            --out wheels -i python${{ matrix.python-version }}
+            --out wheels -i python3.11
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Audit core wheel contents and shared libraries
         run: |
-          python -m pip install auditwheel==6.8.2
+          python -m pip install auditwheel==6.8.2 abi3audit==0.0.26
+          abi3audit --strict --summary wheels/*.whl
           python packages/leapp-rt/packaging/check_release.py --wheel wheels/*.whl --report-dir wheel-audits
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: runtime-wheel-audit-${{ matrix.platform.arch }}-${{ matrix.python-version }}
+          name: runtime-wheel-audit-${{ matrix.platform.arch }}
           path: wheel-audits/
           if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-wheel-${{ matrix.platform.arch }}
+          path: wheels/*-cp311-abi3-*_${{ matrix.platform.arch }}.whl
+          if-no-files-found: error
+
+  test-wheels:
+    name: Test wheel on Python ${{ matrix.python-version }} (${{ matrix.platform.arch }})
+    needs: wheels
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        platform:
+          - {runner: ubuntu-24.04, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-wheel-${{ matrix.platform.arch }}
+          path: wheels
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-onnx-fixtures
+          path: packages/leapp-rt/target/triton-fixtures/
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Check installed wheel
+      - name: Test installed wheel with CPU DLPack
+        working-directory: packages/leapp-rt
+        env:
+          LEAPP_TEST_ENGINE: native
         run: |
-          python -m pip install --only-binary=:all: wheels/*.whl
-          python -c "import lrt"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: leapp-rt-wheel-${{ matrix.platform.arch }}-${{ matrix.python-version }}
-          path: wheels/*.whl
-          if-no-files-found: error
+          python -m pip install --only-binary=:all: "$GITHUB_WORKSPACE"/wheels/*.whl onnxruntime==1.26.0 pytest
+          python -m pytest -q bindings/python/tests/test_capsules.py \
+            bindings/python/tests/test_runtime.py::test_output_lifetime_feedback_and_close \
+            bindings/python/tests/test_runtime.py::test_caller_output_buffers_and_validation
 
   release-artifacts:
-    needs: [sources, wheels]
+    needs: [sources, test-wheels]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -131,14 +169,14 @@ jobs:
           python-version: "3.12"
       - name: Check complete distribution set
         run: |
-          python -c "from pathlib import Path; assert len(list(Path('distributions').glob('*.whl'))) == 8"
+          python -c "from pathlib import Path; assert len(list(Path('distributions').glob('*.whl'))) == 2"
           python -m pip install twine
-          python -m twine check distributions/*.tar.gz distributions/*.whl
+          python -m twine check distributions/leapp_rt-*.tar.gz distributions/*.whl
       - name: Attach core distributions to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" distributions/*.crate distributions/*.tar.gz distributions/*.whl --clobber
+        run: gh release upload "$RELEASE_TAG" distributions/*.crate distributions/leapp_rt-*.tar.gz distributions/*.whl --clobber
       - name: Attach the Bazel module source archive
         env:
           GH_TOKEN: ${{ github.token }}
