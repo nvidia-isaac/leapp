@@ -80,7 +80,7 @@ jobs:
           mkdir source
           tar -xzf distributions/leapp_rt-*.tar.gz -C source --strip-components=1
       - name: Build manylinux wheel from source distribution
-        uses: PyO3/maturin-action@86b9d133d34bc1b40018696f782949dac11bd380 # v1.49.4
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.16.0
           rust-toolchain: "1.99.0"
