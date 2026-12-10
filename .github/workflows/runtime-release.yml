@@ -144,61 +144,8 @@ jobs:
             bindings/python/tests/test_runtime.py::test_output_lifetime_feedback_and_close \
             bindings/python/tests/test_runtime.py::test_caller_output_buffers_and_validation
 
-  cxx-sdk:
-    name: Build and test C++ SDK (${{ matrix.platform.arch }})
-    needs: sources
-    runs-on: ${{ matrix.platform.runner }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        platform:
-          - {runner: ubuntu-24.04, arch: x86_64}
-          - {runner: ubuntu-24.04-arm, arch: aarch64}
-    defaults:
-      run:
-        working-directory: packages/leapp-rt
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: rustup toolchain install 1.99.0 --profile minimal --no-self-update
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build and package C++ SDK
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          RUSTUP_TOOLCHAIN: "1.99.0"
-        run: |
-          sdk="leapp-rt-cxx-${RELEASE_TAG#runtime-v}-linux-$(uname -m)"
-          cmake -S bindings/cxx -B "$RUNNER_TEMP/cxx-build" \
-            -DCMAKE_BUILD_TYPE=Release -DLEAPP_BUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib
-          cmake --build "$RUNNER_TEMP/cxx-build" --parallel
-          cmake --install "$RUNNER_TEMP/cxx-build" --prefix "$RUNNER_TEMP/$sdk"
-          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$sdk.tar.gz" "$sdk"
-      - uses: actions/download-artifact@v4
-        with:
-          name: runtime-onnx-fixtures
-          path: packages/leapp-rt/target/triton-fixtures/
-      - name: Test C++ SDK from the archive
-        run: |
-          python -m pip install --only-binary=:all: onnxruntime==1.26.0
-          consumer="$RUNNER_TEMP/cxx-consumer"
-          mkdir -p "$consumer/sdk"
-          tar -xzf "$RUNNER_TEMP"/leapp-rt-cxx-*.tar.gz -C "$consumer/sdk" --strip-components=1
-          cp -R bindings/cxx/tests/consumer "$consumer/src"
-          ort_library=$(python -c 'import sysconfig; from pathlib import Path; print(next(Path(sysconfig.get_path("platlib")).glob("onnxruntime/capi/libonnxruntime.so.*")))')
-          cmake -S "$consumer/src" -B "$consumer/build" -DCMAKE_PREFIX_PATH="$consumer/sdk"
-          cmake --build "$consumer/build" --parallel
-          ORT_DYLIB_PATH="$ort_library" "$consumer/build/consumer" "$PWD/target/triton-fixtures/feedback.yaml" native
-      - uses: actions/upload-artifact@v4
-        with:
-          name: leapp-rt-cxx-${{ matrix.platform.arch }}
-          path: ${{ runner.temp }}/leapp-rt-cxx-*-linux-${{ matrix.platform.arch }}.tar.gz
-          if-no-files-found: error
-
   release-artifacts:
-    needs: [sources, test-wheels, cxx-sdk]
+    needs: [sources, test-wheels]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -221,20 +168,15 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check complete distribution set
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           python -c "from pathlib import Path; assert len(list(Path('distributions').glob('*.whl'))) == 2"
-          for arch in x86_64 aarch64; do
-            test -s "distributions/leapp-rt-cxx-${RELEASE_TAG#runtime-v}-linux-$arch.tar.gz"
-          done
           python -m pip install twine
           python -m twine check distributions/leapp_rt-*.tar.gz distributions/*.whl
       - name: Attach core distributions to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" distributions/*.crate distributions/*.tar.gz distributions/*.whl --clobber
+        run: gh release upload "$RELEASE_TAG" distributions/*.crate distributions/leapp_rt-*.tar.gz distributions/*.whl --clobber
       - name: Attach the Bazel module source archive
         env:
           GH_TOKEN: ${{ github.token }}

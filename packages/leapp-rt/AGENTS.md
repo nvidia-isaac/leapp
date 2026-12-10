@@ -705,16 +705,12 @@ builds with `--locked`. The `runtime-release.yml` workflow handles published
 architecture from that archive. Native x86-64 and aarch64 runners audit the
 stable ABI and install the same wheel on CPython 3.11–3.14. CPU DLPack tests
 must pass on all eight combinations before the release assets are uploaded.
-The workflow also builds one C++ SDK archive per Linux architecture.
-Before upload, an independent CMake consumer links against each extracted SDK
-and runs CPU ONNX inference.
 The exporter uses `publish.yml` for its `v*` and `release-v*` tags.
 Neither workflow uploads packages to a registry.
 
-This workflow produces the core crate, sdist, wheels, C++ SDK archives, and
+This workflow produces the core crate, Python sdist and wheels, and the
 Bazel module source archive. Backend wheels come from `package-wheels`, and
-conda packages from the conda-forge feedstock,
-not from this repository. `--auditwheel skip` is only for the local SDK
+conda packages come from the conda-forge feedstock. `--auditwheel skip` is only for the local SDK
 producer's Conda packages.
 
 `check_release.py` checks versions and the core crate's contents. The crate keeps
