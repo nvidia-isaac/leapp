@@ -134,7 +134,7 @@ ONNX nodes support the following options. The execution provider settings requir
        :ref:`TensorRT setup <onnx-tensorrt-provider>` and falls back to the CUDA
        provider for operations it does not run.
    * - ``ort.intra_threads``
-     - Number of intra-op threads for this ONNX Runtime session. Set a positive
+     - Number of threads ONNX Runtime uses within an operator. Set a positive
        integer up to 2,147,483,647. If omitted, ONNX Runtime chooses the thread
        count. Supported by the native runtime on CPU and CUDA.
    * - ``ort.graph_optimization_level``
