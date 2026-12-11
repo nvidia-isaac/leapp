@@ -4,8 +4,8 @@
 
 # Write the leapp_rt Bazel module source archive to $1. The module compiles shared
 # operator sources through symlinks that leave packages/leapp-rt, so a GitHub tag
-# archive with strip_prefix would leave them dangling. Use this archive as the
-# Bazel Central Registry source instead.
+# archive with strip_prefix would leave them dangling. Release this archive for
+# applications using a Bzlmod archive_override.
 set -euo pipefail
 runtime_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../packages/leapp-rt" && pwd)
 # Only the module's source files: no parent directories, ignored build outputs,

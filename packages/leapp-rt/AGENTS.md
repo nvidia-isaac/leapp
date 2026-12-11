@@ -639,8 +639,8 @@ sources or generated bridge headers. Python tests cover the shared lifecycle too
 
 ## Runtime distribution and backend environments
 
-Consumer installation is in Sphinx, written as if the release is already
-public. The first release is being prepared, but nothing has been uploaded yet:
+The Sphinx installation guide covers published releases. This section covers
+artifacts built from the checkout:
 
 - **PyPI and crates.io:** `leapp-rt` is reserved on both. Release wheels, the
   sdist and the crate come from `runtime-release.yml` (below).
@@ -660,11 +660,10 @@ public. The first release is being prepared, but nothing has been uploaded yet:
   It installs a private native SDK on demand and extracts the matching provider
   from conda-forge's Python package. Retire this workaround when upstream ships
   the provider with the native ORT libraries.
-- **Bazel Central Registry:** the docs use `bazel_dep(name="leapp_rt")`. The
-  module compiles the shared Warp and tokenizer sources through symlinks that
-  leave `packages/leapp-rt`, so the registry `source.json` must use the
-  `leapp_rt-bazel-VERSION.tar.gz` release asset, not the GitHub tag archive with
-  `strip_prefix`. `runtime-bazel.sh` tests the same archive.
+- **Bazel release archive:** the docs use `archive_override` with the SHA-256
+  integrity of `leapp_rt-bazel-VERSION.tar.gz`. The module compiles shared
+  Warp and tokenizer sources through symlinks that leave `packages/leapp-rt`.
+  The release archive includes those sources. `runtime-bazel.sh` tests it.
 - **Backend wheels:** built by `package-wheels` in this repository. They
   contain only the plugins LEAPP compiles and never copy third-party binaries:
   the extras require PyPI's `onnxruntime`/`onnxruntime-gpu`, `torch`,
@@ -672,8 +671,8 @@ public. The first release is being prepared, but nothing has been uploaded yet:
   ORT GPU wheels tested here include the TensorRT provider and require
   TensorRT 10 libraries for it. The engine extra supplies TensorRT 11.
 
-Until the uploads happen, test with local artifacts: the local channel and
-wheelhouse below, or the feedstock's `output/` channel.
+For unpublished builds, test with the local channel and wheelhouse below or
+with the feedstock's `output/` channel.
 
 Supported targets are CUDA 13 on `linux-64` and `linux-aarch64` (ARM servers
 and Jetson with JetPack 7), plus CPU-only ONNX. The native ORT provider helper

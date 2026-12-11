@@ -78,7 +78,8 @@ connections and feedback; supply only public input ports.
   With :ref:`runtime-cuda-graph-replay`, retain the bound allocations until close
   and update values in place between calls.
 * **Device and conversions:** Direct binding requires inputs on the execution
-  device. Output placement does not move inputs. Perform contiguous copies,
+  device. Some prepared operations can stage inputs internally. Output
+  placement applies only to outputs. Perform contiguous copies,
   dtype conversions, and transfers explicitly in the producing library.
 * **Python protocol:** Inputs implement ``__dlpack__`` and ``__dlpack_device__``,
   including NumPy, PyTorch, CuPy, and returned outputs. Read-only inputs are
@@ -97,7 +98,10 @@ dimension of that port. Bounds are inclusive, and the optional step is measured
 from the minimum. For example, ``[3, 12, 2]`` permits 3, 5, 7, 9, and 11.
 The runtime checks each port's rank, dtype, fixed dimensions, bounds, and step.
 It rejects a connection at bundle load if the consumer cannot accept every size
-the producer allows. Supplied output buffers must match the actual result shape
+the producer allows. A feedback edge with a declared size range on either
+endpoint fails at bundle open, even when both ranges match. This restriction
+applies to declared size ranges. Legacy ``-1`` dimensions without bounds
+have no range to validate. Supplied output buffers must match the actual result shape
 for that invocation. See :ref:`config-variable-dimensions` for the YAML format
 and version requirement.
 
@@ -176,21 +180,24 @@ Caller-owned output buffers
 ---------------------------
 
 Supply writable output buffers to reuse allocations and allow direct backend
-binding. The runtime borrows them until the call returns.
+binding. An ordinary run borrows them until it returns. For CUDA graph
+replay, keep the bound buffers alive at stable addresses until session close.
 
 * **Buffer requirements:** Match each output's dtype and resolved shape, meet
   backend device/alignment requirements, and keep buffers disjoint from inputs
   and each other.
 * **Result contents:** Supplied outputs are omitted from the returned result.
   Only outputs without supplied buffers allocate storage and appear there.
-* **Placement:** Supplied buffers determine their own storage location.
-  Construction-time output placement applies to allocated outputs.
+* **Placement:** Native execution requires supplied buffers on the execution
+  device. For example, to receive an allocated NumPy-compatible CPU output
+  from a CUDA session, set ``output_device="cpu"`` and omit that output from
+  ``outputs``. To supply its buffer yourself, use writable CUDA storage on the
+  execution GPU.
 * **Capacity:** A backend may reject a data-dependent output buffer if its
   required capacity exceeds the final shape.
 * **Failure:** Supplied buffer contents are unspecified on error.
-* **CUDA graph replay:** Supply every public output of each enabled node. Keep
-  its CUDA buffer alive at the same address until close; ordinary calls only
-  borrow buffers until return. See :ref:`runtime-cuda-graph-replay`.
+* **CUDA graph replay:** Supply every public output of each enabled node.
+  See :ref:`runtime-cuda-graph-replay` for its binding requirements.
 * **Copies:** Reuse avoids result allocation but does not guarantee that backend
   operations or state updates avoid copies.
 
@@ -351,7 +358,9 @@ Error reporting follows the language interface:
 
 * **Python:** Bundle and execution errors expose ``code``, ``phase``, and
   ``message``; ``BundleError`` also includes ``path``. Argument and protocol
-  errors use standard Python exceptions.
+  errors use standard Python exceptions. In ``leapp-rt`` 0.1.0, re-entering
+  a closed session can raise ``lrt.RuntimeError`` without the three diagnostic
+  fields. Use ``str(exc)`` to read its message, ``session is closed``.
 * **C++:** Operational failures return ``Status`` with code, phase, and message.
   Failed calls preserve result destinations. Allocation failures and Rust
   panics are not recoverable status errors.

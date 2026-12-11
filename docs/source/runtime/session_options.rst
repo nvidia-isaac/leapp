@@ -5,8 +5,8 @@ Set options when opening the session. Peers created by ``new_session`` inherit
 those options; sessions that replay ONNX nodes as CUDA graphs require an
 independent session instead of a peer. Per-call output buffers are configured on the run operation.
 Defaults use CPU execution, preserve each output's backend storage location, and
-use internally managed CUDA streams when needed. On CUDA, ONNX nodes run through
-TensorRT and cache its engines beside the bundle; see :ref:`runtime-node-options`.
+use internally managed CUDA streams when needed. On CUDA, ONNX nodes use the CUDA provider by
+default. Select the TensorRT provider explicitly to build and cache engines. See :ref:`runtime-node-options`.
 
 Placement and execution options
 -------------------------------
@@ -21,7 +21,7 @@ Placement and execution options
    * - Execution device
      - ``device`` / ``device`` plus ``device_id`` / ``device``
      - CPU by default. CUDA moves model execution and private state to a GPU;
-       supply inputs on that device. Weigh compute savings against transfer costs.
+       supply inputs on that device for direct binding.
    * - Default output location
      - ``output_device`` / ``output_location`` / ``output_placement.default_location``
      - Unset by default, preserving backend storage without an output device
@@ -34,7 +34,7 @@ Placement and execution options
      - Empty by default. Keys are qualified public output names; each value
        overrides the default location. An unset value preserves backend placement
        for that output even when the default requests a transfer. Unknown names
-       fail session construction. Caller-supplied buffers choose their own locations.
+       fail session construction. Native caller-supplied buffers must match the execution device.
    * - Default node options
      - ``options`` in all languages
      - Empty by default. String options for every node; each node takes the
@@ -43,8 +43,8 @@ Placement and execution options
      - ``node_options`` in all languages
      - Empty by default. Maps node names to string options interpreted by each
        node's backend, replacing default node options with the same key; see
-       :ref:`runtime-node-options`. ONNX nodes can select the CUDA provider
-       instead of TensorRT or configure either provider.
+       :ref:`runtime-node-options`. ONNX nodes can select TensorRT or configure either
+       provider.
    * - CUDA graph replay
      - ``cuda_graph_replay`` in all languages
      - Empty by default. Selects node names whose backend replays a captured
@@ -148,7 +148,8 @@ ONNX nodes support the following options. The execution provider settings requir
        It overrides the engine cache defaults below.
    * - ``ort.cuda.<option>``
      - ONNX Runtime CUDA provider option, forwarded unchanged. It also applies
-       when the CUDA provider is TensorRT's fallback.
+       when the CUDA provider is TensorRT's fallback. LEAPP sets ``use_tf32=0``
+       by default. Set ``ort.cuda.use_tf32`` to ``1`` to allow TF32.
 
 Within the provider namespaces, ``device_id``, ``user_compute_stream``, and
 ``has_user_compute_stream`` are controlled by session options, and
@@ -246,10 +247,12 @@ engines in a ``leapp-cache`` folder beside the bundle YAML:
            *.engine
            *.profile
 
-Deleting ``leapp-cache`` or a node's folder is always safe; the next session
-rebuilds the engines. Delete it after changing TensorRT options, upgrading
-TensorRT or ONNX Runtime, or a failed engine build. Re-exporting a bundle needs
-no cleanup: the runtime clears a node's engines when its model files change.
+The next session rebuilds engines after you delete ``leapp-cache`` or a node's
+cache folder. Clear it after changing GPU, TensorRT options, TensorRT or ONNX
+Runtime versions, or after a failed build. Runtime 0.1.0 tracks the names,
+sizes and modification times of files beside the ONNX model. Replacing nested
+external weights or preserving file sizes and times can leave stale engines.
+Clear the cache after replacing the model or its weights in those cases.
 Leave ``leapp-cache`` out of copies and version control.
 
 If the folder can't be created, for example in a read-only bundle, the session
@@ -271,6 +274,7 @@ These snippets move the getting-started node's cache to an application folder:
          options = lrt.SessionOptions(
              device="cuda:0",
              node_options={"control": {
+                 "ort.execution_provider": "tensorrt",
                  "ort.tensorrt.trt_engine_cache_path": "/var/cache/my-app/control",
              }},
          )
@@ -284,6 +288,7 @@ These snippets move the getting-started node's cache to an application folder:
          options.device = lrt::ExecutionDevice::kCuda;
          options.device_id = 0;
          options.node_options["control"] = {
+             {"ort.execution_provider", "tensorrt"},
              {"ort.tensorrt.trt_engine_cache_path", "/var/cache/my-app/control"},
          };
 
@@ -296,6 +301,7 @@ These snippets move the getting-started node's cache to an application folder:
              device: lrt::ExecutionDevice::Cuda { device_id: 0 },
              node_options: std::collections::HashMap::from([
                  ("control".into(), std::collections::HashMap::from([
+                     ("ort.execution_provider".into(), "tensorrt".into()),
                      ("ort.tensorrt.trt_engine_cache_path".into(), "/var/cache/my-app/control".into()),
                  ])),
              ]),
@@ -310,7 +316,8 @@ for every dynamic dimension and shape input (an integer input whose values set
 other tensors' shapes). Set it with ``ort.tensorrt.trt_profile_min_shapes``,
 ``ort.tensorrt.trt_profile_opt_shapes`` and
 ``ort.tensorrt.trt_profile_max_shapes``, giving dimensions for ordinary inputs
-and values for shape inputs by public input name: ``data:12,grid:1x2x6``.
+and values for shape inputs. Use the ONNX model's local input names, as in
+``data:12,grid:1x2x6``. Omit the bundle's ``node/`` prefix.
 
 Otherwise ONNX Runtime builds the engine on the first run and rebuilds it when
 an input falls outside the range seen so far. It widens each dimension and
@@ -323,8 +330,10 @@ stays 24.
 
 Set a profile when inputs can change in different directions or rebuilding
 during inference is too slow. Make MIN and MAX valid inputs and keep inputs
-within them, and give int64 shape inputs the same OPT and MAX values, because
-ONNX Runtime applies the two in the wrong order.
+within them. ONNX Runtime 1.24.4 swaps OPT and MAX for int64 shape inputs with
+TensorRT newer than 10.10. Use the same OPT and MAX values on affected
+versions. A separate native workaround, tested with TensorRT 10.16.1,
+flattens fixed, nonempty integer inputs of rank two or higher for the provider.
 
 .. _runtime-native-tensorrt:
 
@@ -341,7 +350,8 @@ runtime loads, on a compatible GPU. ``trt`` nodes accept no
 
 When the session opens, the runtime checks that the engine's inputs and
 outputs match the node's declared ports by name, direction, dtype and rank, and
-that fixed dimensions agree; a mismatched engine is rejected before it runs.
+that fixed dimensions agree. Build the engine with linear, device-resident
+inputs and outputs. The plugin rejects host tensors and non-linear I/O formats at session open.
 
 * Execution uses the engine's first optimization profile. Inputs outside its
   shape ranges fail that call.
