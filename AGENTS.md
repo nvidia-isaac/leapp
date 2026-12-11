@@ -400,6 +400,13 @@ User-facing integration recipes belong here, not in this file.
   such as `wp.map` reach covered APIs without wrappers. Segment
   lifecycle stays in `warp/session.py`, `warp_op.py`, and
   `warp/warp_segment.py`.
+- Observe native Torch indexing through the session's `TorchFunctionMode`.
+  Assigning `torch.Tensor.__getitem__` or `__setitem__` changes CPython sequence
+  slots even after restoring the descriptors. Cover native scalar-tensor
+  construction before, during, and after sessions, including failed setup.
+  Capture belongs to the thread that called `start()`: reject cross-thread
+  annotations, traced operations, and lifecycle calls before resetting the
+  owner or removing its mode. Verify the original thread can still stop.
 - When a node records an in-place write or autocast, `functionalize_graph`
   rebuilds its FX graph in place from `torch.export`. Placeholders keep their
   names; every other node is replaced and renamed, LEAPP `node.meta` keys are

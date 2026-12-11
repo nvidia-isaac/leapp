@@ -65,6 +65,7 @@ class TracedString(str, TracedData):
         return result
 
     def _control(self, *args):
+        self.capture.node.check_capture_thread()
         self.capture.error = (
             "Input-dependent string control, indexing, or iteration is unsupported"
         )
@@ -84,6 +85,7 @@ class TracedString(str, TracedData):
         return self._control()
 
     def _add(self, left, right):
+        self.capture.node.check_capture_thread()
         from .string_patching import capture_method, plain
 
         if BUSY.get():

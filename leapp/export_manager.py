@@ -18,6 +18,7 @@
 import functools
 import inspect
 import os
+import threading
 import torch
 
 from leapp.utils.logging import _get_logger
@@ -61,6 +62,7 @@ class ExportManager:
     _initialized = False  # True after singleton __init__ completes
     # True between start() and stop() - enables graph interpretation
     _interpret_graph = False
+    _capture_thread_id = None
 
     #########################################################
     # initialization
@@ -157,7 +159,10 @@ class ExportManager:
         """Declare or replace node metadata before compilation begins."""
         if not isinstance(node_name, str) or not node_name.strip():
             raise ValueError("node_name must be a non-empty string")
-        if not ExportManager._interpret_graph and node_name not in self.nodes:
+        if (
+            not ExportManager.is_interpret_graph_enabled()
+            and node_name not in self.nodes
+        ):
             return
         created = node_name not in self.nodes
         node = self._setup_new_node(node_name) if created else self.nodes[node_name]
@@ -177,10 +182,25 @@ class ExportManager:
 
     @classmethod
     def set_interpret_graph(cls, is_enabled: bool):
+        cls.check_capture_thread()
         cls._interpret_graph = is_enabled
+        cls._capture_thread_id = threading.get_ident() if is_enabled else None
+
+    @classmethod
+    def check_capture_thread(cls):
+        """Reject capture outside the thread that owns the active session."""
+        if (
+            cls._capture_thread_id is not None
+            and cls._capture_thread_id != threading.get_ident()
+        ):
+            raise RuntimeError(
+                "LEAPP capture must run in the same Python thread as leapp.start(). "
+                "Run annotations, traced computation, and leapp.stop() in that thread."
+            )
 
     @classmethod
     def is_interpret_graph_enabled(cls):
+        cls.check_capture_thread()
         return cls._interpret_graph
 
     def release_buffer_trackers(self):
@@ -304,7 +324,7 @@ class ExportManager:
             "input_tensors", node_name, tensors
         )
 
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             return self._passthrough_dict_values(tensors)
 
         if self._string_annotations.uses_strings(tensors):
@@ -397,7 +417,7 @@ class ExportManager:
             "output_tensors", node_name, tensors
         )
 
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             return self._passthrough_dict_values(tensors)
 
         if node_name in self.nodes:
@@ -525,7 +545,7 @@ class ExportManager:
             )
             ```
         """
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             if is_tracable_tensor_type(tensors):
                 return tensors
             if isinstance(tensors, dict):
@@ -643,7 +663,7 @@ class ExportManager:
         tensors, metadata = self._normalize_named_tensor_payload(
             "state_tensors", node_name, tensors
         )
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             self._validate_flat_state_payload("state_tensors", node_name, tensors)
             return self._passthrough_dict_values(tensors)
 
@@ -678,7 +698,7 @@ class ExportManager:
         tensors, metadata = self._normalize_named_tensor_payload(
             "update_state", node_name, tensors
         )
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             self._validate_flat_state_payload("update_state", node_name, tensors)
             return self._passthrough_dict_values(tensors)
 
@@ -748,7 +768,7 @@ class ExportManager:
             (``self.h.copy_(h_out)``). Use ``state_tensors()``/``update_state()``
             for in-place patterns.
         """
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             return
 
         if node_name not in self.nodes:
@@ -776,7 +796,7 @@ class ExportManager:
 
             @functools.wraps(func)
             def wrapper(*args, **kwargs):
-                if not ExportManager._interpret_graph:
+                if not ExportManager.is_interpret_graph_enabled():
                     # TensorSemantics only annotates a tensor; pass its value.
                     def value(argument):
                         if isinstance(argument, TensorSemantics):
@@ -881,7 +901,7 @@ class ExportManager:
         outputs: list[str] = None,
         **params,
     ):
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             return nullcontext()
         warp_backend = self.patcher.warp
         if warp_backend is None:
@@ -911,7 +931,7 @@ class ExportManager:
     #########################################################
 
     def mirror_leapp_tags(self, source, target):
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             return target
         if not verify_data_exact_match(source, target):
             _get_logger().fatal(
