@@ -17,6 +17,8 @@ import yaml
 
 from leapp.leapp_graph.datatypes import TracedData, TracedInt, TracedTensor
 from leapp.leapp_graph.traced_node import TracedTensorNode
+from leapp.leapp_graph.datatypes.patching import TracingPatcher
+from leapp.utils.shape_values import enabled, suppress_dynamic_shape_tracing
 
 
 def _traced_count(name="test", values=(1.0, -1.0, 2.0)):
@@ -32,6 +34,44 @@ def _node_count(ctx):
 
 
 class TestTracedIntType(unittest.TestCase):
+    def test_data_dependent_sizes_survive_copies_and_casts(self):
+        """Fixed external shapes can produce varying intermediate lengths."""
+        patcher = TracingPatcher()
+        patcher.install()
+        self.addCleanup(patcher.uninstall)
+        ctx = TracedTensorNode(name="dependent_copies", node_index=0)
+        x = ctx.create_input(torch.tensor([1.0, -1.0, 2.0, -2.0]), name="x")
+        selected = torch.nonzero(x > 0)
+        outputs = {}
+        for name, value in (
+            ("detach", selected.detach()),
+            ("cast", selected.to(torch.float32)),
+            ("clone", selected.clone()),
+            ("alias", selected[:]),
+            ("as_tensor", torch.as_tensor(selected, dtype=torch.float64)),
+            ("tensor", torch.tensor(selected, dtype=torch.float64)),
+        ):
+            with self.subTest(operation=name):
+                self.assertIsInstance(value.shape[0], TracedInt)
+                self.assertIsInstance(value.size(0), TracedInt)
+                self.assertIsInstance(value.numel(), TracedInt)
+                outputs[name] = x.sum() * 0 + value.numel() + value.size(0) * 2
+
+        @suppress_dynamic_shape_tracing
+        def plain_sizes(value):
+            self.assertFalse(enabled(value))
+            return (*value.shape, *value.size(), value.numel(), torch.numel(value))
+
+        self.assertTrue(all(type(size) is int for size in plain_sizes(value)))
+        ctx.compile_trace(outputs)
+        self.assertFalse(enabled(value))
+        for fresh in (torch.ones(4), torch.tensor([-1.0, -2.0, 5.0, -4.0])):
+            for actual in ctx.m(fresh):
+                torch.testing.assert_close(actual, (fresh > 0).sum().float() * 3)
+        ctx.reset_trace_state()
+        self.assertTrue(value.describes_replaced_graph())
+        self.assertFalse(enabled(value))
+
     def test_integer_protocol_and_traced_data(self):
         ctx, n = _traced_count()
         self.assertIsInstance(n, TracedInt)

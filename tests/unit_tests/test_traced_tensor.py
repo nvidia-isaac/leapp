@@ -6,6 +6,7 @@
 """Tests for basic TrackedTensor operations."""
 
 import inspect
+import math
 import operator
 import pathlib
 import tempfile
@@ -29,6 +30,55 @@ Tensor = torch.Tensor | TracedTensor
 warnings.filterwarnings("ignore", message=".*legacy TorchScript-based ONNX export.*")
 warnings.filterwarnings("ignore", message=".*on empty non-base types in `__init__`.*")
 warnings.filterwarnings("ignore", message=".*feature will be removed.*")
+
+
+@pytest.mark.parametrize(
+    "case", ["scalar", "constant_row", "traced_row", "masked_rows"]
+)
+def test_assignment_broadcasts_to_runtime_selection(case):
+    """Vary empty/singleton/multiple selections with fixed external shapes."""
+
+    def assign(x):
+        if case == "masked_rows":
+            grid = x[:, None].expand(-1, 2).clone()
+            grid[x > 0] = torch.tensor([[10.0, 20.0]])
+        else:
+            selected = x[torch.nonzero(x > 0).flatten()]
+            grid = selected[:, None].expand(-1, 6).clone()
+            if case == "scalar":
+                grid[:, 1::3] = 10.0
+            elif case == "constant_row":
+                grid[:, 1::3] = torch.tensor([[10.0, 20.0]])
+            else:
+                grid[:, 1::3] = x[:2].reshape(1, 2)
+        return grid
+
+    node = TracedTensorNode("assignment")
+    sample = torch.tensor([1.0, -1.0, 2.0, -2.0])
+    node.compile_trace({"y": assign(node.create_input(sample, "x"))})
+    for fresh in (torch.ones(4), torch.tensor([-1.0, -2.0, 5.0, -4.0]), -torch.ones(4)):
+        torch.testing.assert_close(node.m(fresh), assign(fresh))
+
+
+@pytest.mark.parametrize("traced_source", [False, True], ids=["constant", "traced"])
+@pytest.mark.parametrize("shape", [(1,), (1, 1), (1, 1, 2)], ids=repr)
+def test_indexed_assignment_accepts_extra_leading_singletons(shape, traced_source):
+    """Native assignment accepts singleton source ranks above the selection."""
+    node = TracedTensorNode("singleton_assignment")
+    sample = torch.zeros(4, 2) if shape[-1] == 2 else torch.zeros(4)
+    source = torch.arange(1.0, math.prod(shape) + 1).reshape(shape)
+    x = node.create_input(sample.clone(), "x")
+    key = node.create_input(torch.tensor(1), "key")
+    value = node.create_input(source.clone(), "value") if traced_source else source
+    x[key] = value
+    node.compile_trace({"y": x})
+    for index in (0, 3):
+        expected = sample.clone()
+        value = source + 7 if traced_source else source
+        expected[index] = value
+        args = (sample.clone(), torch.tensor(index))
+        actual = node.m(*args, value) if traced_source else node.m(*args)
+        torch.testing.assert_close(actual, expected)
 
 
 @pytest.mark.parametrize(
