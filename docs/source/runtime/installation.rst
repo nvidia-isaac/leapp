@@ -21,8 +21,8 @@ and backend packages on the same release.
       :sync: python
 
       Each Linux architecture (``x86-64`` or ``aarch64``) has one core wheel for
-      standard CPython 3.11–3.14 with glibc 2.28+. Backend libraries can require a newer
-      deployment OS. NumPy is a dependency; PyTorch and CuPy are optional
+      standard CPython 3.11–3.14 with glibc 2.39+. NumPy is a dependency;
+      PyTorch and CuPy are optional
       DLPack producers and consumers. Import the runtime with ``import lrt``.
 
       Install with **one** of these methods:
@@ -38,8 +38,8 @@ and backend packages on the same release.
 
                python -m pip install leapp-rt
 
-            The core wheel contains no model runtimes or NVIDIA libraries;
-            extras install them from PyPI.
+            The release wheel contains LEAPP's compiled plugins. Extras
+            install the vendor libraries needed to use them.
 
          .. tab-item:: Pixi
 
@@ -143,7 +143,9 @@ and backend packages on the same release.
 
             Bazel supplies ``libleapp_rt.so`` when running with ``bazel run``.
             For deployment outside Bazel, ship that shared library and make it
-            available to the dynamic loader. Model libraries remain separate:
+            available to the dynamic loader. ``@leapp_rt//:runtime_shared_library``
+            contains only ``libleapp_rt.so``, so packaging rules such as
+            Skylib's ``copy_file`` can stage it. Model libraries remain separate:
             install them as described under **Model libraries** below.
 
    .. tab-item:: Rust
@@ -194,14 +196,17 @@ Use **one** of these sources, matching the method chosen above:
 
    .. tab-item:: pip extras (Python)
 
-      These extras install the model libraries from PyPI:
+      These extras install the model libraries used by the release wheel:
 
       .. code-block:: bash
 
          python -m pip install 'leapp-rt[onnx]'
          python -m pip install 'leapp-rt[onnx-cuda]'
          python -m pip install 'leapp-rt[torchscript,nativert]'
-         python -m pip install 'leapp-rt[tensorrt]'
+         python -m pip install --extra-index-url https://pypi.nvidia.com 'leapp-rt[tensorrt]'
+
+      For a GitHub release wheel, use its local filename in place of
+      ``leapp-rt``, with the same extras.
 
       Choose the command for your bundle:
 
@@ -215,13 +220,19 @@ Use **one** of these sources, matching the method chosen above:
          * - ``onnx-cuda``
            - ``onnxruntime-gpu`` with NVIDIA's CUDA and cuDNN packages
          * - ``torchscript``
-           - LEAPP's plugin and ``torch`` 2.15
+           - ``torch`` 2.15 and the CUDA runtime
          * - ``nativert``
-           - LEAPP's plugin and ``torch`` 2.15.0
+           - ``torch`` 2.15.0 and the CUDA runtime
          * - ``tensorrt``
-           - LEAPP's :ref:`TensorRT engine <runtime-native-tensorrt>` (``trt``)
-             plugin and TensorRT 11 for servers. See
-             :ref:`TensorRT setup <runtime-jetson-tensorrt>` for Jetson.
+           - TensorRT 11 and the CUDA runtime for the
+             :ref:`TensorRT engine <runtime-native-tensorrt>` (``trt``) on
+             servers. See :ref:`TensorRT setup <runtime-jetson-tensorrt>` for
+             Jetson.
+
+      Release wheels already include LEAPP's ``torchscript``, ``nativert`` and
+      ``tensorrt`` plugins; their extras install the libraries those plugins
+      load. Opening a session checks that the installed versions match the
+      plugin and otherwise names the extra to install.
 
       The GPU extras use CUDA 13. Choose ``onnx`` or ``onnx-cuda``, not both:
       ``onnxruntime`` and ``onnxruntime-gpu`` install into the same folder, and
@@ -239,7 +250,8 @@ Use **one** of these sources, matching the method chosen above:
       The extras are discovered when a session opens and need neither Pixi
       activation nor ``LD_LIBRARY_PATH``. Explicit ``LEAPP_NATIVE_BACKENDS`` or
       ``ORT_DYLIB_PATH`` settings select the manual or Pixi installation instead.
-      LEAPP's plugin wheels must match the core version.
+      Until a ``torchscript``, ``nativert`` or ``tensorrt`` extra is installed,
+      the runtime keeps its default plugin directories.
 
    .. tab-item:: Pixi packages
 

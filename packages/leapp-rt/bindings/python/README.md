@@ -4,7 +4,7 @@
 
 **Run pipelines exported by LEAPP from Python, C++, or Rust, without the training environment.**
 
-**Status:** alpha (0.1). Linux `x86-64` and `aarch64` (glibc 2.28+), CPython 3.11–3.14; GPU backends need CUDA 13 (JetPack 7 on Jetson Orin and Thor).
+**Status:** alpha (0.1). Linux `x86-64` and `aarch64` (glibc 2.39+ for release wheels), CPython 3.11–3.14. GPU backends need CUDA 13 (JetPack 7 on Jetson Orin and Thor).
 
 [LEAPP](https://github.com/nvidia-isaac/leapp) exports the policy code you already run (PyTorch, NumPy, NVIDIA Warp, string, and tokenizer operations) as per-stage models plus a YAML bundle that records how they connect. `leapp-rt` opens that bundle, checks inputs against its tensor contracts, runs each stage on its backend, carries feedback state between calls, and returns outputs through DLPack. Exported Hugging Face tokenizers and Warp kernels run natively, with nothing to build.
 
@@ -14,7 +14,7 @@
 pip install 'leapp-rt[onnx]'
 ```
 
-The core wheel contains no model runtimes; extras install the backends a bundle uses:
+The release wheels ship LEAPP's native plugins and the extras install the external model libraries a bundle uses:
 
 | Extra | Runs |
 |---|---|
@@ -23,6 +23,8 @@ The core wheel contains no model runtimes; extras install the backends a bundle 
 | `nativert` | PT2 models (NativeRT with LibTorch) |
 | `torchscript` | TorchScript models (LibTorch) |
 | `tensorrt` | Prebuilt TensorRT engines |
+
+For TensorRT binary dependencies, use `--extra-index-url https://pypi.nvidia.com`.
 
 Choose `onnx` or `onnx-cuda`, not both: they install into the same folder. Warp kernels replay with a matching `warp-lang`. The core alone inspects bundles. `leapp-rt` is also on crates.io, conda-forge (`leapp-rt`, `libleapp-rt`), and the Bazel Central Registry (`leapp_rt`); see [installation](https://nvidia-isaac.github.io/leapp/runtime/installation.html).
 
