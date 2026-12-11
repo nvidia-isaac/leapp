@@ -658,7 +658,8 @@ sources or generated bridge headers. Python tests cover the shared lifecycle too
 
 ## Runtime distribution and backend environments
 
-Consumer installation is in Sphinx.
+The Sphinx installation guide covers published releases. This section covers
+artifacts built from the checkout.
 
 - **PyPI and crates.io:** `leapp-rt` is reserved on both. Release wheels, the
   sdist and the crate come from `runtime-release.yml` (below).
@@ -678,17 +679,19 @@ Consumer installation is in Sphinx.
   It installs a private native SDK on demand and extracts the matching provider
   from conda-forge's Python package. Retire this workaround when upstream ships
   the provider with the native ORT libraries.
-- **Bazel Central Registry:** the docs use `bazel_dep(name="leapp_rt")`. The
-  module compiles the shared Warp and tokenizer sources through symlinks that
-  leave `packages/leapp-rt`, so the registry `source.json` must use the
-  `leapp_rt-bazel-VERSION.tar.gz` release asset, not the GitHub tag archive with
-  `strip_prefix`. `runtime-bazel.sh` tests the same archive.
+- **Bazel release archive:** the docs use `archive_override` with the SHA-256
+  integrity of `leapp_rt-bazel-VERSION.tar.gz`. The module compiles shared
+  Warp and tokenizer sources through symlinks that leave `packages/leapp-rt`.
+  The release archive includes those sources. `runtime-bazel.sh` tests it.
 - **Backend wheels:** release wheels include the plugins LEAPP compiles.
   For local builds, `package-wheels` builds standalone plugin wheels.
   The extras require PyPI's `onnxruntime`/`onnxruntime-gpu`, `torch`,
   `nvidia-cuda-runtime` and NVIDIA's `tensorrt-cu13-libs`. The Linux x86-64
   ORT GPU wheels tested here include the TensorRT provider and require
   TensorRT 10 libraries for it. The engine extra supplies TensorRT 11.
+
+For unpublished builds, test with the local channel and wheelhouse below or
+with the feedstock's `output/` channel.
 
 Supported targets are CUDA 13 on `linux-64` and `linux-aarch64` (ARM servers
 and Jetson with JetPack 7), plus CPU-only ONNX. The native ORT provider helper

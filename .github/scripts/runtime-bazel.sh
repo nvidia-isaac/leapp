@@ -24,7 +24,7 @@ bazel --output_user_root="$task_dir/cache" test //... \
   --symlink_prefix=/ --test_output=errors
 
 # This root module has no LEAPP setup macros, toolchain registration, or bazelrc.
-# Consume the same self-contained archive the release attaches for the registry.
+# Consume the self-contained Bazel archive attached to the runtime release.
 bash "$scripts/runtime-bazel-archive.sh" "$task_dir/runtime.tar.gz"
 cp -R tests/bazel "$task_dir/consumer"
 printf '\narchive_override(module_name = "leapp_rt", urls = ["file://%s/runtime.tar.gz"])\n' \

@@ -18,8 +18,9 @@ CPU memory is ordinary host storage. Pinned CPU memory is page-locked host
 storage, useful for CUDA transfers but requiring CUDA for allocation. CUDA memory
 belongs to a specific device and must not be dereferenced on the host.
 
-Execution device and public output location are independent. By default, outputs
-keep their backend storage location: CUDA outputs stay on CUDA, while CPU fallback
+The runtime can allocate public outputs on a different device from execution.
+Native caller-supplied output buffers must be on the execution device.
+By default, allocated outputs keep their backend storage location: CUDA outputs stay on CUDA, while CPU fallback
 and constant outputs can remain on CPU, even in a CUDA session. Request an explicit
 output location when the next consumer needs a transfer. Pinned placement can help a
 pipeline that transfers host results again, but still involves transfers and

@@ -26,7 +26,7 @@ The release wheels ship LEAPP's native plugins and the extras install the extern
 
 For TensorRT binary dependencies, use `--extra-index-url https://pypi.nvidia.com`.
 
-Choose `onnx` or `onnx-cuda`, not both: they install into the same folder. Warp kernels replay with a matching `warp-lang`. The core alone inspects bundles. `leapp-rt` is also on crates.io, conda-forge (`leapp-rt`, `libleapp-rt`), and the Bazel Central Registry (`leapp_rt`); see [installation](https://nvidia-isaac.github.io/leapp/runtime/installation.html).
+Choose `onnx` or `onnx-cuda`, not both: they install into the same folder. Warp kernels replay with a matching `warp-lang`. The core alone inspects bundles. `leapp-rt` is also on crates.io, conda-forge (`leapp-rt`, `libleapp-rt`), and in the Bazel release archive. See [installation](https://nvidia-isaac.github.io/leapp/runtime/installation.html).
 
 ## Run a bundle
 
