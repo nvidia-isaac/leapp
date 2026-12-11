@@ -17,12 +17,7 @@ use pyo3::{
 use std::{collections::HashMap, sync::Mutex};
 
 fn binding_error(py: Python<'_>, error: Error) -> PyErr {
-    crate::diagnostic(
-        py,
-        crate::runtime_error(&error),
-        error.code(),
-        error.phase(),
-    )
+    crate::runtime_error(py, &error, error.code(), error.phase())
 }
 
 // Snapshot the owners before invoking any Python stream methods.
@@ -122,12 +117,7 @@ impl PySession {
             py.import("lrt._backends")?
                 .call_method1("configure", (bundle, cuda))
                 .map_err(|error| {
-                    crate::diagnostic(
-                        py,
-                        crate::runtime_error(error),
-                        lrt::ErrorCode::Unsupported,
-                        "load",
-                    )
+                    crate::runtime_error(py, error, lrt::ErrorCode::Unsupported, "load")
                 })?;
         }
         let source = &bundle.get().inner;
@@ -190,7 +180,12 @@ impl PySession {
             .detach(|| inner.is_open())
             .map_err(|e| binding_error(slf.py(), e))?
         {
-            return Err(crate::runtime_error("session is closed"));
+            return Err(crate::runtime_error(
+                slf.py(),
+                "session is closed",
+                lrt::ErrorCode::InvalidArgument,
+                "execute",
+            ));
         }
         Ok(slf)
     }

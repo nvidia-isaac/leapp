@@ -37,6 +37,16 @@ def step(session, value=1):
     )["accumulator/next"]
 
 
+def test_enter_closed_session_reports_diagnostic():
+    session = open_session()
+    session.close()
+    with pytest.raises(lr.RuntimeError, match="session is closed") as error, session:
+        pytest.fail("entered a closed session")
+    assert error.value.code == lr.ErrorCode.INVALID_ARGUMENT
+    assert error.value.phase == "execute"
+    assert error.value.message == str(error.value)
+
+
 def test_output_lifetime_feedback_and_close():
     with open_session() as rt:
         session = rt.new_session()
