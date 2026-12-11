@@ -107,7 +107,7 @@ jobs:
           manylinux: "2_39"
           args: >-
             --locked --release --auditwheel check --manifest-path source/bindings/python/Cargo.toml
-            --out wheels -i python3.11
+            --target-dir source/target --out wheels -i python3.11
       - name: Audit and test the installed wheel
         run: |
           mkdir wheel-audits
