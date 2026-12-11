@@ -16,7 +16,7 @@ import tarfile
 import yaml
 
 from build import ROOT, digest, run
-from payloads import component_license, prepare_payloads
+from payloads import prepare_payloads
 
 
 def main():
@@ -68,9 +68,8 @@ def main():
                     "payload_sha256": digest(payload),
                     "build_string": build,
                     "summary": f"LEAPP {name.removeprefix('leapp-')} ({info['platform']})",
-                    "license": component_license(
-                        name,
-                        "LicenseRef-Vendor-Notices" if records[name] else "Apache-2.0",
+                    "license": (
+                        "LicenseRef-Vendor-Notices" if records[name] else "Apache-2.0"
                     ),
                 },
             }

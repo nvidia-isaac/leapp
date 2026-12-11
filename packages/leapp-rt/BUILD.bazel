@@ -159,6 +159,14 @@ alias(
     visibility = ["//visibility:public"],
 )
 
+# Link against :runtime. This exposes only libleapp_rt.so, for consumers that
+# stage the library into their own package or workspace.
+filegroup(
+    name = "runtime_shared_library",
+    srcs = ["//bindings/cxx:libleapp_rt.so"],
+    visibility = ["//visibility:public"],
+)
+
 cc_test(
     name = "native_backend_types_test",
     srcs = [

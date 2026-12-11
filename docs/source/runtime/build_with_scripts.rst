@@ -70,13 +70,16 @@ To add a backend to that environment later, use the channel's build string:
 Python backend wheels
 ---------------------
 
-To install the backends with pip instead, package the ``build-runtime`` output
-as wheels:
+GitHub release wheels include LEAPP's plugins. For a local source build,
+package the ``build-runtime`` output as plugin wheels and install the selected
+wheel alongside the core built from the same checkout:
 
 .. code-block:: bash
 
    pixi run package-wheels
-   python -m pip install --find-links=target/packaging/backend-wheels 'leapp-rt[torchscript]'
+   python -m pip wheel --no-deps --wheel-dir target/wheels ./bindings/python
+   python -m pip install target/wheels/leapp_rt-*.whl \
+     target/packaging/backend-wheels/leapp_rt_torchscript_cuda13-*.whl
 
 * Wheels hold only the ``torchscript``, ``nativert``, and ``tensorrt`` plugins
   that LEAPP compiles. They require the PyPI packages for everything else,
@@ -101,8 +104,8 @@ as wheels:
 
      pixi run package-wheels --allow-unreleased
      python -m pip wheel --no-deps --wheel-dir target/wheels ./bindings/python
-     python -m pip install --find-links=target/packaging/backend-wheels \
-       "$(ls target/wheels/leapp_rt-*.whl)[torchscript]"
+     python -m pip install target/wheels/leapp_rt-*.whl \
+       target/packaging/backend-wheels/leapp_rt_torchscript_cuda13-*.whl
 
 .. _manual-build-warp:
 

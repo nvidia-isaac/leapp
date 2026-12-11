@@ -1,4 +1,3 @@
-# Core runtime distributions only. Backend channels have a separate release policy.
 # Builds and attaches artifacts; does not publish to PyPI or crates.io.
 name: Build Runtime Release Distributions
 
@@ -62,16 +61,20 @@ jobs:
   wheels:
     name: Build stable ABI wheel (${{ matrix.platform.arch }})
     needs: sources
-    runs-on: ${{ matrix.platform.runner }}
-    timeout-minutes: 30
+    runs-on: [self-hosted, linux, "${{ matrix.platform.runner }}", gpu]
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         platform:
-          - {runner: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu}
-          - {runner: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu}
+          - {runner: x64, arch: x86_64, target: x86_64-unknown-linux-gnu}
+          - {runner: arm64, arch: aarch64, target: aarch64-unknown-linux-gnu}
+    env:
+      SDK_IMAGE: nvcr.io/nvidia/tritonserver:26.05-py3@sha256:f319b4364ab48ab44c846654c4aca8ed1e1c6c1687a7c510d1c58b524ca84cdc
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: leapp-rt-sources
@@ -80,24 +83,56 @@ jobs:
         run: |
           mkdir source
           tar -xzf distributions/leapp_rt-*.tar.gz -C source --strip-components=1
+      - name: Set up the backend build environment
+        run: |
+          ci_root=$(mktemp -d "$RUNNER_TEMP/leapp-wheel-XXXXXX")
+          echo "LEAPP_CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          LEAPP_CI_ROOT="$ci_root" bash .github/scripts/install-runtime-tool.sh pixi
+      - name: Stage the compiled plugins
+        run: |
+          docker run --rm --gpus all \
+            --volume "$GITHUB_WORKSPACE:/repo" --volume "$LEAPP_CI_ROOT:/ci" \
+            --volume "$(command -v pixi):/usr/local/bin/pixi:ro" \
+            --workdir /repo/packages/leapp-rt --env SDK_IMAGE \
+            --env PIXI_HOME=/ci/pixi --env PIXI_CACHE_DIR=/ci/cache/rattler \
+            --env XDG_CACHE_HOME=/ci/cache --env CARGO_HOME=/ci/cargo \
+            "$SDK_IMAGE" bash ../../.github/scripts/runtime-backends.sh wheel-plugins
       - name: Build manylinux wheel from source distribution
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.16.0
           rust-toolchain: "1.99.0"
           target: ${{ matrix.platform.target }}
-          manylinux: "2_28"
+          container: "2_28"
+          manylinux: "2_39"
           args: >-
-            --locked --release --manifest-path source/bindings/python/Cargo.toml
+            --locked --release --auditwheel check --manifest-path source/bindings/python/Cargo.toml
             --out wheels -i python3.11
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Audit core wheel contents and shared libraries
+      - name: Audit and test the installed wheel
         run: |
-          python -m pip install auditwheel==6.8.2 abi3audit==0.0.26
-          abi3audit --strict --summary wheels/*.whl
-          python packages/leapp-rt/packaging/check_release.py --wheel wheels/*.whl --report-dir wheel-audits
+          mkdir wheel-audits
+          docker run --rm --gpus all \
+            --volume "$GITHUB_WORKSPACE:/repo:ro" --volume "$PWD/wheel-audits:/audits" \
+            --workdir /repo/packages/leapp-rt ubuntu:24.04 bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends binutils ca-certificates python3-venv
+              python3 -m venv /app
+              export PATH=/app/bin:$PATH
+              set -- /repo/wheels/*.whl
+              python -m pip install auditwheel==6.8.2 abi3audit==0.0.26
+              python -m zipfile -e "$1" /tmp/abi3
+              abi3audit --strict --summary --assume-minimum-abi3 3.11 /tmp/abi3/lrt/_native.abi3.so
+              python packaging/check_release.py --bundled --wheel "$1" --report-dir /audits
+
+              export LEAPP_TORCHSCRIPT_FIXTURES=target/backend-ci/fixtures/torchscript
+              export LEAPP_PT2_FIXTURES=target/backend-ci/fixtures/pt2
+              export LEAPP_TENSORRT_FIXTURES=target/backend-ci/fixtures/tensorrt-pip
+              export CUDA_PATH=/app/lib/python3.12/site-packages/nvidia/cu13
+              python -m pip install --only-binary=:all: --extra-index-url https://pypi.nvidia.com \
+                -c "$LEAPP_TENSORRT_FIXTURES/constraints.txt" "$1[torchscript,nativert,tensorrt]" cupy-cuda13x==14.2.0
+              python tests/deployment/check_installation.py --backend torchscript nativert tensorrt \
+                --engine native --cuda --installed-only
+            '
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -107,8 +142,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: leapp-rt-wheel-${{ matrix.platform.arch }}
-          path: wheels/*-cp311-abi3-*_${{ matrix.platform.arch }}.whl
+          path: wheels/*-cp311-abi3-manylinux_2_39_${{ matrix.platform.arch }}.whl
           if-no-files-found: error
+      - name: Clean GPU runner build files
+        if: always() && env.LEAPP_CI_ROOT != ''
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo" --volume "$LEAPP_CI_ROOT:/ci" \
+            ubuntu:24.04 bash -euc 'rm -rf /repo/source /repo/wheels /repo/packages/leapp-rt/{target/backend-ci,.pixi} /ci/*'
+          rmdir "$LEAPP_CI_ROOT"
 
   test-wheels:
     name: Test wheel on Python ${{ matrix.python-version }} (${{ matrix.platform.arch }})

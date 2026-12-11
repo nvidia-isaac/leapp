@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# All callers run on Linux x86_64. Keep release binaries pinned and verified.
+# Keep release binaries pinned and verified.
 set -euo pipefail
 archive=true
 case "${1:-}" in
@@ -17,8 +17,13 @@ case "${1:-}" in
     archive=false
     ;;
   pixi)
-    url=https://github.com/prefix-dev/pixi/releases/download/v0.84.0/pixi-x86_64-unknown-linux-musl.tar.gz
-    checksum=f09fcce2b8a2a11d2db5a63863a19ce6c52822083262ea6769c2d6464588b743
+    architecture=$(uname -m)
+    case "$architecture" in
+      x86_64) checksum=f09fcce2b8a2a11d2db5a63863a19ce6c52822083262ea6769c2d6464588b743 ;;
+      aarch64) checksum=64022dc6abbdf64d7b4d1ab76b922d62b96ff46596348c3c29df7421e20bb5e3 ;;
+      *) echo "Unsupported Pixi architecture: $architecture" >&2; exit 2 ;;
+    esac
+    url="https://github.com/prefix-dev/pixi/releases/download/v0.84.0/pixi-$architecture-unknown-linux-musl.tar.gz"
     strip_components=0
     ;;
   cargo-deny)

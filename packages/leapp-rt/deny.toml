@@ -12,21 +12,11 @@ ignore = [
 
 [licenses]
 # For crates offering LGPL alongside other terms, select an allowed non-LGPL license.
-allow = ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"]
+allow = ["Apache-2.0", "MIT"]
 # Additional license terms used by specific versions in Cargo.lock.
 exceptions = [
     { crate = "foldhash@=0.2.0", allow = ["Zlib"] },
     { crate = "libloading@=0.9.0", allow = ["ISC"] },
     { crate = "target-lexicon@=0.13.5", allow = ["Apache-2.0 WITH LLVM-exception"] },
     { crate = "unicode-ident@=1.0.26", allow = ["Unicode-3.0"] },
-]
-
-# The crate's metadata covers only its bindings. It also compiles the bundled
-# Oniguruma C library, which is BSD-2-Clause (oniguruma/COPYING).
-[[licenses.clarify]]
-crate = "onig_sys@=69.9.3"
-expression = "MIT AND BSD-2-Clause"
-license-files = [
-    { path = "LICENSE.md", hash = 0x47af881f },
-    { path = "oniguruma/COPYING", hash = 0x03585aee },
 ]

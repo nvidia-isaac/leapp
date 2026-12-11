@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from email import message_from_bytes
 from pathlib import Path
@@ -101,6 +102,40 @@ class PackagingTests(unittest.TestCase):
         self.enterContext(patch.object(backends, "find_spec", side_effect=find_fixture))
         return backends
 
+    def test_release_staging_keeps_extras_and_includes_plugins(self):
+        from wheels import BUNDLED_NAMESPACE, PLUGINS, stage_for_maturin
+
+        manifest = check_release.ROOT / "bindings/python/pyproject.toml"
+        pyproject = write(self.root / "pyproject.toml", manifest.read_text())
+        project = tomllib.loads(pyproject.read_text())["project"]
+
+        def stage(backend, root, *_):
+            write(root / "backends" / backend / PLUGINS[backend])
+            return backend, set(), {"NOTICE": manifest}
+
+        with patch("wheels.stage_plugin", side_effect=stage):
+            stage_for_maturin(
+                self.root,
+                {"version": project["version"], "glibc": "2.39"},
+                "test",
+                dict.fromkeys(PLUGINS),
+                {},
+                {"cuda": "13.0"},
+            )
+
+        bundled = tomllib.loads(pyproject.read_text())["project"]
+        self.assertEqual(
+            bundled["optional-dependencies"], project["optional-dependencies"]
+        )
+        self.assertEqual(bundled["license"], "Apache-2.0")
+        self.assertIn("backend-licenses/**/*", bundled["license-files"])
+        destination = self.root / "wheel-data/platlib" / BUNDLED_NAMESPACE
+        for backend, plugin in PLUGINS.items():
+            self.assertTrue((destination / "backends" / backend / plugin).is_file())
+            self.assertTrue(
+                (self.root / "backend-licenses" / backend / "NOTICE").is_file()
+            )
+
     @unittest.skipUnless(LINUX_CC, "Linux cc")
     def test_wheel_set_rejects_unmapped_dependencies_and_abi_drift(self):
         from wheels import build_wheels
@@ -161,11 +196,22 @@ class PackagingTests(unittest.TestCase):
                     name for name in wheel.namelist() if name.endswith("/METADATA")
                 )
                 manifest = f"_leapp_rt_backends/metadata/leapp-rt-{backend}-cuda13.json"
-                self.assertIsNone(json.loads(wheel.read(manifest))["l4t"])
+                manifest = json.loads(wheel.read(manifest))
+                self.assertIsNone(manifest["l4t"])
                 dist = metadata.removesuffix("METADATA")
-                notices = message_from_bytes(wheel.read(metadata)).get_all(
-                    "License-File"
+                fields = message_from_bytes(wheel.read(metadata))
+                # Discovery checks these for bundled plugins, which have no
+                # Requires-Dist of their own.
+                self.assertCountEqual(
+                    manifest["requirements"],
+                    [
+                        requirement
+                        for requirement in fields.get_all("Requires-Dist")
+                        if not requirement.startswith("leapp-rt")
+                    ],
                 )
+                self.assertEqual(fields["License-Expression"], "Apache-2.0")
+                notices = fields.get_all("License-File")
                 self.assertIn("LEAPP-LICENSE", notices)
                 self.assertCountEqual(
                     [
@@ -376,6 +422,72 @@ assert ctypes.CDLL(str(path)).load() == 1
         with self.assertRaisesRegex(RuntimeError, "different builds"):
             backends.configure(bundle("onnx"))
 
+        bundled = self.root / "_leapp_rt_bundled_backends"
+        write(bundled / "metadata/torchscript.json", json.dumps(item))
+        self.enterContext(
+            patch.object(backends, "__file__", str(self.root / "lrt/_backends.py"))
+        )
+        backends.configure(bundle("onnx"))
+        self.assertEqual(os.environ["LEAPP_NATIVE_BACKENDS"], str(bundled / "backends"))
+
+        # Release wheels bundle every plugin whether or not its extra is
+        # installed, so discovery checks the extra's packages before loading.
+        installed = {"leapp-rt": "0.1.0", "torch": "2.7.1+cu126"}
+
+        def version(name):
+            if name not in installed:
+                raise backends.PackageNotFoundError(name)
+            return installed[name]
+
+        self.enterContext(patch.object(backends, "version", side_effect=version))
+        cuda = "nvidia-cuda-runtime>=13,<14"
+        for backend, requirement in (
+            ("torchscript", "torch>=2.15.0,<2.16"),
+            ("tensorrt", "tensorrt-cu13-libs>=11.5.0.63,<12"),
+        ):
+            write(
+                bundled / f"metadata/{backend}.json",
+                json.dumps(
+                    {
+                        **item,
+                        "package": f"leapp-rt-{backend}-cuda13",
+                        "requirements": [requirement, cuda],
+                    }
+                ),
+            )
+        os.environ.clear()
+        backends._discover.cache_clear()
+        backends.configure(bundle("onnx"))
+        # No extra installed: the core keeps its $CONDA_PREFIX and /opt defaults.
+        self.assertNotIn("LEAPP_NATIVE_BACKENDS", os.environ)
+        with self.assertRaisesRegex(
+            RuntimeError,
+            r"torch>=2\.15\.0,<2\.16 \(installed 2\.7\.1\+cu126\), "
+            r"nvidia-cuda-runtime>=13,<14 \(not installed\)\. .*"
+            r"pip install 'leapp-rt\[torchscript\]'",
+        ):
+            backends.configure(bundle("jit"))
+
+        installed.update({"torch": "2.15.0+cu130", "nvidia-cuda-runtime": "13.0.96"})
+        os.environ.clear()
+        backends._discover.cache_clear()
+        backends.configure(bundle("jit"))
+        self.assertEqual(os.environ["LEAPP_NATIVE_BACKENDS"], str(bundled / "backends"))
+        with self.assertRaisesRegex(
+            RuntimeError,
+            r"tensorrt-cu13-libs>=11\.5\.0\.63,<12 \(not installed\)\. .*"
+            r"--extra-index-url https://pypi\.nvidia\.com 'leapp-rt\[tensorrt\]'",
+        ):
+            backends.configure(bundle("trt"))
+        for have, specifier, expected in (
+            ("2.15.0+cu130", "==2.15.0", True),
+            ("2.16.0", ">=2.15.0,<2.16", False),
+            ("11.5.0.7", ">=11.5.0.63,<12", False),
+            ("13", ">=13,<14", True),
+        ):
+            with self.subTest(have=have, specifier=specifier):
+                self.assertIs(backends._satisfies(have, specifier), expected)
+
     def test_managed_onnx_sdk_discovery(self):
         backends = self.isolate_discovery()
         prefix = self.root
@@ -504,14 +616,7 @@ assert ctypes.CDLL(str(path)).load() == 1
         channel.main()
         recipes = root / "recipes"
         recipe = yaml.safe_load((recipes / f"{name}.yaml").read_text())
-        self.assertIn("MIT AND (BSD-2-Clause OR BSL-1.0)", recipe["context"]["license"])
-        # Only the backend links the tokenizer and its BSD-2-Clause Oniguruma code.
-        import payloads
-
-        self.assertNotIn("AND BSD-2-Clause AND", recipe["context"]["license"])
-        self.assertIn(
-            "AND BSD-2-Clause AND", payloads.component_license("leapp-backend-nativert")
-        )
+        self.assertEqual(recipe["context"]["license"], "Apache-2.0")
         with tarfile.open(recipes / f"{name}.tar") as archive:
             contents = [
                 archive.extractfile(entry).read().decode()

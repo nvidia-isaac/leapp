@@ -25,7 +25,7 @@ case "$backend" in
     export LD_LIBRARY_PATH="/opt/tritonserver/backends/onnxruntime:$LD_LIBRARY_PATH"
     "$python" tests/generators/generate_models.py --output "$work/fixtures/onnx"
     ;;
-  torchscript)
+  torchscript|wheel-plugins)
     "$python" -m pip install --report "$work/torch-sdk.json" \
       --index-url https://download.pytorch.org/whl/cu132 'torch==2.15.0+cu132'
     export TORCH_ROOT
@@ -72,9 +72,11 @@ for report in Path("target/backend-ci").glob("*-sdk.json"):
 print(";".join(origins))
 PY
 )
-pixi run --locked build-runtime --output "$work/packages" --glibc 2.39 \
-  --backends "$backend" --engines "${engines[@]}" --cuda --sdk-origin "$sdk_origin"
-pixi run --locked package-runtime --input "$work/packages"
+if [[ "$backend" != wheel-plugins ]]; then
+  pixi run --locked build-runtime --output "$work/packages" --glibc 2.39 \
+    --backends "$backend" --engines "${engines[@]}" --cuda --sdk-origin "$sdk_origin"
+  pixi run --locked package-runtime --input "$work/packages"
+fi
 
 # Reuse the SDK and core artifact to verify native pip extras independently.
 # The ONNX extras install PyPI's ONNX Runtime, so ONNX has no backend wheel.
@@ -83,21 +85,24 @@ if [[ "$backend" != onnx ]]; then
   pip_backends=("$backend")
   pip_sdk=()
   pip_origin=$sdk_origin
-  if [[ "$backend" == torchscript ]]; then
-    pip_backends+=(nativert)
-  fi
-  if [[ "$backend" == tensorrt ]]; then
+  case "$backend" in
+    torchscript) pip_backends+=(nativert) ;;
+    wheel-plugins) pip_backends=(torchscript nativert tensorrt) ;;
+  esac
+  if [[ "$backend" == tensorrt || "$backend" == wheel-plugins ]]; then
     # Pip extras use the TensorRT release of the conda-forge packages, not the
     # SDK image's: build the plugin against conda-forge's TensorRT and give the
     # pip check engines built by the same release.
     tensorrt_release=11.5.0.63
+    platform=linux-64
+    if [[ "$(uname -m)" == aarch64 ]]; then platform=linux-aarch64; fi
     tensorrt_sdk="$PWD/$work/tensorrt-sdk"
     mkdir -p "$tensorrt_sdk"
     cat > "$tensorrt_sdk/pixi.toml" <<EOF
 [workspace]
 name = "tensorrt-sdk"
 channels = ["conda-forge"]
-platforms = [{ name = "linux-64-cuda", platform = "linux-64", cuda = "13.0" }]
+platforms = [{ name = "$platform-cuda", platform = "$platform", cuda = "13.0" }]
 
 [dependencies]
 libnvinfer-devel = "==$tensorrt_release"
@@ -123,6 +128,10 @@ print(";".join(p["url"] + "#sha256=" + p["sha256"] for p in packages
   fi
   "${pip_sdk[@]}" pixi run --locked build-runtime --output "$work/pip-packages" --glibc 2.39 \
     --backends "${pip_backends[@]}" --engines native --cuda --sdk-origin "$pip_origin"
+  if [[ "$backend" == wheel-plugins ]]; then
+    pixi run --locked package-wheels --input "$work/pip-packages" --wheel-source ../../source
+    exit
+  fi
   pixi run --locked package-wheels --input "$work/pip-packages" --allow-unreleased
 fi
 
