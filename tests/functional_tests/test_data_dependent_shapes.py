@@ -62,15 +62,19 @@ def _shape_tensor(x):
 
 
 class TestDataDependentShapes(LEAPPFunctionalTestBase):
-    def _export_and_check(self, fn):
-        leapp.start(self.TEST_GRAPH_NAME, max_cached_io=len(SAMPLES))
-        for sample in SAMPLES:
+    def _export_and_check(
+        self, fn, backend="onnx-torchscript", samples=SAMPLES, fresh=(UNSEEN,)
+    ):
+        leapp.start(self.TEST_GRAPH_NAME, max_cached_io=len(samples))
+        for sample in samples:
             x = annotate.input_tensors("node", [TensorSemantics("x", sample)])
             annotate.output_tensors(
                 "node",
                 [TensorSemantics("y", fn(x))],
-                export_with="onnx-torchscript",
-                backend_params={"opset_version": 17},
+                export_with=backend,
+                backend_params={"opset_version": 17}
+                if backend == "onnx-torchscript"
+                else {},
             )
         leapp.stop()
         # Validation replays every cached sample, so a baked count fails here.
@@ -79,9 +83,12 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
         manager = InferenceManager(
             f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
         )
-        for value in (*SAMPLES, UNSEEN):
-            actual = torch.as_tensor(manager.run_policy({"node/x": value})["node/y"])
-            torch.testing.assert_close(actual.float(), fn(value).float())
+        device = manager.nodes["node"].device
+        for value in (*samples, *fresh):
+            actual = torch.as_tensor(
+                manager.run_policy({"node/x": value.to(device)})["node/y"]
+            )
+            torch.testing.assert_close(actual.cpu(), fn(value))
 
     def test_reshape_with_nonzero_count(self):
         self._export_and_check(_shape_index)
@@ -94,6 +101,30 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
 
     def test_tensor_built_from_shape(self):
         self._export_and_check(_shape_tensor)
+
+    def test_strided_assignment_to_copied_data_dependent_tensor(self):
+        """Re-entry and saved artifacts retain shapes of copied selections.
+
+        Counts 2/3 exercise cached validation; unseen counts 4/1 test beyond
+        the capture maximum and a singleton without changing external shapes.
+        Explicit nonzero avoids Dynamo ONNX's unrelated masked_select lowering.
+        """
+
+        def assign(x):
+            indices = torch.nonzero(x > 0).flatten()
+            selected = x[indices].clone().detach().to(dtype=torch.float64)
+            grid = selected.reshape(selected.shape[0], 1).expand(-1, 6).clone()
+            grid[:, 1::3] = grid[:, 2::3] + 10
+            return grid.sum(dim=0, keepdim=True)
+
+        samples = [torch.tensor(v) for v in ([1.0, -1, 2, -2], [1.0, 3, 2, -2])]
+        fresh = [
+            torch.tensor(v)
+            for v in ([2.0, 4, 6, 8], [-1.0, -2, 5, -4], [-1.0, -2, -3, -4])
+        ]
+        for backend in ("pt2", "onnx-dynamo", "onnx-torchscript"):
+            with self.subTest(backend=backend):
+                self._export_and_check(assign, backend, samples, fresh)
 
     def test_declared_axis_bounds_data_dependent_output(self):
         """A declared output axis bounds a size the exporter cannot bound.
