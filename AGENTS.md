@@ -400,6 +400,11 @@ User-facing integration recipes belong here, not in this file.
   such as `wp.map` reach covered APIs without wrappers. Segment
   lifecycle stays in `warp/session.py`, `warp_op.py`, and
   `warp/warp_segment.py`.
+- Preserve data-dependent shape provenance through tensor copies and aliases.
+  Size reads must honor suppression and replaced-graph guards. Indexed
+  assignment positions, broadcasting, and reshapes must use runtime shapes
+  when the destination or selection can vary; retain the fixed-shape path
+  otherwise. Test changed counts with fixed external input dimensions.
 - When a node records an in-place write or autocast, `functionalize_graph`
   rebuilds its FX graph in place from `torch.export`. Placeholders keep their
   names; every other node is replaced and renamed, LEAPP `node.meta` keys are

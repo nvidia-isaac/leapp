@@ -728,26 +728,32 @@ def _overwrite_mask(y):
         pytest.param(_overwrite_column, False, id="unused-copy"),
     ],
 )
-def test_assignment_into_a_variable_tensor_is_rejected(
-    dynamic_session, assign, output_uses_it
+@pytest.mark.parametrize("backend", ["pt2", "onnx-dynamo", "onnx-torchscript"])
+def test_assignment_into_a_variable_tensor_replays_runtime_sizes(
+    dynamic_session, assign, output_uses_it, backend
 ):
-    """Indexed assignment into a variable-length tensor names the assignment.
+    """Runtime positions keep declared sizes live through used and unused writes.
 
-    The lowering indexes the captured layout, which only the exporter detects;
-    the error must point at the user's statement and not at the declaration.
-    An assignment no output uses still fixes the length for the whole node, so
-    it must fail too instead of exporting ``x.shape[1]`` as the captured size.
+    Reload and replay at lengths above and below capture, with changed mask
+    cardinalities, to verify normalization preserves the declared domain.
     """
-    x = annotate.input_tensors("node", _sequence())
-    y = x.clone()
-    assign(y)
-    result = y if output_uses_it else x.sum(dim=1) / x.shape[1]
-    annotate.output_tensors("node", {"y": result}, export_with="pt2")
+    for _ in range(2):
+        x = annotate.input_tensors("node", _sequence())
+        y = x.clone()
+        assign(y)
+        result = y if output_uses_it else x.sum(dim=1) / x.shape[1]
+        annotate.output_tensors("node", {"y": result}, export_with=backend)
     leapp.stop()
-    site = rf"{os.path.basename(__file__)}:{assign.__code__.co_firstlineno + 1}\b"
-    with pytest.raises(ValueError, match=f"Indexed assignment.*{site}"):
-        leapp.compile_graph(visualize=False, validate=False)
-    assert not dynamic_session.exists()
+    leapp.compile_graph(visualize=False, validate=True, strict=True)
+    manager = InferenceManager(str(dynamic_session))
+    for length in (20, 4):
+        fresh = _ramp((2, length)) - 3
+        expected = fresh.clone()
+        assign(expected)
+        if not output_uses_it:
+            expected = fresh.mean(dim=1)
+        actual = manager({"node/x": fresh})["node/y"]
+        torch.testing.assert_close(actual.cpu(), expected)
 
 
 def test_dynamo_preserves_aliased_inputs_and_outputs(dynamic_session, caplog):
