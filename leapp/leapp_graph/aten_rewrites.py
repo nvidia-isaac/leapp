@@ -209,7 +209,11 @@ def _rewrite_to_copy(node: fx.Node):
 
 
 def _rewrite_interpolation(node: fx.Node, mode: str, has_align_corners=False):
-    kwargs = {"size": node.args[1], "mode": mode}
+    if node.args[1] is None:
+        # The call gave ``scale_factor``; the scale factors are the last argument.
+        kwargs = {"scale_factor": tuple(node.args[-1]), "mode": mode}
+    else:
+        kwargs = {"size": node.args[1], "mode": mode}
     if has_align_corners:
         kwargs["align_corners"] = node.args[2]
     node.args = (node.args[0],)
