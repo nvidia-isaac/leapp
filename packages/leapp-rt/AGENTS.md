@@ -702,7 +702,9 @@ builds with `--locked`. The `runtime-release.yml` workflow handles published
 `runtime-vVERSION` releases. It checks the tag and versions, runs
 `cargo publish --dry-run`, and stages the CUDA 13 plugins into that archive
 before building one `cp311-abi3` manylinux_2_39 wheel per architecture.
-Both wheel builds require a native GPU runner (x64 or arm64). Native x86-64 and aarch64 runners audit the
+Both wheels build on GitHub-hosted runners without a GPU, so the release does
+not run the CUDA install check (`check_installation.py --cuda`); run it
+manually on x86-64 and aarch64 GPUs. Native x86-64 and aarch64 runners audit the
 stable ABI and install the same wheel on CPython 3.11–3.14. CPU DLPack tests
 must pass on all eight combinations before the release assets are uploaded.
 The exporter uses `publish.yml` for its `v*` and `release-v*` tags.
