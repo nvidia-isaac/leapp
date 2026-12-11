@@ -6,15 +6,25 @@ build-backend = "maturin"
 name = "leapp-rt"
 version = "0.1.0"
 requires-python = ">=3.11"
-description = "Synchronous LEAPP inference through native backends or Triton"
+description = "Run LEAPP-exported robot policy pipelines (ONNX, PT2, TorchScript, TensorRT) from Python, C++, or Rust"
+keywords = ["robotics", "robot-learning", "policy-deployment", "inference", "onnx", "onnxruntime", "tensorrt", "pytorch", "dlpack", "edge-ai"]
 license = "Apache-2.0"
 license-files = ["LICENSE-LEAPP", "THIRD-PARTY-NOTICES.txt"]
 dependencies = ["numpy>=1.26"]
 classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Rust",
     "Operating System :: POSIX :: Linux",
+    "Environment :: GPU :: NVIDIA CUDA :: 13",
 ]
 
 [project.urls]
