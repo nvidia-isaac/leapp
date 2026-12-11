@@ -445,11 +445,12 @@ class TracedNpArray(TracedData, np.ndarray, metaclass=_TracedNpArrayMeta):
         Plain ``np.ndarray`` destinations cannot be promoted into
         ``TracedNpArray``; the destination must already be traced.
         """
+        active = self.validate_status(args=(key, value))
         real_key = TracedData.unwrap_traced_data(key)
         real_value = TracedData.unwrap_traced_data(value)
         self.view(np.ndarray)[real_key] = real_value
 
-        if not self.validate_status(args=(key, value)):
+        if not active:
             self.overwrite_port(key, value)
             return
 

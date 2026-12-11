@@ -128,6 +128,12 @@ installed.
    previously captured ``from scipy.ndimage import gaussian_filter`` alias.
    Installed patches are process-global and can affect other threads.
 
+Capture must stay in one Python thread. Call ``start()``, annotations, traced
+computation, and ``stop()`` in that thread. Cross-thread capture raises
+``RuntimeError``. After such an error, call ``stop()`` in the original thread
+to restore the session's hooks. A complete session may run in a worker thread;
+concurrent sessions are unsupported.
+
 See :doc:`../guides/patching` for a walkthrough of choosing and registering a
 replacement in an existing workflow.
 

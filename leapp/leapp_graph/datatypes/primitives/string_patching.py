@@ -123,6 +123,7 @@ def arguments(capture, value):
 
 
 def record(node, operation, target, args, kwargs):
+    node.check_capture_thread()
     return node.tracer.create_proxy(operation, target, args, kwargs)
 
 
@@ -315,8 +316,22 @@ def _capture_json(capture, original, encoder, o):
 
 
 def intercept(original, lower, *, extra_inputs=None):
+    owner_thread_id = threading.get_ident()
+
     def wrapped(*args, **kwargs):
         capture = ACTIVE.get()
+        if capture is not None:
+            capture.node.check_capture_thread()
+        elif not BUSY.get() and threading.get_ident() != owner_thread_id:
+            # Another thread has no ACTIVE context. Traced arguments still
+            # belong to the session and must not escape as native constants.
+            token = BUSY.set(True)
+            try:
+                source = TracedData.find_traced_data((args, kwargs))
+                if source is not None:
+                    source.validate_status()
+            finally:
+                BUSY.reset(token)
         if capture is None or BUSY.get():
             return original(*args, **kwargs)
         token = BUSY.set(True)

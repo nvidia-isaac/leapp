@@ -108,5 +108,9 @@ Patch scope and requirements
 * A replacement must not call the patched function.
 * Patches affect the whole Python process during the session, including other
   threads. Stop tracing before starting a session with a different patch list.
+* Keep ``start()``, annotations, traced computation, and ``stop()`` in one
+  Python thread. Native indexing is observed only in that thread. Cross-thread
+  capture raises ``RuntimeError``; the original thread must stop the session
+  to restore its hooks.
 
 See :doc:`../api/index` for the full ``leapp.start(patching=...)`` contract.
