@@ -61,14 +61,16 @@ jobs:
   wheels:
     name: Build stable ABI wheel (${{ matrix.platform.arch }})
     needs: sources
-    runs-on: [self-hosted, linux, "${{ matrix.platform.runner }}", gpu]
-    timeout-minutes: 90
+    # GitHub-hosted runners build and audit the wheels. The GPU install check is
+    # disabled until native arm64 GPU runners are available; run it manually.
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         platform:
-          - {runner: x64, arch: x86_64, target: x86_64-unknown-linux-gnu}
-          - {runner: arm64, arch: aarch64, target: aarch64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu}
     env:
       SDK_IMAGE: nvcr.io/nvidia/tritonserver:26.05-py3@sha256:f319b4364ab48ab44c846654c4aca8ed1e1c6c1687a7c510d1c58b524ca84cdc
     steps:
@@ -83,6 +85,11 @@ jobs:
         run: |
           mkdir source
           tar -xzf distributions/leapp_rt-*.tar.gz -C source --strip-components=1
+      - name: Free disk space for the SDK image
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune --all --force
+          df -h /
       - name: Set up the backend build environment
         run: |
           ci_root=$(mktemp -d "$RUNNER_TEMP/leapp-wheel-XXXXXX")
@@ -90,7 +97,7 @@ jobs:
           LEAPP_CI_ROOT="$ci_root" bash .github/scripts/install-runtime-tool.sh pixi
       - name: Stage the compiled plugins
         run: |
-          docker run --rm --gpus all \
+          docker run --rm \
             --volume "$GITHUB_WORKSPACE:/repo" --volume "$LEAPP_CI_ROOT:/ci" \
             --volume "$(command -v pixi):/usr/local/bin/pixi:ro" \
             --workdir /repo/packages/leapp-rt --env SDK_IMAGE \
@@ -108,10 +115,10 @@ jobs:
           args: >-
             --locked --release --auditwheel check --manifest-path source/bindings/python/Cargo.toml
             --target-dir source/target --out wheels -i python3.11
-      - name: Audit and test the installed wheel
+      - name: Audit the wheel
         run: |
           mkdir wheel-audits
-          docker run --rm --gpus all \
+          docker run --rm \
             --volume "$GITHUB_WORKSPACE:/repo:ro" --volume "$PWD/wheel-audits:/audits" \
             --workdir /repo/packages/leapp-rt ubuntu:24.04 bash -euc '
               apt-get update
@@ -123,15 +130,6 @@ jobs:
               python -m zipfile -e "$1" /tmp/abi3
               abi3audit --strict --summary --assume-minimum-abi3 3.11 /tmp/abi3/lrt/_native.abi3.so
               python packaging/check_release.py --bundled --wheel "$1" --report-dir /audits
-
-              export LEAPP_TORCHSCRIPT_FIXTURES=target/backend-ci/fixtures/torchscript
-              export LEAPP_PT2_FIXTURES=target/backend-ci/fixtures/pt2
-              export LEAPP_TENSORRT_FIXTURES=target/backend-ci/fixtures/tensorrt-pip
-              export CUDA_PATH=/app/lib/python3.12/site-packages/nvidia/cu13
-              python -m pip install --only-binary=:all: --extra-index-url https://pypi.nvidia.com \
-                -c "$LEAPP_TENSORRT_FIXTURES/constraints.txt" "$1[torchscript,nativert,tensorrt]" cupy-cuda13x==14.2.0
-              python tests/deployment/check_installation.py --backend torchscript nativert tensorrt \
-                --engine native --cuda --installed-only
             '
       - uses: actions/upload-artifact@v4
         if: always()
@@ -144,7 +142,7 @@ jobs:
           name: leapp-rt-wheel-${{ matrix.platform.arch }}
           path: wheels/*-cp311-abi3-manylinux_2_39_${{ matrix.platform.arch }}.whl
           if-no-files-found: error
-      - name: Clean GPU runner build files
+      - name: Clean build files
         if: always() && env.LEAPP_CI_ROOT != ''
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE:/repo" --volume "$LEAPP_CI_ROOT:/ci" \

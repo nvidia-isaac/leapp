@@ -119,12 +119,16 @@ import json, sys
 packages = json.load(sys.stdin)
 print(";".join(p["url"] + "#sha256=" + p["sha256"] for p in packages
                if p["name"].startswith(("libnvinfer", "libnvonnxparser"))))')"
-    # Keep the SDK image's TensorRT 10 and CUDA libraries away from trtexec.
-    env -u LD_LIBRARY_PATH "$python" tests/generators/generate_tensorrt_models.py \
-      --output "$work/fixtures/tensorrt-pip" --trtexec "$tensorrt_root/bin/trtexec"
-    # Engines load only with the release that built them, while the extra
-    # accepts any newer TensorRT 11; the pip check installs this release.
-    echo "tensorrt-cu13-libs==$tensorrt_release" > "$work/fixtures/tensorrt-pip/constraints.txt"
+    # trtexec needs a GPU. Release wheels build on GitHub-hosted runners without
+    # one, and only the disabled GPU check used these engines.
+    if [[ "$backend" != wheel-plugins ]] || nvidia-smi -L >/dev/null 2>&1; then
+      # Keep the SDK image's TensorRT 10 and CUDA libraries away from trtexec.
+      env -u LD_LIBRARY_PATH "$python" tests/generators/generate_tensorrt_models.py \
+        --output "$work/fixtures/tensorrt-pip" --trtexec "$tensorrt_root/bin/trtexec"
+      # Engines load only with the release that built them, while the extra
+      # accepts any newer TensorRT 11; the pip check installs this release.
+      echo "tensorrt-cu13-libs==$tensorrt_release" > "$work/fixtures/tensorrt-pip/constraints.txt"
+    fi
   fi
   "${pip_sdk[@]}" pixi run --locked build-runtime --output "$work/pip-packages" --glibc 2.39 \
     --backends "${pip_backends[@]}" --engines native --cuda --sdk-origin "$pip_origin"
