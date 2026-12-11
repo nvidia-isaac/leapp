@@ -110,7 +110,9 @@ libnvinfer-plugin-devel = "==$tensorrt_release"
 tensorrt-tools = "==$tensorrt_release"
 cuda-version = "13.*"
 EOF
-    pixi install --manifest-path "$tensorrt_sdk/pixi.toml"
+    # Hosted release runners have no GPU, so pixi cannot detect __cuda; the
+    # SDK is only linked against here, so declare the CUDA it targets.
+    CONDA_OVERRIDE_CUDA=13.0 pixi install --manifest-path "$tensorrt_sdk/pixi.toml"
     tensorrt_root="$tensorrt_sdk/.pixi/envs/default"
     pip_sdk=(env TENSORRT_ROOT="$tensorrt_root")
     pip_origin+=";$(pixi list --manifest-path "$tensorrt_sdk/pixi.toml" --json | "$python" -c '
