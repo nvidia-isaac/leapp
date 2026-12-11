@@ -105,7 +105,7 @@ class BufferTracker:
         """Replace registered buffers with TracedTensors via ``state_tensors()``."""
         from leapp.export_manager import ExportManager
 
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             return
 
         traced_node = self._export_manager.nodes.get(self._node_name)
@@ -177,7 +177,7 @@ class BufferTracker:
         from leapp.export_manager import ExportManager
         from leapp.leapp_graph.traced_node import TracedTensorNode
 
-        if not ExportManager._interpret_graph or not self._injected:
+        if not ExportManager.is_interpret_graph_enabled() or not self._injected:
             self._collected = True
             return
 

@@ -88,13 +88,14 @@ def start(
             error_type=ValueError,
         )
 
+    already_enabled = ExportManager.is_interpret_graph_enabled()
     manager = _MANAGER
     manager.set_graph_name(graph_name)
     manager.set_save_path(os.path.join(save_path, name_dir, graph_name))
     manager.ensure_save_path_exists()
     manager.configure_logger(verbose=verbose)
 
-    if ExportManager.is_interpret_graph_enabled():
+    if already_enabled:
         _get_logger().warning(
             "LEAPP graph interpretation is already enabled, "
             "calling start() again will reset the graph"
