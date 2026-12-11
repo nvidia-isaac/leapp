@@ -576,7 +576,7 @@ class InferenceManager:
         if node.has_variable_shapes:
             self._validate_tensor(node_name, node.input_description(input_name), value)
             # The stored size may differ, so replace rather than copy into it.
-            # ``reset()`` zeroes stored buffers, so never keep the caller's tensor.
+            # Keep the stored value independent of later caller mutations.
             self.value_dict[node_name][input_name] = value.detach().to(
                 node.device, copy=True
             )
@@ -621,13 +621,14 @@ class InferenceManager:
     def reset(self):
         """resets the inference manager to its initial state
 
-        This method does not reset the internal state of the nodes, only the input and output buffers.
+        This method replaces the input and output buffers without modifying aliased
+        model constants or caller tensors. It does not reset internal node state.
         It uses default initial values for feedback inputs.
         """
         with torch.no_grad():
             for buffer_group in self.value_dict.values():
-                for tensor in buffer_group.values():
-                    tensor.zero_()
+                for name, tensor in buffer_group.items():
+                    buffer_group[name] = torch.zeros_like(tensor)
 
         self._prepopulate_feedback_inputs()
 
