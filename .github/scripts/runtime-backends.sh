@@ -102,7 +102,7 @@ if [[ "$backend" != onnx ]]; then
 [workspace]
 name = "tensorrt-sdk"
 channels = ["conda-forge"]
-platforms = [{ name = "$platform-cuda", platform = "$platform", cuda = "13.0" }]
+platforms = [{ name = "$platform-cuda", platform = "$platform", cuda = "13.0", glibc = "2.39" }]
 
 [dependencies]
 libnvinfer-devel = "==$tensorrt_release"
