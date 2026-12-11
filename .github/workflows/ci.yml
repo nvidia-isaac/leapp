@@ -527,14 +527,14 @@ jobs:
           python -m pip install "${{ matrix.tensorrt-package }}"
           "torch==${{ matrix.torch-version }}"
 
-      - name: Select CUDA ONNX Runtime
-        # The base CPU dependency and Warp's GPU extra share the onnxruntime module.
-        # Install the resolved GPU wheel last so pip's order cannot hide CUDA support.
+      - name: Verify Warp installed only the GPU ONNX Runtime
         run: |
-          ort_gpu_version=$(python -c "from importlib.metadata import version; print(version('onnxruntime-gpu'))")
-          python -m pip uninstall -y onnxruntime
-          python -m pip install --force-reinstall --no-deps "onnxruntime-gpu==$ort_gpu_version"
-          python -c "import onnxruntime as ort; print(ort.__version__, ort.get_available_providers()); assert 'CUDAExecutionProvider' in ort.get_available_providers()"
+          python - <<'PY'
+          from importlib.metadata import packages_distributions
+          import onnxruntime as ort
+          assert packages_distributions()["onnxruntime"] == ["onnxruntime-gpu"]
+          assert "CUDAExecutionProvider" in ort.get_available_providers()
+          PY
 
       - name: Install Rust
         # The tokenizer operator builds with Cargo. HOME is not writable.

@@ -51,7 +51,6 @@ dependencies = [
     "torch>=2.7.0",
     "PyYAML>=6.0",
     "onnx>=1.19.0",
-    "onnxruntime>=1.20.0",
     "onnxscript>=0.7.1",
     "safetensors>=0.5.0",
     # Visualization layout/render deps.
@@ -60,6 +59,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+onnx = ["onnxruntime>=1.20.0"]
 dev = [
     "pytest",
     "ruff==0.17.1",
@@ -101,7 +101,9 @@ exclude = ["examples/**"]
 
 [tool.uv]
 conflicts = [
+    # The CPU and GPU wheels install the same onnxruntime module.
     [
+        { extra = "onnx" },
         { extra = "warp-cu12" },
         { extra = "warp-cu13" },
     ],
