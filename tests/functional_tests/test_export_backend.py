@@ -406,33 +406,25 @@ class TestTensorRTBackend(LEAPPFunctionalTestBase):
 
 
 class TestOnnxProviderSelection(unittest.TestCase):
+    def test_missing_runtime_explains_which_distribution_to_install(self):
+        program = SimplifiedONNXProgram("fake.onnx")
+        with mock.patch.dict(sys.modules, {"onnxruntime": None}):
+            with self.assertRaisesRegex(ImportError, r"leapp\[onnx\].*onnxruntime-gpu"):
+                program()
+
     def test_cuda_provider_is_always_preferred(self):
         program = SimplifiedONNXProgram("fake.onnx")
 
-        with mock.patch(
-            "leapp.backends.export_backend.ort.get_available_providers",
-            return_value=["CPUExecutionProvider", "CUDAExecutionProvider"],
-        ):
-            self.assertEqual(
-                program._get_providers(),
-                ["CUDAExecutionProvider", "CPUExecutionProvider"],
-            )
-            self.assertEqual(
-                program._get_providers(),
-                ["CUDAExecutionProvider", "CPUExecutionProvider"],
-            )
+        self.assertEqual(
+            program._get_providers(["CPUExecutionProvider", "CUDAExecutionProvider"]),
+            ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        )
 
     def test_warns_when_cuda_provider_is_unavailable(self):
         program = SimplifiedONNXProgram("fake.onnx")
 
-        with (
-            mock.patch(
-                "leapp.backends.export_backend.ort.get_available_providers",
-                return_value=["CPUExecutionProvider"],
-            ),
-            mock.patch("leapp.backends.export_backend._get_logger") as get_logger,
-        ):
-            providers = program._get_providers()
+        with mock.patch("leapp.backends.export_backend._get_logger") as get_logger:
+            providers = program._get_providers(["CPUExecutionProvider"])
 
         self.assertEqual(providers, ["CPUExecutionProvider"])
         get_logger.return_value.warning.assert_called_once_with(
