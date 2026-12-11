@@ -1010,7 +1010,10 @@ Parameters
   ready, alive, and unmodified until return.
 * ``outputs`` (optional in Python and C++) supplies writable destinations. In Rust
   use ``run_into`` with ``buffers``. Buffers must match their ports and must not
-  overlap each other or the inputs.
+  overlap each other or the inputs. Native caller buffers must be on the
+  execution device. For :ref:`runtime-cuda-graph-replay`, supply every public
+  output of each enabled node and keep its bound buffers at stable addresses
+  until the session closes.
 
 Returns
 ~~~~~~~
@@ -1028,7 +1031,17 @@ Pack a string input
 Give the packer an open bundle, a qualified input name, and the text. It reads
 the fixed width of the exported string port and returns an owned CPU
 ``uint8`` tensor shaped ``[1, 8 + max_bytes]``. Empty strings are valid.
-Packing raises an error if the UTF-8 byte length exceeds ``max_bytes``.
+A UTF-8 string longer than ``max_bytes`` fails to pack.
+
+* Python returns a NumPy array from ``lrt.pack_string(bundle: Bundle, port: str,
+  text: str) -> NDArray[np.uint8]``.
+* C++ returns ``Status`` from ``lrt::PackString(const Bundle& bundle,
+  std::string_view port, std::string_view text, ManagedTensor* tensor)``.
+  On success the destination owns the CPU tensor. Failure preserves it.
+* Rust returns ``Result<PackedString, RuntimeError>`` from
+  ``lrt::pack_string(bundle: &Bundle, port: &str, text: &str)``. ``as_tensor()``
+  and ``as_bytes()`` borrow the packed storage. ``into_bytes()`` consumes the
+  owner and returns its ``Vec<u8>``.
 
 Pass the packed tensor alongside the other inputs in the tensor map. For native
 CUDA execution, copy it to the execution device before running the session.
@@ -1238,9 +1251,11 @@ Signature
 Returns
 ~~~~~~~
 
-A session with independent feedback initialized to the captured values. With CUDA
-graph replay, open an independent session instead. C++ writes the peer into the
-destination on success.
+A session with independent feedback initialized to the captured values. Replaying an ONNX node as a CUDA graph requires an
+independently opened session. A direct ``trt`` node supports peers with shared
+engines and an independent execution context and capture per peer. See
+:ref:`runtime-cuda-graph-replay`. C++ writes the peer into the destination on
+success.
 
 .. _api-lrt-session-close:
 
@@ -1443,7 +1458,9 @@ Behavior
 
 Keep the name, descriptor, shape, strides, and allocation alive through
 ``Session::Run``. A returned ``ManagedTensor`` invokes its deleter on destruction.
-``release()`` transfers responsibility for calling that deleter exactly once. See
+``release()`` transfers responsibility for calling that deleter exactly once.
+For :ref:`runtime-cuda-graph-replay`, retain bound allocations at stable
+addresses until the session closes. See
 :doc:`/runtime/memory` for examples.
 
 ``lrt::dlpack::BorrowedTensor`` (Rust)
@@ -1522,9 +1539,19 @@ Behavior
 ``descriptor()`` or ``export(versioned)``. Either exposure disables later safe CPU
 copies across all clones. ``export`` creates a new owned lease. The unsafe
 ``borrow()`` requires ready storage, no mutations, and completion of all work within
-the borrow. The unsafe ``new(owner, copy_to_cpu)`` requires a valid, initialized
-allocation and a deleter safe across threads. An optional ``CopyToCpu`` callback
-must retain its source and synchronously initialize the entire destination.
+the borrow.
+
+For unsafe ``new(owner, copy_to_cpu)``, the caller guarantees that:
+
+* The descriptor uses a supported ABI and remains unchanged. The producer
+  permits metadata access and final deletion on any thread.
+* Storage permits writable exports, is initialized and ready for reads, and
+  is written only through descriptors or exports exposed by this owner.
+  Unsafe access must never race with a CPU copy.
+* A supplied ``CopyToCpu`` retains its source, copies exactly the descriptor's
+  contiguous bytes, and completes all transfer work before returning. It must
+  never expose the allocation or re-enter the owner. Without the callback,
+  safe copies require host-accessible storage.
 
 ``lrt::dlpack::ManagedTensor`` (Rust)
 -------------------------------------

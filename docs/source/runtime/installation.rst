@@ -10,8 +10,8 @@ Language interface
 ------------------
 
 Choose a language, then one installation method. The core is published on
-PyPI and crates.io as ``leapp-rt``, on conda-forge as ``leapp-rt`` (Python) and
-``libleapp-rt`` (C++), and in the Bazel Central Registry as ``leapp_rt``.
+PyPI and crates.io as ``leapp-rt``, and on conda-forge as ``leapp-rt``
+(Python) and ``libleapp-rt`` (C++). Bazel users can use the release archive.
 To build from a LEAPP checkout instead, see :doc:`manual_build`. Keep the core
 and backend packages on the same release.
 
@@ -20,10 +20,10 @@ and backend packages on the same release.
    .. tab-item:: Python
       :sync: python
 
-      Each Linux architecture (``x86-64`` or ``aarch64``) has one core wheel for
-      standard CPython 3.11–3.14 with glibc 2.28+. Backend libraries can require a newer
-      deployment OS. NumPy is a dependency; PyTorch and CuPy are optional
-      DLPack producers and consumers. Import the runtime with ``import lrt``.
+      The published 0.1.0 wheels support standard CPython 3.11–3.14 on
+      Linux ``x86-64`` and ``aarch64`` with glibc 2.39 or newer. NumPy is a
+      dependency. PyTorch and CuPy are optional DLPack producers and consumers.
+      Import the runtime with ``import lrt``.
 
       Install with **one** of these methods:
 
@@ -38,8 +38,8 @@ and backend packages on the same release.
 
                python -m pip install leapp-rt
 
-            The core wheel contains no model runtimes or NVIDIA libraries;
-            extras install them from PyPI.
+            The published 0.1.0 wheel includes LEAPP's compiled plugins. Extras
+            install the vendor libraries needed to use them.
 
          .. tab-item:: Pixi
 
@@ -124,15 +124,20 @@ and backend packages on the same release.
             toolchain, dependencies, and code generators. Building the core
             needs no Cargo, CMake, Pixi, Python, or model SDK installation.
 
-            Add the module from the Bazel Central Registry to your
-            application's ``MODULE.bazel``:
+            Add the checksum-pinned release archive to your application's
+            ``MODULE.bazel``:
 
             .. code-block:: python
 
                bazel_dep(name="leapp_rt", version="0.1.0")
                bazel_dep(name="rules_cc", version="0.2.17")
+               archive_override(
+                   module_name="leapp_rt",
+                   urls=["https://github.com/nvidia-isaac/leapp/releases/download/runtime-v0.1.0/leapp_rt-bazel-0.1.0.tar.gz"],
+                   integrity="sha256-ibsD6KEkFxVohQju4VRrTGBMSaxjJq3SebmGn8EMlOs=",
+               )
 
-            To use a local checkout instead, add
+            To use a local checkout, replace ``archive_override`` with
             ``local_path_override(module_name="leapp_rt", path=...)``, setting
             ``path`` to the absolute path of the checkout's ``packages/leapp-rt``
             directory. No dependency setup macros or application toolchain
@@ -143,7 +148,10 @@ and backend packages on the same release.
 
             Bazel supplies ``libleapp_rt.so`` when running with ``bazel run``.
             For deployment outside Bazel, ship that shared library and make it
-            available to the dynamic loader. Model libraries remain separate:
+            available to the dynamic loader. The release archive's
+            ``@leapp_rt//:runtime_shared_library`` target contains only
+            ``libleapp_rt.so``, so packaging rules such as Skylib's
+            ``copy_file`` can stage it. Model libraries remain separate:
             install them as described under **Model libraries** below.
 
    .. tab-item:: Rust
@@ -183,6 +191,9 @@ Model libraries
 
 Install only what the bundle uses. Model libraries are separate from the core;
 adding a supported backend does not rebuild it or require Cargo features.
+The native session runs ONNX, TorchScript, ExportedProgram (PT2) and serialized
+TensorRT engines. ``Bundle.open()`` can inspect an ExecuTorch (PTE) bundle.
+Execute PTE programs with ExecuTorch.
 Pixi is the default for locked deployments. Python applications can also use
 pip extras. Deployment needs compatible shared libraries and, for GPU work,
 an NVIDIA driver supporting CUDA 13 (JetPack 7 on Jetson), rather than the
@@ -194,52 +205,52 @@ Use **one** of these sources, matching the method chosen above:
 
    .. tab-item:: pip extras (Python)
 
-      These extras install the model libraries from PyPI:
+      Install the needed extras in a clean deployment environment. Choose one
+      ONNX Runtime distribution per environment. For CPU:
 
       .. code-block:: bash
 
          python -m pip install 'leapp-rt[onnx]'
+
+      For CUDA:
+
+      .. code-block:: bash
+
          python -m pip install 'leapp-rt[onnx-cuda]'
+
+      For TorchScript or NativeRT:
+
+      .. code-block:: bash
+
          python -m pip install 'leapp-rt[torchscript,nativert]'
-         python -m pip install 'leapp-rt[tensorrt]'
 
-      Choose the command for your bundle:
+      For serialized TensorRT engines:
 
-      .. list-table::
-         :header-rows: 1
+      .. code-block:: bash
 
-         * - Extra
-           - Installs
-         * - ``onnx``
-           - ``onnxruntime``, CPU only
-         * - ``onnx-cuda``
-           - ``onnxruntime-gpu`` with NVIDIA's CUDA and cuDNN packages
-         * - ``torchscript``
-           - LEAPP's plugin and ``torch`` 2.15
-         * - ``nativert``
-           - LEAPP's plugin and ``torch`` 2.15.0
-         * - ``tensorrt``
-           - LEAPP's :ref:`TensorRT engine <runtime-native-tensorrt>` (``trt``)
-             plugin and TensorRT 11 for servers. See
-             :ref:`TensorRT setup <runtime-jetson-tensorrt>` for Jetson.
+         python -m pip install --extra-index-url https://pypi.nvidia.com 'leapp-rt[tensorrt]'
 
-      The GPU extras use CUDA 13. Choose ``onnx`` or ``onnx-cuda``, not both:
-      ``onnxruntime`` and ``onnxruntime-gpu`` install into the same folder, and
-      opening a session reports the conflict when one replaced the other's
-      files. The Torch extras need PyPI's CUDA build of ``torch``; a CPU-only
-      build is also reported. These are the same releases as the Pixi packages.
-      Build ``trt`` engines with the installed TensorRT release, which
-      ``pip show tensorrt-cu13-libs`` prints.
+      The published 0.1.0 wheels include LEAPP's ``torchscript``,
+      ``nativert`` and ``tensorrt`` plugins. Their extras install the libraries
+      those plugins load. Opening a session checks the installed versions and
+      names the extra to install if they do not match.
 
-      ONNX on GPU uses the CUDA provider by default. For optional TensorRT
-      acceleration, see :ref:`onnx-tensorrt-provider`.
-      For native Warp replay, install the matching ``warp-lang`` wheel. The
-      Python runtime discovers it automatically. Warp executes on CUDA device 0.
+      .. _onnx-runtime-pip-packages:
 
-      The extras are discovered when a session opens and need neither Pixi
-      activation nor ``LD_LIBRARY_PATH``. Explicit ``LEAPP_NATIVE_BACKENDS`` or
-      ``ORT_DYLIB_PATH`` settings select the manual or Pixi installation instead.
-      LEAPP's plugin wheels must match the core version.
+      For ONNX with TensorRT, see :ref:`onnx-tensorrt-provider`. For Warp
+      replay, install the ``warp-lang`` wheel matching the exporter's Warp version.
+
+      To switch ONNX Runtime distributions, remove both wheels and reinstall
+      the extra you need. For CUDA, run the following.
+
+      .. code-block:: bash
+
+         python -m pip uninstall -y onnxruntime onnxruntime-gpu
+         python -m pip install 'leapp-rt[onnx-cuda]'
+
+      When a session opens, the runtime finds libraries installed by pip extras
+      automatically unless ``LEAPP_NATIVE_BACKENDS`` or ``ORT_DYLIB_PATH`` overrides
+      the corresponding search path.
 
    .. tab-item:: Pixi packages
 

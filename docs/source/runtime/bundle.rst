@@ -9,7 +9,7 @@ Opening a ``Bundle`` does not load models for execution or initialize inference
 backends. A :doc:`Session <session_functions>` performs that work when opened.
 Bundle inspection can be used on its own, without creating a session.
 
-Opening still validates graph ports and connections, referenced artifacts,
+Opening validates graph connections, referenced artifacts,
 optional SHA-256 hashes, and initial-value files, which can involve reading those
 files. Keep model and initial-value files available until session construction
 finishes; the bundle does not retain their bytes for later execution.
