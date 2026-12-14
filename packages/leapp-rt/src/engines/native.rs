@@ -559,6 +559,9 @@ impl Engine for NativeEngine {
                 RuntimeError::new("execute", anyhow::anyhow!("native model lock poisoned"))
             })?;
         let result = workspace.run(inputs, placement, outputs);
+        // Ensure any in-flight async copies finish before releasing invocation
+        // bindings, backend outputs, or borrowed caller inputs/outputs.
+        let synced = workspace.transfers.synchronize();
         // Release invocation descriptors; replay retains only effective addresses.
         workspace.output_bindings.clear();
         workspace.forwarded_bindings.clear();
@@ -573,7 +576,11 @@ impl Engine for NativeEngine {
             workspace.slots[id].clear_dynamic();
         }
 
-        result.map_err(|e| backends::error("execute", e))
+        match (result, synced) {
+            (Ok(outputs), Ok(())) => Ok(outputs),
+            (Err(error), _) => Err(backends::error("execute", error)),
+            (Ok(_), Err(error)) => Err(backends::error("execute", error)),
+        }
     }
 
     fn copy(
@@ -588,6 +595,34 @@ impl Engine for NativeEngine {
             .transfers
             .copy(input, target)
             .map_err(|e| backends::error("copy", e))
+    }
+
+    fn copy_batch(
+        &self,
+        items: &[(BorrowedTensor<'_>, MemoryLocation)],
+    ) -> Result<Vec<SharedTensor>, RuntimeError> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut workspace = self.workspace.lock().map_err(|_| {
+            RuntimeError::new("copy", anyhow::anyhow!("native workspace lock poisoned"))
+        })?;
+        let mut pending = Vec::with_capacity(items.len());
+        let enqueued = (|| -> anyhow::Result<()> {
+            for &(input, target) in items {
+                pending.push(workspace.transfers.copy_async(input, target)?);
+            }
+            Ok(())
+        })();
+        let synced = workspace.transfers.synchronize();
+        enqueued.map_err(|error| backends::error("copy", error))?;
+        synced.map_err(|error| backends::error("copy", error))?;
+        pending
+            .into_iter()
+            // SAFETY: workspace.transfers.synchronize() succeeded above.
+            .map(|copy| unsafe { copy.into_ready() })
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(|error| backends::error("copy", error))
     }
 }
 
@@ -661,32 +696,43 @@ impl Workspace {
         index: usize,
         inputs: &[(&str, BorrowedTensor<'_>)],
     ) -> anyhow::Result<()> {
-        for &(source, slot) in &self.calls[index].staged_inputs {
-            if source == slot && !self.forwarded_bindings.contains_key(&source) {
-                continue;
+        let stage = (|| -> anyhow::Result<()> {
+            for &(source, slot) in &self.calls[index].staged_inputs {
+                if source == slot && !self.forwarded_bindings.contains_key(&source) {
+                    continue;
+                }
+                let tensor = *Self::forwarded_input(&self.slots, &self.forwarded_bindings, source)?
+                    .descriptor();
+                if self.calls[index].input_alignment != 0
+                    && self.calls[index].replay.is_none()
+                    && crate::engines::memory::dlpack::location(tensor.device)? == self.location
+                {
+                    // A supplied output can already be on the consumer's device,
+                    // even when its producer's normal output location differs.
+                    continue;
+                }
+                let target = &mut self.slots[slot];
+                let fixed = target.fixed.as_ref().unwrap();
+                if tensor.data == fixed.view().descriptor().data && tensor.byte_offset == 0 {
+                    continue;
+                }
+                let len = fixed.buffer.len;
+                // SAFETY: completed producer storage lives through the graph. Ports
+                // match, and the staging destination is separate from this view.
+                let pending = unsafe {
+                    target.assign_validated_async(
+                        BorrowedTensor::new(&tensor),
+                        len,
+                        &mut self.transfers,
+                    )?
+                };
+                debug_assert!(pending.is_none());
             }
-            let tensor =
-                *Self::forwarded_input(&self.slots, &self.forwarded_bindings, source)?.descriptor();
-            if self.calls[index].input_alignment != 0
-                && self.calls[index].replay.is_none()
-                && crate::engines::memory::dlpack::location(tensor.device)? == self.location
-            {
-                // A supplied output can already be on the consumer's device,
-                // even when its producer's normal output location differs.
-                continue;
-            }
-            let target = &mut self.slots[slot];
-            let fixed = target.fixed.as_ref().unwrap();
-            if tensor.data == fixed.view().descriptor().data && tensor.byte_offset == 0 {
-                continue;
-            }
-            let len = fixed.buffer.len;
-            // SAFETY: completed producer storage lives through the graph. Ports
-            // match, and the staging destination is separate from this view.
-            unsafe {
-                target.assign_validated(BorrowedTensor::new(&tensor), len, &mut self.transfers)?;
-            }
-        }
+            Ok(())
+        })();
+        let synced = self.transfers.synchronize();
+        stage?;
+        synced?;
         self.run_prepared(index, inputs)
     }
 
@@ -770,20 +816,32 @@ impl Workspace {
         inputs: &[(&str, BorrowedTensor<'_>)],
     ) -> anyhow::Result<()> {
         let call = &self.plan.calls[index];
-        let staged = call
-            .inputs
-            .iter()
-            .map(|&id| {
-                if self.input_positions[id].is_none() {
+        let mut pending_staged = Vec::with_capacity(call.inputs.len());
+        let stage_result = (|| -> anyhow::Result<()> {
+            for &id in &call.inputs {
+                let copy = if self.input_positions[id].is_none() {
                     let value = Self::forwarded_input(&self.slots, &self.forwarded_bindings, id)?;
                     if crate::engines::memory::dlpack::location(value.descriptor().device)?
                         != self.location
                     {
-                        return self.transfers.copy(value, self.location).map(Some);
+                        Some(self.transfers.copy_async(value, self.location)?)
+                    } else {
+                        None
                     }
-                }
-                Ok(None)
-            })
+                } else {
+                    None
+                };
+                pending_staged.push(copy);
+            }
+            Ok(())
+        })();
+        let synced = self.transfers.synchronize();
+        stage_result?;
+        synced?;
+        let staged = pending_staged
+            .into_iter()
+            // SAFETY: self.transfers.synchronize() succeeded above.
+            .map(|copy| copy.map(|c| unsafe { c.into_ready() }).transpose())
             .collect::<anyhow::Result<Vec<_>>>()?;
         let inputs = call
             .inputs
@@ -847,23 +905,36 @@ impl Workspace {
         // Refresh existing slots for fixed feedback and backends that disable
         // borrowing. Session keeps committed values, so a failed invocation is
         // restored from those values before the next attempt, including reset.
-        for &(slot, order) in &self.staged_inputs {
-            if order >= self.plan.public_inputs {
-                self.input_bytes[order] = plan::check(
-                    &self.slots[slot].spec,
-                    inputs[order].1,
-                    self.slots[slot].view()?.descriptor().device,
-                )?;
+        let mut pending_dynamic = Vec::new();
+        let stage = (|| -> anyhow::Result<()> {
+            for &(slot, order) in &self.staged_inputs {
+                if order >= self.plan.public_inputs {
+                    self.input_bytes[order] = plan::check(
+                        &self.slots[slot].spec,
+                        inputs[order].1,
+                        self.slots[slot].view()?.descriptor().device,
+                    )?;
+                }
+                // SAFETY: NativeEngine::validate checked public inputs; private
+                // copies were checked above. input_bytes has current lengths.
+                if let Some(copy) = unsafe {
+                    self.slots[slot].assign_validated_async(
+                        inputs[order].1,
+                        self.input_bytes[order],
+                        &mut self.transfers,
+                    )?
+                } {
+                    pending_dynamic.push((slot, copy));
+                }
             }
-            // SAFETY: NativeEngine::validate checked public inputs; private
-            // copies were checked above. input_bytes has current lengths.
-            unsafe {
-                self.slots[slot].assign_validated(
-                    inputs[order].1,
-                    self.input_bytes[order],
-                    &mut self.transfers,
-                )?;
-            }
+            Ok(())
+        })();
+        let synced = self.transfers.synchronize();
+        stage?;
+        synced?;
+        for (slot, copy) in pending_dynamic {
+            // SAFETY: self.transfers.synchronize() succeeded above.
+            self.slots[slot].set_dynamic(unsafe { copy.into_ready()? });
         }
 
         // Caller-provided buffers set output destinations; placement selects
@@ -916,40 +987,55 @@ impl Workspace {
         }
 
         // Collect owned results; caller-provided destinations are already filled.
-        self.plan
-            .outputs
-            .iter()
-            .filter(|(name, _)| !buffers.contains_key(name.as_str()))
-            .map(|(name, &id)| {
+        // Keep `pending` alive across synchronize() so in-flight async copies never
+        // target a dropped buffer on partial failure, and materialize SharedTensors
+        // only after synchronize() succeeds.
+        let mut pending = IndexMap::with_capacity(self.plan.outputs.len());
+        let collect = (|| -> anyhow::Result<()> {
+            for (name, &id) in &self.plan.outputs {
+                if buffers.contains_key(name.as_str()) {
+                    continue;
+                }
                 let value = if let Some(buffer) = self.allocated_outputs.get(&id) {
                     // SAFETY: successful execution initialized this complete allocation.
-                    unsafe {
+                    transfers::PendingOutput::Ready(unsafe {
                         crate::engines::memory::dlpack::from_buffer(
                             crate::engines::memory::dlpack::dl_type(self.slots[id].spec.dtype),
                             self.slots[id].spec.shape.dims.clone(),
                             buffer.clone(),
                         )
-                    }?
+                    }?)
                 } else if let Some(tensor) = self.forwarded_bindings.get(&id) {
                     // SAFETY: retain backend owners until this independent public
                     // result is complete; forwarded results may alias inputs/state.
                     let view = unsafe { BorrowedTensor::new(tensor) };
-                    self.transfers.copy(
-                        view,
-                        placement
-                            .location(name)
-                            .unwrap_or(self.slots[id].location()),
-                    )?
+                    transfers::PendingOutput::Copy(
+                        self.transfers.copy_async(
+                            view,
+                            placement
+                                .location(name)
+                                .unwrap_or(self.slots[id].location()),
+                        )?,
+                    )
                 } else {
-                    self.slots[id].snapshot(
+                    self.slots[id].snapshot_async(
                         placement
                             .location(name)
                             .unwrap_or_else(|| self.slots[id].location()),
                         &mut self.transfers,
                     )?
                 };
-                Ok((name.clone(), value))
-            })
+                pending.insert(name.clone(), value);
+            }
+            Ok(())
+        })();
+        let synced = self.transfers.synchronize();
+        collect?;
+        synced?;
+        pending
+            .into_iter()
+            // SAFETY: self.transfers.synchronize() succeeded above.
+            .map(|(name, value)| Ok((name, unsafe { value.into_ready()? })))
             .collect()
     }
 }

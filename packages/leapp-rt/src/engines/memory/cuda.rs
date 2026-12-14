@@ -4,8 +4,10 @@
 use crate::engines::error::{Error, ErrorKind, Result};
 use crate::MemoryLocation;
 use std::{
+    collections::HashMap,
     ffi::{c_int, c_void},
     ptr::{self, NonNull},
+    sync::{Mutex, OnceLock},
 };
 
 mod cuda_runtime_api;
@@ -15,6 +17,104 @@ const COPY_HOST_TO_DEVICE: c_int = 1;
 const COPY_DEVICE_TO_HOST: c_int = 2;
 const COPY_DEVICE_TO_DEVICE: c_int = 3;
 const STREAM_NON_BLOCKING: u32 = 1;
+const DEV_ATTR_MEMORY_POOLS_SUPPORTED: c_int = 115;
+const MEM_POOL_ATTR_RELEASE_THRESHOLD: c_int = 4;
+const MEM_ALLOCATION_TYPE_PINNED: c_int = 1;
+const MEM_HANDLE_TYPE_NONE: c_int = 0;
+const MEM_LOCATION_TYPE_DEVICE: c_int = 1;
+const MEM_POOL_RELEASE_THRESHOLD_BYTES: u64 = 256 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct DevicePool {
+    api: &'static cuda_runtime_api::MemPoolApi,
+    pool: *mut c_void,
+    sync_stream: *mut c_void,
+}
+
+// SAFETY: CUDA memory pool and stream handles are process-lifetime runtime handles
+// created on the device's primary context; every operation selects its device.
+unsafe impl Send for DevicePool {}
+unsafe impl Sync for DevicePool {}
+
+static DEVICE_POOLS: OnceLock<Mutex<HashMap<u32, Option<DevicePool>>>> = OnceLock::new();
+
+fn device_pool(
+    api: &'static cuda_runtime_api::CudaRuntimeApi,
+    device_id: u32,
+) -> Option<DevicePool> {
+    let pool_api = api.mempool.as_ref()?;
+    let mut pools = DEVICE_POOLS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(&cached) = pools.get(&device_id) {
+        return cached;
+    }
+    let created = create_device_pool(api, pool_api, device_id);
+    pools.insert(device_id, created);
+    created
+}
+
+fn create_device_pool(
+    api: &'static cuda_runtime_api::CudaRuntimeApi,
+    pool_api: &'static cuda_runtime_api::MemPoolApi,
+    device_id: u32,
+) -> Option<DevicePool> {
+    let device = c_int::try_from(device_id).ok()?;
+    let mut supported: c_int = 0;
+    // SAFETY: supported is a live output parameter for a validated device ID.
+    let attr_ok = unsafe {
+        (pool_api.cudaDeviceGetAttribute)(&mut supported, DEV_ATTR_MEMORY_POOLS_SUPPORTED, device)
+            == 0
+    };
+    if !attr_ok || supported == 0 {
+        return None;
+    }
+    let _guard = Device::with_api(api, device_id).ok()?;
+    let props = cuda_runtime_api::CudaMemPoolProps {
+        alloc_type: MEM_ALLOCATION_TYPE_PINNED,
+        handle_types: MEM_HANDLE_TYPE_NONE,
+        location: cuda_runtime_api::CudaMemLocation {
+            kind: MEM_LOCATION_TYPE_DEVICE,
+            id: device,
+        },
+        win32_security_attributes: ptr::null_mut(),
+        max_size: 0,
+        usage: 0,
+        reserved: [0; 54],
+    };
+    let mut pool = ptr::null_mut();
+    // SAFETY: props is initialized for a pinned device pool on this valid device.
+    let pool_ok = unsafe { (pool_api.cudaMemPoolCreate)(&mut pool, &props) == 0 };
+    if !pool_ok || pool.is_null() {
+        return None;
+    }
+    let mut threshold = MEM_POOL_RELEASE_THRESHOLD_BYTES;
+    // SAFETY: cudaMemPoolAttrReleaseThreshold uses a u64 value on our owned pool.
+    unsafe {
+        let _ = (pool_api.cudaMemPoolSetAttribute)(
+            pool,
+            MEM_POOL_ATTR_RELEASE_THRESHOLD,
+            (&mut threshold as *mut u64).cast(),
+        );
+    }
+    let mut sync_stream = ptr::null_mut();
+    // SAFETY: sync_stream is a live output parameter on the selected device.
+    let stream_ok =
+        unsafe { (api.cudaStreamCreateWithFlags)(&mut sync_stream, STREAM_NON_BLOCKING) == 0 };
+    if !stream_ok || sync_stream.is_null() {
+        // SAFETY: pool was created above and has no live allocations.
+        unsafe {
+            (pool_api.cudaMemPoolDestroy)(pool);
+        }
+        return None;
+    }
+    Some(DevicePool {
+        api: pool_api,
+        pool,
+        sync_stream,
+    })
+}
 
 /// A caller-owned CUDA stream handle (`cudaStream_t` or `CUstream`).
 ///
@@ -171,14 +271,34 @@ pub(crate) fn allocate(len: usize, location: MemoryLocation, zeroed: bool) -> Re
             }
             MemoryLocation::Cuda { device_id } => {
                 let _device = Device::select(device_id)?;
-                api.check((api.cudaMalloc)(&mut raw, len))?;
-                if zeroed {
-                    if let Err(error) = api
-                        .check((api.cudaMemset)(raw, 0, len))
-                        .and_then(|_| api.check((api.cudaDeviceSynchronize)()))
-                    {
-                        (api.cudaFree)(raw);
+                if let Some(pool) = device_pool(api, device_id) {
+                    api.check((pool.api.cudaMallocFromPoolAsync)(
+                        &mut raw,
+                        len,
+                        pool.pool,
+                        pool.sync_stream,
+                    ))?;
+                    let ready = if zeroed {
+                        api.check((pool.api.cudaMemsetAsync)(raw, 0, len, pool.sync_stream))
+                    } else {
+                        Ok(())
+                    }
+                    .and_then(|_| api.check((api.cudaStreamSynchronize)(pool.sync_stream)));
+                    if let Err(error) = ready {
+                        (pool.api.cudaFreeAsync)(raw, pool.sync_stream);
+                        let _ = (api.cudaStreamSynchronize)(pool.sync_stream);
                         return Err(error);
+                    }
+                } else {
+                    api.check((api.cudaMalloc)(&mut raw, len))?;
+                    if zeroed {
+                        if let Err(error) = api
+                            .check((api.cudaMemset)(raw, 0, len))
+                            .and_then(|_| api.check((api.cudaDeviceSynchronize)()))
+                        {
+                            (api.cudaFree)(raw);
+                            return Err(error);
+                        }
                     }
                 }
             }
@@ -201,7 +321,11 @@ pub(crate) unsafe fn free(ptr: NonNull<u8>, location: MemoryLocation) {
             }
             MemoryLocation::Cuda { device_id } => {
                 if let Ok(_device) = Device::with_api(api, device_id) {
-                    (api.cudaFree)(ptr.as_ptr().cast());
+                    if let Some(pool) = device_pool(api, device_id) {
+                        (pool.api.cudaFreeAsync)(ptr.as_ptr().cast(), ptr::null_mut());
+                    } else {
+                        (api.cudaFree)(ptr.as_ptr().cast());
+                    }
                 }
             }
             MemoryLocation::Cpu => unreachable!(),
@@ -295,12 +419,42 @@ impl HandoffStream {
         Ok(producer())
     }
 
-    /// Copy ready storage and wait only for this stream, including on errors.
+    pub(crate) fn device(&self) -> u32 {
+        self.device
+    }
+
+    /// Allocate uninitialized device storage stream-ordered on this stream.
+    /// The caller must use the allocation on this stream and call `synchronize()`
+    /// before exposing it to any other stream or releasing it.
+    pub(crate) fn allocate_async(&self, len: usize) -> Result<NonNull<u8>> {
+        let guard = Device::select(self.device)?;
+        let api = guard.api;
+        let mut raw = ptr::null_mut();
+        // SAFETY: raw is writable, self.stream is live on self.device, and caller validated len.
+        unsafe {
+            if let Some(pool) = device_pool(api, self.device) {
+                api.check((pool.api.cudaMallocFromPoolAsync)(
+                    &mut raw,
+                    len,
+                    pool.pool,
+                    self.stream,
+                ))?;
+            } else {
+                api.check((api.cudaMalloc)(&mut raw, len))?;
+            }
+        }
+        NonNull::new(raw.cast())
+            .ok_or_else(|| Error::new(ErrorKind::Internal, "buffer", "CUDA returned null storage"))
+    }
+
+    /// Enqueue a copy of ready storage on this stream without waiting.
+    /// Caller must call `synchronize()` before reading `dst` or releasing `src`/`dst`.
     /// # Safety
     /// Source/destination must be disjoint, live regions of `len` bytes on the
-    /// declared devices. This stream must belong to the CUDA destination, or
-    /// the source device for device-to-host copies.
-    pub(crate) unsafe fn copy_ready(
+    /// declared devices, and remain live until this stream is synchronized.
+    /// This stream must belong to the CUDA destination, or the source device
+    /// for device-to-host copies.
+    pub(crate) unsafe fn copy_async(
         &self,
         dst: *mut c_void,
         target: MemoryLocation,
@@ -310,9 +464,9 @@ impl HandoffStream {
     ) -> Result<()> {
         let guard = Device::select(self.device)?;
         let api = guard.api;
-        // SAFETY: caller supplies valid regions and retains them through this wait.
+        // SAFETY: caller supplies valid regions and retains them until synchronize().
         unsafe {
-            let result = match (source, target) {
+            match (source, target) {
                 (
                     MemoryLocation::Cuda { device_id: from },
                     MemoryLocation::Cuda { device_id: to },
@@ -343,9 +497,7 @@ impl HandoffStream {
                     self.stream,
                 )),
                 _ => unreachable!("CPU copies do not require a CUDA stream"),
-            };
-            let completed = api.check((api.cudaStreamSynchronize)(self.stream));
-            result.and(completed)
+            }
         }
     }
 

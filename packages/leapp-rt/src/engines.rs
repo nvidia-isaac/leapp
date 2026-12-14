@@ -114,6 +114,16 @@ pub(crate) trait Engine: Send + Sync {
     ) -> Result<SharedTensor, RuntimeError> {
         memory::dlpack::copy(input, Some(target)).map_err(Into::into)
     }
+    /// Always produce independent, ready storage for every item, even at the same location.
+    fn copy_batch(
+        &self,
+        items: &[(BorrowedTensor<'_>, MemoryLocation)],
+    ) -> Result<Vec<SharedTensor>, RuntimeError> {
+        items
+            .iter()
+            .map(|&(input, target)| self.copy(input, target))
+            .collect()
+    }
 }
 
 /// One node's folder for runtime caches such as TensorRT engines:

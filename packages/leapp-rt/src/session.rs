@@ -428,55 +428,71 @@ impl Session {
         );
         let mut outputs = engine.run(&values, &self.engine_placement, buffers)?;
         if !buffers.is_empty() {
+            let mut buffer_names = Vec::new();
+            let mut buffer_copies = Vec::new();
             for name in &self.feedback_sources {
                 if let Some(buffer) = buffers.get(name.as_str()) {
+                    buffer_names.push(name);
                     // SAFETY: successful inference initialized this exclusive buffer.
-                    outputs.insert(
-                        name.clone(),
-                        engine.copy(unsafe { buffer.borrow() }, self.state_location)?,
-                    );
+                    buffer_copies.push((unsafe { buffer.borrow() }, self.state_location));
+                }
+            }
+            if !buffer_copies.is_empty() {
+                for (name, copied) in buffer_names
+                    .into_iter()
+                    .zip(engine.copy_batch(&buffer_copies)?)
+                {
+                    outputs.insert(name.clone(), copied);
                 }
             }
         }
-        let output = |name: &str| -> anyhow::Result<SharedTensor> {
-            outputs.get(name).cloned().ok_or_else(|| {
+        let output = |name: &str| -> anyhow::Result<&SharedTensor> {
+            outputs.get(name).ok_or_else(|| {
                 crate::error::Internal(format!("missing engine output {name}")).into()
             })
         };
-        let public_outputs = self
-            .output_specs
-            .keys()
-            .filter(|name| !buffers.contains_key(name.as_str()))
-            .map(|name| {
-                let value = output(name)?;
-                let value = if self.feedback_sources.contains(name) {
-                    // SAFETY: completed output storage has not been published to a foreign writer.
-                    engine.copy(
-                        unsafe { value.borrow() },
-                        self.placement
-                            .location(name)
-                            .unwrap_or_else(|| value.location()),
-                    )?
-                } else {
-                    value
-                };
-                Ok((name.clone(), value))
-            })
-            .collect::<anyhow::Result<_>>()?;
-        let feedback = self
-            .feedback
-            .iter()
-            .map(|(input, source)| {
-                let value = output(source)?;
-                let value = if value.location() == self.state_location {
-                    value
-                } else {
-                    // Move private feedback only; the public output keeps its location.
-                    engine.copy(unsafe { value.borrow() }, self.state_location)?
-                };
-                Ok((input.clone(), value))
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut public_outputs = IndexMap::with_capacity(self.output_specs.len());
+        let mut isolation_indices = Vec::new();
+        let mut pending_copies = Vec::new();
+        for name in self.output_specs.keys() {
+            if buffers.contains_key(name.as_str()) {
+                continue;
+            }
+            let value = output(name)?;
+            if self.feedback_sources.contains(name) {
+                isolation_indices.push(public_outputs.len());
+                // SAFETY: completed output storage has not been published to a foreign writer,
+                // and `outputs` keeps it alive through copy_batch.
+                pending_copies.push((
+                    unsafe { value.borrow() },
+                    self.placement
+                        .location(name)
+                        .unwrap_or_else(|| value.location()),
+                ));
+            }
+            public_outputs.insert(name.clone(), value.clone());
+        }
+        let mut feedback = Vec::with_capacity(self.feedback.len());
+        let mut feedback_move_indices = Vec::new();
+        for (input, source) in &self.feedback {
+            let value = output(source)?;
+            if value.location() != self.state_location {
+                feedback_move_indices.push(feedback.len());
+                // Move private feedback only; the public output keeps its location.
+                // SAFETY: `outputs` keeps this completed tensor alive through copy_batch.
+                pending_copies.push((unsafe { value.borrow() }, self.state_location));
+            }
+            feedback.push((input.clone(), value.clone()));
+        }
+        if !pending_copies.is_empty() {
+            let mut copied = engine.copy_batch(&pending_copies)?.into_iter();
+            for index in isolation_indices {
+                public_outputs[index] = copied.next().expect("copy_batch length matches request");
+            }
+            for index in feedback_move_indices {
+                feedback[index].1 = copied.next().expect("copy_batch length matches request");
+            }
+        }
         self.inputs.extend(feedback);
         Ok(RunResult {
             outputs: public_outputs,

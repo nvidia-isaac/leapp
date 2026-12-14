@@ -286,16 +286,49 @@ impl Slot {
         len: usize,
         transfers: &mut super::Transfers,
     ) -> Result<()> {
+        // SAFETY: caller validated value layout and retains it through synchronize().
+        let pending = unsafe { self.assign_validated_async(value, len, transfers) };
+        let synced = transfers.synchronize();
+        match (pending, synced) {
+            (Ok(Some(copy)), Ok(())) => {
+                // SAFETY: synchronize() completed above.
+                self.dynamic = Some(unsafe { copy.into_ready()? });
+                Ok(())
+            }
+            (Ok(None), Ok(())) => Ok(()),
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+        }
+    }
+
+    /// Enqueue a copy into this slot without synchronizing CUDA streams.
+    /// Fixed slots write in place and return `None`; dynamic slots return a
+    /// `PendingCopy` that the caller must keep alive through `transfers.synchronize()`
+    /// and then commit with `set_dynamic()`.
+    /// # Safety
+    /// The immutable value must have passed matches for this slot, with byte size len.
+    pub unsafe fn assign_validated_async(
+        &mut self,
+        value: BorrowedTensor<'_>,
+        len: usize,
+        transfers: &mut super::Transfers,
+    ) -> Result<Option<super::transfers::PendingCopy>> {
         if let Some(fixed) = &mut self.fixed {
             // SAFETY: the validated value fits this exclusively owned workspace slot.
             unsafe {
-                transfers.write(value, &fixed.buffer)?;
+                transfers.write_async(value, &fixed.buffer)?;
             }
+            Ok(None)
         } else {
-            // SAFETY: the caller checked the layout and retains it through this copy.
-            self.dynamic = Some(unsafe { transfers.copy_validated(value, self.location, len)? });
+            // SAFETY: the caller checked the layout and retains it through synchronize().
+            Ok(Some(unsafe {
+                transfers.copy_validated_async(value, self.location, len)?
+            }))
         }
-        Ok(())
+    }
+
+    pub fn set_dynamic(&mut self, value: SharedTensor) {
+        self.dynamic = Some(value);
     }
 
     pub fn clear_dynamic(&mut self) {
@@ -308,21 +341,39 @@ impl Slot {
             .map_or(self.location, SharedTensor::location)
     }
 
+    #[cfg(test)]
     pub fn snapshot(
         &self,
         target: MemoryLocation,
         transfers: &mut super::Transfers,
     ) -> Result<SharedTensor> {
+        let result = self.snapshot_async(target, transfers);
+        let synced = transfers.synchronize();
+        match (result, synced) {
+            // SAFETY: synchronize() completed above.
+            (Ok(pending), Ok(())) => unsafe { pending.into_ready() },
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+        }
+    }
+
+    pub fn snapshot_async(
+        &self,
+        target: MemoryLocation,
+        transfers: &mut super::Transfers,
+    ) -> Result<super::transfers::PendingOutput> {
         if let Some(value) = &self.dynamic {
             // Independently owned backend results can be returned without another copy.
             if target == value.location() {
-                return Ok(value.clone());
+                return Ok(super::transfers::PendingOutput::Ready(value.clone()));
             }
-            // SAFETY: private, completed backend storage remains alive through the copy.
+            // SAFETY: private, completed backend storage remains alive through synchronize().
             return unsafe {
                 let view = value.borrow();
                 let (_, len) = dlpack::layout_unchecked(*view.descriptor());
-                transfers.copy_validated(view, target, len)
+                transfers
+                    .copy_validated_async(view, target, len)
+                    .map(super::transfers::PendingOutput::Copy)
             };
         }
         let fixed = self
@@ -331,7 +382,11 @@ impl Slot {
             .with_context(|| format!("uninitialized slot {}", self.spec.name))?;
         // SAFETY: initialization validated the fixed descriptor/allocation;
         // execution completed before snapshotting.
-        unsafe { transfers.copy_validated(fixed.view(), target, fixed.buffer.len) }
+        unsafe {
+            transfers
+                .copy_validated_async(fixed.view(), target, fixed.buffer.len)
+                .map(super::transfers::PendingOutput::Copy)
+        }
     }
 }
 
