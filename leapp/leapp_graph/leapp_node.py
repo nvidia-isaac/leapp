@@ -210,6 +210,7 @@ class LeappNode:
             "onnx-dynamo",
             "onnx-torchscript",
             "exported-program",
+            "aoti",
             "executorch",
         ]
         if backend is None:
@@ -244,6 +245,11 @@ class LeappNode:
             )
 
             self.export_backend = ExportedProgramExportBackend(self, backend_params)
+        elif backend == "aoti" or backend == "aotinductor":
+            self.backend = "aoti"
+            from leapp.backends.aoti_backend import AotiExportBackend
+
+            self.export_backend = AotiExportBackend(self, backend_params)
         elif backend == "executorch" or backend == "pte":
             self.backend = "executorch"
             from leapp.backends.executorch_backend import ExecuTorchExportBackend
