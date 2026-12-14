@@ -18,6 +18,7 @@ macro_rules! functions {
         #[allow(non_snake_case)]
         pub(super) struct CudaRuntimeApi {
             $(pub $name: unsafe extern "C" fn($($ty),*) -> $result,)*
+            pub mempool: Option<MemPoolApi>,
             _library: libloading::Library,
         }
 
@@ -28,14 +29,62 @@ macro_rules! functions {
                 // SAFETY: these declarations match the supported CUDA runtime ABI;
                 // the table owns its library for as long as any symbol can be used.
                 unsafe {
+                    let mempool = MemPoolApi::resolve(&library);
                     Ok(Self {
                         $($name: *library.get(concat!(stringify!($name), "\0").as_bytes())?,)*
+                        mempool,
                         _library: library,
                     })
                 }
             }
         }
     };
+}
+
+macro_rules! optional_functions {
+    ($struct_name:ident { $(fn $name:ident($($argument:ident: $ty:ty),* $(,)?) -> $result:ty;)* }) => {
+        #[allow(non_snake_case)]
+        pub(super) struct $struct_name {
+            $(pub $name: unsafe extern "C" fn($($ty),*) -> $result,)*
+        }
+
+        impl $struct_name {
+            unsafe fn resolve(library: &libloading::Library) -> Option<Self> {
+                // SAFETY: these declarations match the CUDA 11.2+ runtime ABI;
+                // the owning CudaRuntimeApi retains the library for as long as Self lives.
+                unsafe {
+                    Some(Self {
+                        $($name: *library.get(concat!(stringify!($name), "\0").as_bytes()).ok()?,)*
+                    })
+                }
+            }
+        }
+    };
+}
+
+optional_functions! {
+    MemPoolApi {
+        fn cudaMallocAsync(ptr: *mut *mut c_void, size: usize, stream: *mut c_void) -> c_int;
+        fn cudaFreeAsync(ptr: *mut c_void, stream: *mut c_void) -> c_int;
+        fn cudaMemsetAsync(
+            ptr: *mut c_void,
+            value: c_int,
+            count: usize,
+            stream: *mut c_void,
+        ) -> c_int;
+        fn cudaDeviceGetAttribute(value: *mut c_int, attr: c_int, device: c_int) -> c_int;
+        fn cudaDeviceGetDefaultMemPool(mem_pool: *mut *mut c_void, device: c_int) -> c_int;
+        fn cudaMemPoolGetAttribute(
+            mem_pool: *mut c_void,
+            attr: c_int,
+            value: *mut c_void,
+        ) -> c_int;
+        fn cudaMemPoolSetAttribute(
+            mem_pool: *mut c_void,
+            attr: c_int,
+            value: *mut c_void,
+        ) -> c_int;
+    }
 }
 
 functions! {

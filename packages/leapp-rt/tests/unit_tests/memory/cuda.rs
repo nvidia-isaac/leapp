@@ -250,3 +250,162 @@ fn allocation_transfer_and_release_restore_the_calling_device() {
     }
     assert_eq!(current, original);
 }
+
+#[test]
+fn mempool_allocation_zeroed_reuse_and_release_threshold() {
+    if std::env::var("LEAPP_TEST_CUDA").as_deref() != Ok("1") {
+        return;
+    }
+    let api = cuda_runtime_api::load().unwrap();
+    let location = MemoryLocation::Cuda { device_id: 0 };
+    let len = 1024 * 1024; // 1 MiB
+
+    // Allocate a zeroed buffer and verify every byte is zero.
+    let zeroed = Buffer::allocate(len, location).unwrap();
+    let mut host = vec![0xAA_u8; len];
+    // SAFETY: host has len writable bytes disjoint from zeroed.
+    unsafe {
+        zeroed.copy_to(host.as_mut_ptr().cast()).unwrap();
+    }
+    assert!(host.iter().all(|&b| b == 0));
+
+    let Some(pool_api) = mempool_for_device(api, 0) else {
+        // Older CUDA runtime or device without mempool support; fallback path still works.
+        return;
+    };
+
+    // Verify the default mempool release threshold was raised above 0.
+    let mut mem_pool = ptr::null_mut();
+    let mut threshold: u64 = 0;
+    // SAFETY: device 0 is valid and output parameters are live.
+    unsafe {
+        api.check((pool_api.cudaDeviceGetDefaultMemPool)(&mut mem_pool, 0))
+            .unwrap();
+        api.check((pool_api.cudaMemPoolGetAttribute)(
+            mem_pool,
+            MEM_POOL_ATTR_RELEASE_THRESHOLD,
+            (&mut threshold as *mut u64).cast(),
+        ))
+        .unwrap();
+    }
+    assert!(
+        threshold > 0,
+        "expected raised release threshold, got {threshold}"
+    );
+
+    // Write non-zero data into a pooled buffer, drop it, synchronize a stream,
+    // and verify the next allocation reuses pooled memory and zeroed allocation clears it.
+    let stream = HandoffStream::new(0).unwrap();
+    drop(zeroed);
+    let dirty = Buffer::allocate_for_copy(len, location).unwrap();
+    let dirty_addr = dirty.ptr.as_ptr() as usize;
+    let pattern = vec![0x5A_u8; len];
+    // SAFETY: pattern has len readable bytes disjoint from dirty.
+    unsafe {
+        dirty.copy_from(pattern.as_ptr().cast()).unwrap();
+    }
+    drop(dirty);
+    stream.synchronize().unwrap();
+
+    // Reallocating with zeroed=true must clear any reused pooled memory.
+    let cleared = Buffer::allocate(len, location).unwrap();
+    let cleared_addr = cleared.ptr.as_ptr() as usize;
+    assert_eq!(
+        cleared_addr, dirty_addr,
+        "expected mempool to reuse freed block across cudaStreamSynchronize"
+    );
+    host.fill(0xFF);
+    // SAFETY: host has len writable bytes disjoint from cleared.
+    unsafe {
+        cleared.copy_to(host.as_mut_ptr().cast()).unwrap();
+    }
+    assert!(host.iter().all(|&b| b == 0));
+    drop(cleared);
+
+    // Measure repeated alloc + free + stream synchronize latency.
+    let iterations = 100;
+    let start = std::time::Instant::now();
+    for _ in 0..iterations {
+        let buf = Buffer::allocate_for_copy(len, location).unwrap();
+        drop(buf);
+        stream.synchronize().unwrap();
+    }
+    let elapsed = start.elapsed();
+    let per_iter_us = elapsed.as_secs_f64() * 1e6 / f64::from(iterations);
+    eprintln!("mempool alloc+free+sync ({len} B x {iterations}): {per_iter_us:.2} us/iter");
+}
+
+#[test]
+fn handoff_stream_batched_copy_async_and_copy_ready() {
+    if std::env::var("LEAPP_TEST_CUDA").as_deref() != Ok("1") {
+        return;
+    }
+    let location = MemoryLocation::Cuda { device_id: 0 };
+    let stream = HandoffStream::new(0).unwrap();
+    let src_a = [1.0_f32, 2.0, 3.0, 4.0];
+    let src_b = [5.0_f32, 6.0, 7.0, 8.0];
+    let bytes = std::mem::size_of_val(&src_a);
+
+    let dev_a = Buffer::allocate_for_copy(bytes, location).unwrap();
+    let dev_b = Buffer::allocate_for_copy(bytes, location).unwrap();
+    let dev_c = Buffer::allocate_for_copy(bytes, location).unwrap();
+    let mut dst_a = [0.0_f32; 4];
+    let mut dst_b = [0.0_f32; 4];
+
+    // SAFETY: all buffers are disjoint, live, and retained until stream.synchronize().
+    unsafe {
+        stream
+            .copy_async(
+                dev_a.ptr.as_ptr().cast(),
+                location,
+                src_a.as_ptr().cast(),
+                MemoryLocation::Cpu,
+                bytes,
+            )
+            .unwrap();
+        stream
+            .copy_async(
+                dev_b.ptr.as_ptr().cast(),
+                location,
+                src_b.as_ptr().cast(),
+                MemoryLocation::Cpu,
+                bytes,
+            )
+            .unwrap();
+        stream
+            .copy_async(
+                dev_c.ptr.as_ptr().cast(),
+                location,
+                dev_a.ptr.as_ptr().cast(),
+                location,
+                bytes,
+            )
+            .unwrap();
+        stream
+            .copy_async(
+                dst_a.as_mut_ptr().cast(),
+                MemoryLocation::Cpu,
+                dev_c.ptr.as_ptr().cast(),
+                location,
+                bytes,
+            )
+            .unwrap();
+    }
+    stream.synchronize().unwrap();
+    assert_eq!(dst_a, src_a);
+
+    // Verify copy_ready completes a single copy synchronously.
+    // SAFETY: dst_b and dev_b are disjoint, live regions of `bytes` bytes.
+    unsafe {
+        stream
+            .copy_ready(
+                dst_b.as_mut_ptr().cast(),
+                MemoryLocation::Cpu,
+                dev_b.ptr.as_ptr().cast(),
+                location,
+                bytes,
+            )
+            .unwrap();
+    }
+    assert_eq!(dst_b, src_b);
+}
