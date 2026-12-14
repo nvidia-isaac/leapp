@@ -473,24 +473,32 @@ fn replay_checks_all_bindings_before_any_backend_runs() {
 }
 
 #[test]
-fn transfers_batches_async_copies_with_single_sync_and_cleans_up_on_error() {
+fn transfers_batches_async_copies_with_single_sync() {
     // CPU-only path: enqueue multiple async copies and verify zero CUDA syncs.
     let mut transfers = Transfers::default();
     let a = [1.0_f32, 2.0];
     let b = [3.0_f32, 4.0];
     let c = [5.0_f32, 6.0];
-    let out_a = transfers
+    let pending_a = transfers
         .copy_async(BorrowedTensor::cpu(&a, &[2]).unwrap(), MemoryLocation::Cpu)
         .unwrap();
-    let out_b = transfers
+    let pending_b = transfers
         .copy_async(BorrowedTensor::cpu(&b, &[2]).unwrap(), MemoryLocation::Cpu)
         .unwrap();
-    let out_c = transfers
+    let pending_c = transfers
         .copy_async(BorrowedTensor::cpu(&c, &[2]).unwrap(), MemoryLocation::Cpu)
         .unwrap();
     transfers.synchronize().unwrap();
     assert_eq!(transfers.syncs, 0);
     assert_eq!(transfers.copies.len(), 3);
+    // SAFETY: transfers.synchronize() succeeded above.
+    let (out_a, out_b, out_c) = unsafe {
+        (
+            pending_a.into_ready().unwrap(),
+            pending_b.into_ready().unwrap(),
+            pending_c.into_ready().unwrap(),
+        )
+    };
     assert_eq!(out_a.to_cpu_vec::<f32>().unwrap(), a);
     assert_eq!(out_b.to_cpu_vec::<f32>().unwrap(), b);
     assert_eq!(out_c.to_cpu_vec::<f32>().unwrap(), c);
@@ -502,13 +510,13 @@ fn transfers_batches_async_copies_with_single_sync_and_cleans_up_on_error() {
     // CUDA path: 3 async copies onto device 0 must trigger exactly 1 stream sync.
     let cuda = MemoryLocation::Cuda { device_id: 0 };
     let mut cuda_transfers = Transfers::new(cuda, &SessionOptions::default()).unwrap();
-    let gpu_a = cuda_transfers
+    let pending_a = cuda_transfers
         .copy_async(BorrowedTensor::cpu(&a, &[2]).unwrap(), cuda)
         .unwrap();
-    let gpu_b = cuda_transfers
+    let pending_b = cuda_transfers
         .copy_async(BorrowedTensor::cpu(&b, &[2]).unwrap(), cuda)
         .unwrap();
-    let gpu_c = cuda_transfers
+    let pending_c = cuda_transfers
         .copy_async(BorrowedTensor::cpu(&c, &[2]).unwrap(), cuda)
         .unwrap();
     assert_eq!(cuda_transfers.syncs, 0);
@@ -517,30 +525,21 @@ fn transfers_batches_async_copies_with_single_sync_and_cleans_up_on_error() {
     // Redundant synchronize with no pending work is a no-op.
     cuda_transfers.synchronize().unwrap();
     assert_eq!(cuda_transfers.syncs, 1);
+    // SAFETY: cuda_transfers.synchronize() succeeded above.
+    let (gpu_a, gpu_b, gpu_c) = unsafe {
+        (
+            pending_a.into_ready().unwrap(),
+            pending_b.into_ready().unwrap(),
+            pending_c.into_ready().unwrap(),
+        )
+    };
     assert_eq!(gpu_a.to_cpu_vec::<f32>().unwrap(), a);
     assert_eq!(gpu_b.to_cpu_vec::<f32>().unwrap(), b);
     assert_eq!(gpu_c.to_cpu_vec::<f32>().unwrap(), c);
-
-    // Error cleanup safety: enqueue a valid async copy, then trigger an error on a
-    // second copy (invalid CUDA device), then synchronize and verify the first copy
-    // completed and the dirty set was cleared.
-    let valid = cuda_transfers
-        .copy_async(BorrowedTensor::cpu(&a, &[2]).unwrap(), cuda)
-        .unwrap();
-    let invalid = cuda_transfers.copy_async(
-        BorrowedTensor::cpu(&b, &[2]).unwrap(),
-        MemoryLocation::Cuda { device_id: 9999 },
-    );
-    assert!(invalid.is_err());
-    cuda_transfers.synchronize().unwrap();
-    assert_eq!(cuda_transfers.syncs, 2);
-    assert_eq!(valid.to_cpu_vec::<f32>().unwrap(), a);
-    cuda_transfers.synchronize().unwrap();
-    assert_eq!(cuda_transfers.syncs, 2);
 }
 
 #[test]
-fn native_engine_copy_batch_produces_independent_storage() {
+fn native_engine_copy_batch_produces_independent_storage_and_syncs_on_error() {
     let model: Box<dyn BackendPlugin> = Box::new(CopyPlugin(Arc::new(AtomicUsize::new(0))));
     let engine =
         NativeEngine::with_models(plan(1), vec![model], None, &SessionOptions::default()).unwrap();
@@ -583,6 +582,31 @@ fn native_engine_copy_batch_produces_independent_storage() {
     assert_eq!(cuda_copied[0].to_cpu_vec::<f32>().unwrap(), src_a);
     assert_eq!(cuda_copied[1].to_cpu_vec::<f32>().unwrap(), src_b);
     // Verify NativeEngine::copy_batch used a single stream sync for both CUDA copies.
-    let workspace = engine.workspace.lock().unwrap();
-    assert_eq!(workspace.transfers.syncs, 1);
+    assert_eq!(engine.workspace.lock().unwrap().transfers.syncs, 1);
+
+    // Partial failure in copy_batch must still synchronize the already-enqueued
+    // first copy and clear pending_sync before dropping its destination buffer.
+    let error = engine
+        .copy_batch(&[
+            (BorrowedTensor::cpu(&src_a, &[2]).unwrap(), cuda),
+            (
+                BorrowedTensor::cpu(&src_b, &[2]).unwrap(),
+                MemoryLocation::Cuda { device_id: 9999 },
+            ),
+        ])
+        .err()
+        .expect("invalid device copy_batch must fail");
+    assert_eq!(error.phase(), "copy");
+    {
+        let workspace = engine.workspace.lock().unwrap();
+        assert_eq!(workspace.transfers.syncs, 2);
+        assert!(workspace.transfers.pending_sync.is_empty());
+    }
+
+    // Subsequent valid copy_batch succeeds cleanly after the failed batch.
+    let recovered = engine
+        .copy_batch(&[(BorrowedTensor::cpu(&src_b, &[2]).unwrap(), cuda)])
+        .unwrap();
+    assert_eq!(recovered[0].to_cpu_vec::<f32>().unwrap(), src_b);
+    assert_eq!(engine.workspace.lock().unwrap().transfers.syncs, 3);
 }

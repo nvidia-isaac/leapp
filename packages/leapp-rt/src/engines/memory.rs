@@ -51,6 +51,28 @@ impl Buffer {
         Self::allocate_validated(len, location, false)
     }
 
+    // Stream-ordered uninitialized CUDA allocation on `stream`.
+    // The caller must enqueue initialization on `stream` and synchronize before publication.
+    pub(crate) fn allocate_on_stream(
+        len: usize,
+        stream: &crate::engines::memory::cuda::HandoffStream,
+    ) -> Result<Self> {
+        Layout::from_size_align(len, align_of::<u64>())
+            .map_err(|_| invalid("invalid allocation size"))?;
+        let ptr = if len == 0 {
+            NonNull::<u64>::dangling().cast()
+        } else {
+            stream.allocate_async(len)?
+        };
+        Ok(Self {
+            ptr,
+            len,
+            location: MemoryLocation::Cuda {
+                device_id: stream.device(),
+            },
+        })
+    }
+
     // Location must already be validated. Fill uninitialized storage before publication.
     pub(crate) fn allocate_validated(
         len: usize,

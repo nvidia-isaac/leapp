@@ -4,17 +4,54 @@
 //! Synchronous copies using reusable per-device transfer streams.
 
 use crate::{
-    dlpack::{BorrowedTensor, SharedTensor},
+    dlpack::{BorrowedTensor, DLDataType, SharedTensor},
     engines::memory::{cuda::HandoffStream, dlpack, Buffer},
     MemoryLocation,
 };
 use anyhow::Result;
 use std::{collections::HashMap, sync::Arc};
 
+/// A destination buffer whose copy has been enqueued on a transfer stream.
+/// Must not be materialized into a `SharedTensor` until `Transfers::synchronize()` succeeds.
+pub(super) struct PendingCopy {
+    dtype: DLDataType,
+    shape: Vec<i64>,
+    buffer: Arc<Buffer>,
+}
+
+impl PendingCopy {
+    /// Materialize this copy into a ready `SharedTensor`.
+    /// # Safety
+    /// The `Transfers` instance that enqueued this copy must have completed `synchronize()`.
+    pub(super) unsafe fn into_ready(self) -> Result<SharedTensor> {
+        // SAFETY: layout was validated when enqueued and transfers.synchronize() succeeded.
+        Ok(unsafe { dlpack::from_buffer(self.dtype, self.shape, self.buffer)? })
+    }
+}
+
+/// An output tensor that is either already ready or awaiting `Transfers::synchronize()`.
+pub(super) enum PendingOutput {
+    Ready(SharedTensor),
+    Copy(PendingCopy),
+}
+
+impl PendingOutput {
+    /// Materialize this output into a ready `SharedTensor`.
+    /// # Safety
+    /// Any `PendingCopy` variant must have been synchronized via `Transfers::synchronize()`.
+    pub(super) unsafe fn into_ready(self) -> Result<SharedTensor> {
+        match self {
+            Self::Ready(tensor) => Ok(tensor),
+            // SAFETY: caller synchronized the owning Transfers instance.
+            Self::Copy(copy) => unsafe { copy.into_ready() },
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Transfers {
     streams: HashMap<u32, HandoffStream>,
-    pending_sync: Vec<u32>,
+    pub(super) pending_sync: Vec<u32>,
     #[cfg(test)]
     pub(super) copies: Vec<(MemoryLocation, MemoryLocation)>,
     #[cfg(test)]
@@ -57,6 +94,13 @@ impl Transfers {
         Ok(value)
     }
 
+    fn ensure_stream(&mut self, device: u32) -> Result<()> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.streams.entry(device) {
+            entry.insert(HandoffStream::new(device)?);
+        }
+        Ok(())
+    }
+
     pub fn copy(
         &mut self,
         input: BorrowedTensor<'_>,
@@ -68,12 +112,13 @@ impl Transfers {
     }
 
     /// Enqueue a copy into newly allocated storage without synchronizing CUDA streams.
-    /// Caller must call `synchronize()` before exposing the returned tensor or dropping `input`.
+    /// Caller must keep the returned `PendingCopy` and `input` alive through `synchronize()`
+    /// before calling `PendingCopy::into_ready()`.
     pub fn copy_async(
         &mut self,
         input: BorrowedTensor<'_>,
         target: MemoryLocation,
-    ) -> Result<SharedTensor> {
+    ) -> Result<PendingCopy> {
         let (_, len) = dlpack::layout(input)?;
         // SAFETY: layout checked the metadata, location and byte count of this borrow.
         unsafe { self.copy_validated_async(input, target, len) }
@@ -91,14 +136,16 @@ impl Transfers {
         let result = unsafe { self.copy_validated_async(input, target, len) };
         let synced = self.synchronize();
         match (result, synced) {
-            (Ok(tensor), Ok(())) => Ok(tensor),
+            // SAFETY: synchronize() succeeded above.
+            (Ok(pending), Ok(())) => unsafe { pending.into_ready() },
             (Err(error), _) => Err(error),
             (Ok(_), Err(error)) => Err(error),
         }
     }
 
     /// Enqueue a copy into newly allocated storage without synchronizing CUDA streams.
-    /// Caller must call `synchronize()` before exposing the returned tensor or dropping `input`.
+    /// Caller must keep the returned `PendingCopy` and `input` alive through `synchronize()`
+    /// before calling `PendingCopy::into_ready()`.
     /// # Safety
     /// Input must have a validated, unchanged contiguous layout of len bytes.
     pub unsafe fn copy_validated_async(
@@ -106,7 +153,7 @@ impl Transfers {
         input: BorrowedTensor<'_>,
         target: MemoryLocation,
         len: usize,
-    ) -> Result<SharedTensor> {
+    ) -> Result<PendingCopy> {
         let descriptor = input.descriptor();
         let shape = if descriptor.ndim == 0 {
             &[]
@@ -114,23 +161,28 @@ impl Transfers {
             // SAFETY: the caller validated the metadata, retained by the input borrow.
             unsafe { std::slice::from_raw_parts(descriptor.shape, descriptor.ndim as usize) }
         };
-        let buffer = Arc::new(Buffer::allocate_for_copy(len, target)?);
+        let buffer = match target {
+            MemoryLocation::Cuda { device_id } => {
+                target.validate()?;
+                self.ensure_stream(device_id)?;
+                Arc::new(Buffer::allocate_on_stream(len, &self.streams[&device_id])?)
+            }
+            MemoryLocation::Cpu | MemoryLocation::PinnedCpu => {
+                Arc::new(Buffer::allocate_for_copy(len, target)?)
+            }
+        };
         // SAFETY: newly allocated output is exclusive and disjoint from input.
-        unsafe {
-            self.write_async(input, &buffer)?;
+        if let Err(error) = unsafe { self.write_async(input, &buffer) } {
+            if let MemoryLocation::Cuda { device_id } = target {
+                let _ = self.streams[&device_id].synchronize();
+            }
+            return Err(error);
         }
-        // SAFETY: the input layout was checked and write_async enqueued initialization of every byte;
-        // caller must synchronize before exposing the tensor.
-        Ok(unsafe { dlpack::from_buffer(input.descriptor().dtype, shape.to_vec(), buffer)? })
-    }
-
-    /// # Safety
-    /// The input layout must match the private, writable, disjoint buffer's byte size.
-    pub unsafe fn write(&mut self, input: BorrowedTensor<'_>, buffer: &Buffer) -> Result<()> {
-        // SAFETY: caller owns destination exclusively and retains input through synchronize().
-        let result = unsafe { self.write_async(input, buffer) };
-        let synced = self.synchronize();
-        result.and(synced)
+        Ok(PendingCopy {
+            dtype: descriptor.dtype,
+            shape: shape.to_vec(),
+            buffer,
+        })
     }
 
     /// Enqueue a copy into `buffer` without synchronizing CUDA streams.
@@ -162,10 +214,7 @@ impl Transfers {
             if let Some(device) = device {
                 // Configured execution/output devices are initialized up front.
                 // A staged input can introduce another CUDA device later.
-                if let std::collections::hash_map::Entry::Vacant(entry) = self.streams.entry(device)
-                {
-                    entry.insert(HandoffStream::new(device)?);
-                }
+                self.ensure_stream(device)?;
                 if !self.pending_sync.contains(&device) {
                     self.pending_sync.push(device);
                 }

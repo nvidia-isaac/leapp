@@ -252,7 +252,7 @@ fn allocation_transfer_and_release_restore_the_calling_device() {
 }
 
 #[test]
-fn mempool_allocation_zeroed_reuse_and_release_threshold() {
+fn mempool_owned_pool_zeroes_and_sets_bounded_release_threshold() {
     if std::env::var("LEAPP_TEST_CUDA").as_deref() != Ok("1") {
         return;
     }
@@ -269,74 +269,46 @@ fn mempool_allocation_zeroed_reuse_and_release_threshold() {
     }
     assert!(host.iter().all(|&b| b == 0));
 
-    let Some(pool_api) = mempool_for_device(api, 0) else {
+    let Some(pool) = device_pool(api, 0) else {
         // Older CUDA runtime or device without mempool support; fallback path still works.
         return;
     };
 
-    // Verify the default mempool release threshold was raised above 0.
-    let mut mem_pool = ptr::null_mut();
+    // Verify our owned pool uses the bounded release threshold.
     let mut threshold: u64 = 0;
-    // SAFETY: device 0 is valid and output parameters are live.
+    // SAFETY: pool is a live owned CUDA memory pool and threshold is a live u64 output.
     unsafe {
-        api.check((pool_api.cudaDeviceGetDefaultMemPool)(&mut mem_pool, 0))
-            .unwrap();
-        api.check((pool_api.cudaMemPoolGetAttribute)(
-            mem_pool,
+        api.check((pool.api.cudaMemPoolGetAttribute)(
+            pool.pool,
             MEM_POOL_ATTR_RELEASE_THRESHOLD,
             (&mut threshold as *mut u64).cast(),
         ))
         .unwrap();
     }
-    assert!(
-        threshold > 0,
-        "expected raised release threshold, got {threshold}"
-    );
+    assert_eq!(threshold, MEM_POOL_RELEASE_THRESHOLD_BYTES);
 
-    // Write non-zero data into a pooled buffer, drop it, synchronize a stream,
-    // and verify the next allocation reuses pooled memory and zeroed allocation clears it.
-    let stream = HandoffStream::new(0).unwrap();
+    // Write non-zero data into a pooled buffer, drop it, then verify a subsequent
+    // zeroed allocation contains all zeros.
     drop(zeroed);
     let dirty = Buffer::allocate_for_copy(len, location).unwrap();
-    let dirty_addr = dirty.ptr.as_ptr() as usize;
     let pattern = vec![0x5A_u8; len];
     // SAFETY: pattern has len readable bytes disjoint from dirty.
     unsafe {
         dirty.copy_from(pattern.as_ptr().cast()).unwrap();
     }
     drop(dirty);
-    stream.synchronize().unwrap();
 
-    // Reallocating with zeroed=true must clear any reused pooled memory.
     let cleared = Buffer::allocate(len, location).unwrap();
-    let cleared_addr = cleared.ptr.as_ptr() as usize;
-    assert_eq!(
-        cleared_addr, dirty_addr,
-        "expected mempool to reuse freed block across cudaStreamSynchronize"
-    );
     host.fill(0xFF);
     // SAFETY: host has len writable bytes disjoint from cleared.
     unsafe {
         cleared.copy_to(host.as_mut_ptr().cast()).unwrap();
     }
     assert!(host.iter().all(|&b| b == 0));
-    drop(cleared);
-
-    // Measure repeated alloc + free + stream synchronize latency.
-    let iterations = 100;
-    let start = std::time::Instant::now();
-    for _ in 0..iterations {
-        let buf = Buffer::allocate_for_copy(len, location).unwrap();
-        drop(buf);
-        stream.synchronize().unwrap();
-    }
-    let elapsed = start.elapsed();
-    let per_iter_us = elapsed.as_secs_f64() * 1e6 / f64::from(iterations);
-    eprintln!("mempool alloc+free+sync ({len} B x {iterations}): {per_iter_us:.2} us/iter");
 }
 
 #[test]
-fn handoff_stream_batched_copy_async_and_copy_ready() {
+fn handoff_stream_batched_copy_async() {
     if std::env::var("LEAPP_TEST_CUDA").as_deref() != Ok("1") {
         return;
     }
@@ -346,9 +318,9 @@ fn handoff_stream_batched_copy_async_and_copy_ready() {
     let src_b = [5.0_f32, 6.0, 7.0, 8.0];
     let bytes = std::mem::size_of_val(&src_a);
 
-    let dev_a = Buffer::allocate_for_copy(bytes, location).unwrap();
-    let dev_b = Buffer::allocate_for_copy(bytes, location).unwrap();
-    let dev_c = Buffer::allocate_for_copy(bytes, location).unwrap();
+    let dev_a = Buffer::allocate_on_stream(bytes, &stream).unwrap();
+    let dev_b = Buffer::allocate_on_stream(bytes, &stream).unwrap();
+    let dev_c = Buffer::allocate_on_stream(bytes, &stream).unwrap();
     let mut dst_a = [0.0_f32; 4];
     let mut dst_b = [0.0_f32; 4];
 
@@ -390,15 +362,8 @@ fn handoff_stream_batched_copy_async_and_copy_ready() {
                 bytes,
             )
             .unwrap();
-    }
-    stream.synchronize().unwrap();
-    assert_eq!(dst_a, src_a);
-
-    // Verify copy_ready completes a single copy synchronously.
-    // SAFETY: dst_b and dev_b are disjoint, live regions of `bytes` bytes.
-    unsafe {
         stream
-            .copy_ready(
+            .copy_async(
                 dst_b.as_mut_ptr().cast(),
                 MemoryLocation::Cpu,
                 dev_b.ptr.as_ptr().cast(),
@@ -407,5 +372,105 @@ fn handoff_stream_batched_copy_async_and_copy_ready() {
             )
             .unwrap();
     }
+    stream.synchronize().unwrap();
+    assert_eq!(dst_a, src_a);
     assert_eq!(dst_b, src_b);
+}
+
+#[test]
+fn delayed_default_stream_does_not_race_with_nonblocking_handoff_allocation_and_copy() {
+    if std::env::var("LEAPP_TEST_CUDA").as_deref() != Ok("1") {
+        return;
+    }
+    let api = cuda_runtime_api::load().unwrap();
+    let location = MemoryLocation::Cuda { device_id: 0 };
+    let stream = HandoffStream::new(0).unwrap();
+
+    // Queue heavy work on the legacy default stream to expose any missing ordering
+    // between allocation and a nonblocking HandoffStream copy.
+    let delay_bytes = 64 * 1024 * 1024; // 64 MiB
+    let delay_src = Buffer::allocate(delay_bytes, location).unwrap();
+    let delay_dst = Buffer::allocate_for_copy(delay_bytes, location).unwrap();
+    {
+        let _device = Device::select(0).unwrap();
+        // SAFETY: delay_src and delay_dst are disjoint live 64 MiB device buffers
+        // synchronized below before they are dropped.
+        unsafe {
+            for _ in 0..16 {
+                api.check((api.cudaMemcpyAsync)(
+                    delay_dst.ptr.as_ptr().cast(),
+                    delay_src.ptr.as_ptr().cast(),
+                    delay_bytes,
+                    COPY_DEVICE_TO_DEVICE,
+                    ptr::null_mut(),
+                ))
+                .unwrap();
+            }
+        }
+    }
+
+    let len = 256 * 1024; // 256 KiB
+    let pattern: Vec<u8> = (0..len).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+
+    // Path 1: stream-ordered allocation on the nonblocking HandoffStream itself.
+    let dev_stream = Buffer::allocate_on_stream(len, &stream).unwrap();
+    let mut out_stream = vec![0_u8; len];
+    // SAFETY: buffers are disjoint, live, and retained until stream.synchronize().
+    unsafe {
+        stream
+            .copy_async(
+                dev_stream.ptr.as_ptr().cast(),
+                location,
+                pattern.as_ptr().cast(),
+                MemoryLocation::Cpu,
+                len,
+            )
+            .unwrap();
+        stream
+            .copy_async(
+                out_stream.as_mut_ptr().cast(),
+                MemoryLocation::Cpu,
+                dev_stream.ptr.as_ptr().cast(),
+                location,
+                len,
+            )
+            .unwrap();
+    }
+    stream.synchronize().unwrap();
+    assert_eq!(out_stream, pattern);
+
+    // Path 2: stream-agnostic Buffer::allocate_for_copy used immediately on a nonblocking stream.
+    let dev_sync = Buffer::allocate_for_copy(len, location).unwrap();
+    let mut out_sync = vec![0_u8; len];
+    // SAFETY: buffers are disjoint, live, and retained until stream.synchronize().
+    unsafe {
+        stream
+            .copy_async(
+                dev_sync.ptr.as_ptr().cast(),
+                location,
+                pattern.as_ptr().cast(),
+                MemoryLocation::Cpu,
+                len,
+            )
+            .unwrap();
+        stream
+            .copy_async(
+                out_sync.as_mut_ptr().cast(),
+                MemoryLocation::Cpu,
+                dev_sync.ptr.as_ptr().cast(),
+                location,
+                len,
+            )
+            .unwrap();
+    }
+    stream.synchronize().unwrap();
+    assert_eq!(out_sync, pattern);
+
+    // Finish delayed default-stream copies before releasing delay buffers.
+    let _device = Device::select(0).unwrap();
+    // SAFETY: synchronizing the legacy default stream on device 0.
+    unsafe {
+        api.check((api.cudaStreamSynchronize)(ptr::null_mut()))
+            .unwrap();
+    }
 }

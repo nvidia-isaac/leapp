@@ -7,10 +7,7 @@ use std::{
     collections::HashMap,
     ffi::{c_int, c_void},
     ptr::{self, NonNull},
-    sync::{
-        atomic::{AtomicU8, Ordering},
-        Mutex,
-    },
+    sync::{Mutex, OnceLock},
 };
 
 mod cuda_runtime_api;
@@ -22,62 +19,48 @@ const COPY_DEVICE_TO_DEVICE: c_int = 3;
 const STREAM_NON_BLOCKING: u32 = 1;
 const DEV_ATTR_MEMORY_POOLS_SUPPORTED: c_int = 115;
 const MEM_POOL_ATTR_RELEASE_THRESHOLD: c_int = 4;
+const MEM_ALLOCATION_TYPE_PINNED: c_int = 1;
+const MEM_HANDLE_TYPE_NONE: c_int = 0;
+const MEM_LOCATION_TYPE_DEVICE: c_int = 1;
+const MEM_POOL_RELEASE_THRESHOLD_BYTES: u64 = 256 * 1024 * 1024;
 
-const MEM_POOL_UNINIT: u8 = 0;
-const MEM_POOL_UNSUPPORTED: u8 = 1;
-const MEM_POOL_SUPPORTED: u8 = 2;
-
-static MEM_POOL_SUPPORT: [AtomicU8; 64] = [const { AtomicU8::new(MEM_POOL_UNINIT) }; 64];
-static MEM_POOL_INIT: Mutex<Option<HashMap<u32, bool>>> = Mutex::new(None);
-
-fn mempool_for_device(
-    api: &'static cuda_runtime_api::CudaRuntimeApi,
-    device_id: u32,
-) -> Option<&'static cuda_runtime_api::MemPoolApi> {
-    let pool_api = api.mempool.as_ref()?;
-    let idx = device_id as usize;
-    if idx < MEM_POOL_SUPPORT.len() {
-        match MEM_POOL_SUPPORT[idx].load(Ordering::Acquire) {
-            MEM_POOL_SUPPORTED => return Some(pool_api),
-            MEM_POOL_UNSUPPORTED => return None,
-            _ => {}
-        }
-    }
-    let mut guard = MEM_POOL_INIT
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if idx < MEM_POOL_SUPPORT.len() {
-        match MEM_POOL_SUPPORT[idx].load(Ordering::Relaxed) {
-            MEM_POOL_SUPPORTED => return Some(pool_api),
-            MEM_POOL_UNSUPPORTED => return None,
-            _ => {}
-        }
-    } else if let Some(&supported) = guard.as_ref().and_then(|map| map.get(&device_id)) {
-        return supported.then_some(pool_api);
-    }
-
-    let supported = initialize_device_mempool(pool_api, device_id);
-    if idx < MEM_POOL_SUPPORT.len() {
-        MEM_POOL_SUPPORT[idx].store(
-            if supported {
-                MEM_POOL_SUPPORTED
-            } else {
-                MEM_POOL_UNSUPPORTED
-            },
-            Ordering::Release,
-        );
-    } else {
-        guard
-            .get_or_insert_with(HashMap::new)
-            .insert(device_id, supported);
-    }
-    supported.then_some(pool_api)
+#[derive(Clone, Copy)]
+struct DevicePool {
+    api: &'static cuda_runtime_api::MemPoolApi,
+    pool: *mut c_void,
+    sync_stream: *mut c_void,
 }
 
-fn initialize_device_mempool(pool_api: &cuda_runtime_api::MemPoolApi, device_id: u32) -> bool {
-    let Ok(device) = c_int::try_from(device_id) else {
-        return false;
-    };
+// SAFETY: CUDA memory pool and stream handles are process-lifetime runtime handles
+// created on the device's primary context; every operation selects its device.
+unsafe impl Send for DevicePool {}
+unsafe impl Sync for DevicePool {}
+
+static DEVICE_POOLS: OnceLock<Mutex<HashMap<u32, Option<DevicePool>>>> = OnceLock::new();
+
+fn device_pool(
+    api: &'static cuda_runtime_api::CudaRuntimeApi,
+    device_id: u32,
+) -> Option<DevicePool> {
+    let pool_api = api.mempool.as_ref()?;
+    let mut pools = DEVICE_POOLS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(&cached) = pools.get(&device_id) {
+        return cached;
+    }
+    let created = create_device_pool(api, pool_api, device_id);
+    pools.insert(device_id, created);
+    created
+}
+
+fn create_device_pool(
+    api: &'static cuda_runtime_api::CudaRuntimeApi,
+    pool_api: &'static cuda_runtime_api::MemPoolApi,
+    device_id: u32,
+) -> Option<DevicePool> {
+    let device = c_int::try_from(device_id).ok()?;
     let mut supported: c_int = 0;
     // SAFETY: supported is a live output parameter for a validated device ID.
     let attr_ok = unsafe {
@@ -85,35 +68,52 @@ fn initialize_device_mempool(pool_api: &cuda_runtime_api::MemPoolApi, device_id:
             == 0
     };
     if !attr_ok || supported == 0 {
-        return false;
+        return None;
     }
-    let mut mem_pool = ptr::null_mut();
-    // SAFETY: mem_pool is a live output parameter for the device's default memory pool.
-    let pool_ok = unsafe { (pool_api.cudaDeviceGetDefaultMemPool)(&mut mem_pool, device) == 0 };
-    if !pool_ok || mem_pool.is_null() {
-        return false;
+    let _guard = Device::with_api(api, device_id).ok()?;
+    let props = cuda_runtime_api::CudaMemPoolProps {
+        alloc_type: MEM_ALLOCATION_TYPE_PINNED,
+        handle_types: MEM_HANDLE_TYPE_NONE,
+        location: cuda_runtime_api::CudaMemLocation {
+            kind: MEM_LOCATION_TYPE_DEVICE,
+            id: device,
+        },
+        win32_security_attributes: ptr::null_mut(),
+        max_size: 0,
+        usage: 0,
+        reserved: [0; 54],
+    };
+    let mut pool = ptr::null_mut();
+    // SAFETY: props is initialized for a pinned device pool on this valid device.
+    let pool_ok = unsafe { (pool_api.cudaMemPoolCreate)(&mut pool, &props) == 0 };
+    if !pool_ok || pool.is_null() {
+        return None;
     }
-    // CUDA's default release threshold is 0, which trims cached blocks on every
-    // cudaStreamSynchronize. Raise it when untouched so pooled allocations stay resident.
-    let mut threshold: u64 = 0;
-    // SAFETY: cudaMemPoolAttrReleaseThreshold uses a u64 value.
+    let mut threshold = MEM_POOL_RELEASE_THRESHOLD_BYTES;
+    // SAFETY: cudaMemPoolAttrReleaseThreshold uses a u64 value on our owned pool.
     unsafe {
-        if (pool_api.cudaMemPoolGetAttribute)(
-            mem_pool,
+        let _ = (pool_api.cudaMemPoolSetAttribute)(
+            pool,
             MEM_POOL_ATTR_RELEASE_THRESHOLD,
             (&mut threshold as *mut u64).cast(),
-        ) == 0
-            && threshold == 0
-        {
-            let mut keep = u64::MAX;
-            let _ = (pool_api.cudaMemPoolSetAttribute)(
-                mem_pool,
-                MEM_POOL_ATTR_RELEASE_THRESHOLD,
-                (&mut keep as *mut u64).cast(),
-            );
-        }
+        );
     }
-    true
+    let mut sync_stream = ptr::null_mut();
+    // SAFETY: sync_stream is a live output parameter on the selected device.
+    let stream_ok =
+        unsafe { (api.cudaStreamCreateWithFlags)(&mut sync_stream, STREAM_NON_BLOCKING) == 0 };
+    if !stream_ok || sync_stream.is_null() {
+        // SAFETY: pool was created above and has no live allocations.
+        unsafe {
+            (pool_api.cudaMemPoolDestroy)(pool);
+        }
+        return None;
+    }
+    Some(DevicePool {
+        api: pool_api,
+        pool,
+        sync_stream,
+    })
 }
 
 /// A caller-owned CUDA stream handle (`cudaStream_t` or `CUstream`).
@@ -271,16 +271,23 @@ pub(crate) fn allocate(len: usize, location: MemoryLocation, zeroed: bool) -> Re
             }
             MemoryLocation::Cuda { device_id } => {
                 let _device = Device::select(device_id)?;
-                if let Some(pool) = mempool_for_device(api, device_id) {
-                    api.check((pool.cudaMallocAsync)(&mut raw, len, ptr::null_mut()))?;
-                    if zeroed {
-                        if let Err(error) = api
-                            .check((pool.cudaMemsetAsync)(raw, 0, len, ptr::null_mut()))
-                            .and_then(|_| api.check((api.cudaStreamSynchronize)(ptr::null_mut())))
-                        {
-                            (pool.cudaFreeAsync)(raw, ptr::null_mut());
-                            return Err(error);
-                        }
+                if let Some(pool) = device_pool(api, device_id) {
+                    api.check((pool.api.cudaMallocFromPoolAsync)(
+                        &mut raw,
+                        len,
+                        pool.pool,
+                        pool.sync_stream,
+                    ))?;
+                    let ready = if zeroed {
+                        api.check((pool.api.cudaMemsetAsync)(raw, 0, len, pool.sync_stream))
+                    } else {
+                        Ok(())
+                    }
+                    .and_then(|_| api.check((api.cudaStreamSynchronize)(pool.sync_stream)));
+                    if let Err(error) = ready {
+                        (pool.api.cudaFreeAsync)(raw, pool.sync_stream);
+                        let _ = (api.cudaStreamSynchronize)(pool.sync_stream);
+                        return Err(error);
                     }
                 } else {
                     api.check((api.cudaMalloc)(&mut raw, len))?;
@@ -314,8 +321,8 @@ pub(crate) unsafe fn free(ptr: NonNull<u8>, location: MemoryLocation) {
             }
             MemoryLocation::Cuda { device_id } => {
                 if let Ok(_device) = Device::with_api(api, device_id) {
-                    if let Some(pool) = mempool_for_device(api, device_id) {
-                        (pool.cudaFreeAsync)(ptr.as_ptr().cast(), ptr::null_mut());
+                    if let Some(pool) = device_pool(api, device_id) {
+                        (pool.api.cudaFreeAsync)(ptr.as_ptr().cast(), ptr::null_mut());
                     } else {
                         (api.cudaFree)(ptr.as_ptr().cast());
                     }
@@ -412,6 +419,34 @@ impl HandoffStream {
         Ok(producer())
     }
 
+    pub(crate) fn device(&self) -> u32 {
+        self.device
+    }
+
+    /// Allocate uninitialized device storage stream-ordered on this stream.
+    /// The caller must use the allocation on this stream and call `synchronize()`
+    /// before exposing it to any other stream or releasing it.
+    pub(crate) fn allocate_async(&self, len: usize) -> Result<NonNull<u8>> {
+        let guard = Device::select(self.device)?;
+        let api = guard.api;
+        let mut raw = ptr::null_mut();
+        // SAFETY: raw is writable, self.stream is live on self.device, and caller validated len.
+        unsafe {
+            if let Some(pool) = device_pool(api, self.device) {
+                api.check((pool.api.cudaMallocFromPoolAsync)(
+                    &mut raw,
+                    len,
+                    pool.pool,
+                    self.stream,
+                ))?;
+            } else {
+                api.check((api.cudaMalloc)(&mut raw, len))?;
+            }
+        }
+        NonNull::new(raw.cast())
+            .ok_or_else(|| Error::new(ErrorKind::Internal, "buffer", "CUDA returned null storage"))
+    }
+
     /// Enqueue a copy of ready storage on this stream without waiting.
     /// Caller must call `synchronize()` before reading `dst` or releasing `src`/`dst`.
     /// # Safety
@@ -466,41 +501,17 @@ impl HandoffStream {
         }
     }
 
-    /// Copy ready storage and wait only for this stream, including on errors.
-    /// # Safety
-    /// Source/destination must be disjoint, live regions of `len` bytes on the
-    /// declared devices. This stream must belong to the CUDA destination, or
-    /// the source device for device-to-host copies.
-    #[allow(dead_code)]
-    pub(crate) unsafe fn copy_ready(
-        &self,
-        dst: *mut c_void,
-        target: MemoryLocation,
-        src: *const c_void,
-        source: MemoryLocation,
-        len: usize,
-    ) -> Result<()> {
-        // SAFETY: caller supplies valid regions and retains them through this wait.
-        let result = unsafe { self.copy_async(dst, target, src, source, len) };
-        let completed = self.synchronize_inner();
-        result.and(completed)
-    }
-
     /// Handle passed to a DLPack producer's stream argument.
     pub fn address(&self) -> usize {
         self.stream as usize
     }
 
-    fn synchronize_inner(&self) -> Result<()> {
+    /// Wait for producer work before handing data to engine execution streams.
+    pub fn synchronize(&self) -> std::result::Result<(), crate::RuntimeError> {
         let guard = Device::select(self.device)?;
         let api = guard.api;
         // SAFETY: this object retains or borrows a live stream on the selected device.
-        unsafe { api.check((api.cudaStreamSynchronize)(self.stream)) }
-    }
-
-    /// Wait for producer work before handing data to engine execution streams.
-    pub fn synchronize(&self) -> std::result::Result<(), crate::RuntimeError> {
-        self.synchronize_inner().map_err(Into::into)
+        unsafe { api.check((api.cudaStreamSynchronize)(self.stream)) }.map_err(Into::into)
     }
 }
 
