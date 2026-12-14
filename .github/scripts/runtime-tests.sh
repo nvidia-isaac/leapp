@@ -46,10 +46,14 @@ ignored() {
       echo "engines::triton::tests::warp:: any"
       echo "engines::native::tests::streams::external_streams_support_warp_ any"
       ;;
+    aoti)
+      # No CI runner builds the AOTI plugin or fixtures yet.
+      echo "engines::native::tests::aoti:: any"
+      ;;
     *) return 1 ;;
   esac
 }
-backends=(onnx torchscript tensorrt warp)
+backends=(onnx torchscript tensorrt warp aoti)
 
 # Pass an engine's filters to libtest; "any" tests run in the Triton pass.
 run_ignored() {
