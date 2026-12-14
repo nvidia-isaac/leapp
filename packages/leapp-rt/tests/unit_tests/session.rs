@@ -5,7 +5,7 @@ use super::*;
 use crate::dlpack::{DLManagedTensorVersioned, DLPackVersion, ManagedTensor};
 use crate::DataType;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Mutex,
 };
 
@@ -14,6 +14,8 @@ use std::sync::{
 #[derive(Default)]
 struct CpuEngine {
     fail_copy: AtomicBool,
+    copy_batch_calls: AtomicUsize,
+    copy_batch_items: AtomicUsize,
     observations: Mutex<Vec<Vec<f32>>>,
 }
 
@@ -118,6 +120,18 @@ impl Engine for CpuEngine {
             ));
         }
         Ok(tensor(input.as_cpu_slice::<f32>().unwrap().to_vec()))
+    }
+    fn copy_batch(
+        &self,
+        items: &[(BorrowedTensor<'_>, MemoryLocation)],
+    ) -> Result<Vec<SharedTensor>, RuntimeError> {
+        self.copy_batch_calls.fetch_add(1, Ordering::SeqCst);
+        self.copy_batch_items
+            .fetch_add(items.len(), Ordering::SeqCst);
+        items
+            .iter()
+            .map(|&(input, target)| self.copy(input, target))
+            .collect()
     }
 }
 
@@ -385,4 +399,47 @@ fn warmup_fill_writes_unit_range_floats_and_keeps_other_dtypes_zero() {
         warmup::fill(dtype, &mut bytes, &mut 1);
         assert!(bytes.iter().all(|&byte| byte == 0), "{dtype:?}");
     }
+}
+
+#[test]
+fn feedback_isolation_uses_copy_batch_and_detaches_storage() {
+    let (_directory, bundle) = open_fixture(include_str!("../fixtures/pipeline.yaml"));
+    let graph = graph::Graph::new(&bundle).unwrap();
+    let engine = Arc::new(CpuEngine::default());
+    let mut session =
+        Session::initialize(&bundle, SessionOptions::default(), &graph, engine.clone()).unwrap();
+    let inputs = HashMap::from([(
+        "z_observation/joint_pos",
+        BorrowedTensor::cpu(&[1_f32; 3], &[3]).unwrap(),
+    )]);
+
+    // `a_policy/next_state` is both a public output and a feedback source.
+    let result = session.run(&inputs).unwrap();
+    assert_eq!(engine.copy_batch_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.copy_batch_items.load(Ordering::SeqCst), 1);
+
+    let public = result.get("a_policy/next_state").unwrap();
+    // SAFETY: both tensors are ready and owned by `result` and `session`.
+    let public_ptr = unsafe { public.borrow() }.descriptor().data;
+    let state_ptr = unsafe { session.inputs["a_policy/state"].borrow() }
+        .descriptor()
+        .data;
+    assert_ne!(
+        public_ptr, state_ptr,
+        "public output must be detached from private feedback storage"
+    );
+    assert_eq!(public.to_cpu_vec::<f32>().unwrap(), [1.0; 3]);
+
+    // Caller-supplied output buffer for a feedback source also uses copy_batch.
+    let mut destination = [0_f32; 3];
+    {
+        let mut buffers = HashMap::from([(
+            "a_policy/next_state",
+            OutputBuffer::cpu(&mut destination, &[3]).unwrap(),
+        )]);
+        let _ = session.run_into(&inputs, &mut buffers).unwrap();
+    }
+    assert_eq!(destination, [2.0; 3]);
+    assert_eq!(engine.copy_batch_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(engine.copy_batch_items.load(Ordering::SeqCst), 2);
 }

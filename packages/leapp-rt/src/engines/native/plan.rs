@@ -298,6 +298,29 @@ impl Slot {
         Ok(())
     }
 
+    /// Enqueue a copy into this slot without synchronizing CUDA streams.
+    /// Caller must call `transfers.synchronize()` before reading this slot or dropping `value`.
+    /// # Safety
+    /// The immutable value must have passed matches for this slot, with byte size len.
+    pub unsafe fn assign_validated_async(
+        &mut self,
+        value: BorrowedTensor<'_>,
+        len: usize,
+        transfers: &mut super::Transfers,
+    ) -> Result<()> {
+        if let Some(fixed) = &mut self.fixed {
+            // SAFETY: the validated value fits this exclusively owned workspace slot.
+            unsafe {
+                transfers.write_async(value, &fixed.buffer)?;
+            }
+        } else {
+            // SAFETY: the caller checked the layout and retains it through synchronize().
+            self.dynamic =
+                Some(unsafe { transfers.copy_validated_async(value, self.location, len)? });
+        }
+        Ok(())
+    }
+
     pub fn clear_dynamic(&mut self) {
         self.dynamic = None;
     }
@@ -308,7 +331,22 @@ impl Slot {
             .map_or(self.location, SharedTensor::location)
     }
 
+    #[cfg(test)]
     pub fn snapshot(
+        &self,
+        target: MemoryLocation,
+        transfers: &mut super::Transfers,
+    ) -> Result<SharedTensor> {
+        let result = self.snapshot_async(target, transfers);
+        let synced = transfers.synchronize();
+        match (result, synced) {
+            (Ok(tensor), Ok(())) => Ok(tensor),
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+        }
+    }
+
+    pub fn snapshot_async(
         &self,
         target: MemoryLocation,
         transfers: &mut super::Transfers,
@@ -318,11 +356,11 @@ impl Slot {
             if target == value.location() {
                 return Ok(value.clone());
             }
-            // SAFETY: private, completed backend storage remains alive through the copy.
+            // SAFETY: private, completed backend storage remains alive through synchronize().
             return unsafe {
                 let view = value.borrow();
                 let (_, len) = dlpack::layout_unchecked(*view.descriptor());
-                transfers.copy_validated(view, target, len)
+                transfers.copy_validated_async(view, target, len)
             };
         }
         let fixed = self
@@ -331,7 +369,7 @@ impl Slot {
             .with_context(|| format!("uninitialized slot {}", self.spec.name))?;
         // SAFETY: initialization validated the fixed descriptor/allocation;
         // execution completed before snapshotting.
-        unsafe { transfers.copy_validated(fixed.view(), target, fixed.buffer.len) }
+        unsafe { transfers.copy_validated_async(fixed.view(), target, fixed.buffer.len) }
     }
 }
 
