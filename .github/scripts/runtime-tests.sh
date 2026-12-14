@@ -5,12 +5,12 @@
 # Run leapp-rt tests from packages/leapp-rt. BINARY is the built library test binary.
 #   check BINARY    every ignored test belongs to exactly one backend below
 #   unit BINARY     tests that need no fixtures, model SDK, or GPU
-#   onnx|torchscript|tensorrt BINARY
+#   onnx|torchscript|tensorrt|aoti BINARY
 #                   GPU tests inside the pinned Triton SDK image, after
 #                   runtime-backends.sh built that backend's fixtures, plugins,
 #                   and test programs: Rust tests in every job, C++ binding tests
 #                   with ONNX, and Triton TorchScript and Python binding tests
-#                   with TorchScript
+#                   with TorchScript (aoti runs the native AOTI fixture test)
 set -euo pipefail
 mode=$1
 binary=$(realpath "$2")
@@ -46,10 +46,14 @@ ignored() {
       echo "engines::triton::tests::warp:: any"
       echo "engines::native::tests::streams::external_streams_support_warp_ any"
       ;;
+    aoti)
+      # No CI runner builds the AOTI plugin or fixtures yet.
+      echo "engines::native::tests::aoti:: any"
+      ;;
     *) return 1 ;;
   esac
 }
-backends=(onnx torchscript tensorrt warp)
+backends=(onnx torchscript tensorrt warp aoti)
 
 # Pass an engine's filters to libtest; "any" tests run in the Triton pass.
 run_ignored() {
@@ -114,9 +118,17 @@ case $mode in
     "$binary" --test-threads=1 "${skips[@]}"
     exit
     ;;
+  aoti)
+    require "${LEAPP_AOTI_TEST_BUNDLE:-}"
+    if [[ -n ${LEAPP_NATIVE_BACKENDS:-} ]]; then
+      require "$LEAPP_NATIVE_BACKENDS/aoti/libleapp_aoti_backend.so"
+    fi
+    run_ignored triton
+    exit
+    ;;
   onnx | torchscript | tensorrt) ;;
   *)
-    echo "usage: $0 check|unit|onnx|torchscript|tensorrt BINARY" >&2
+    echo "usage: $0 check|unit|onnx|torchscript|tensorrt|aoti BINARY" >&2
     exit 2
     ;;
 esac

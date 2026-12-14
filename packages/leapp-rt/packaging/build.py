@@ -18,7 +18,7 @@ import tomllib
 from sdk import ROOT, cuda_library, inspect_sdk, jetson_release, native_platform
 
 SHARED_OPERATORS = (ROOT / "src/operators/warp", ROOT / "src/operators/tokenizer")
-BACKENDS = ("onnx", "torchscript", "nativert", "tensorrt")
+BACKENDS = ("onnx", "torchscript", "nativert", "aoti", "tensorrt")
 
 
 def run(*args, **kwargs):
@@ -60,7 +60,7 @@ def select_sdk(backends, engines, cuda=False, warp=False):
         "cuda": str(required("CUDA_ROOT")) if needs_cuda else None,
         "onnx": str(onnx) if onnx else None,
         "torch": str(required("TORCH_ROOT"))
-        if set(backends) & {"torchscript", "nativert"}
+        if set(backends) & {"torchscript", "nativert", "aoti"}
         else None,
         "tensorrt": str(required("TENSORRT_ROOT")) if "tensorrt" in backends else None,
     }
@@ -152,8 +152,8 @@ def main():
         help="Immutable SDK image digest or artifact URL and SHA256",
     )
     args = parser.parse_args()
-    if args.warp and not set(args.backends) & {"onnx", "nativert"}:
-        parser.error("--warp requires an ONNX or NativeRT backend")
+    if args.warp and not set(args.backends) & {"onnx", "nativert", "aoti"}:
+        parser.error("--warp requires an ONNX, NativeRT, or AOTI backend")
     target = native_platform()
     if not re.fullmatch(r"[0-9]+\.[0-9]+", args.glibc):
         parser.error("--glibc must be a major.minor version, e.g. 2.39")
@@ -223,7 +223,11 @@ def main():
         "tools": {},
     }
     tools = ["rustc", "cmake"]
-    if "cxx" in args.bindings or set(args.backends) & {"torchscript", "nativert"}:
+    if "cxx" in args.bindings or set(args.backends) & {
+        "torchscript",
+        "nativert",
+        "aoti",
+    }:
         tools.append("c++")
     for tool in tools:
         provenance["tools"][tool] = subprocess.check_output(
@@ -334,7 +338,7 @@ def main():
                 native,
                 *options,
             )
-        if not triton:
+        if not triton or backend == "aoti":
             continue
         if backend == "tensorrt":
             destination = triton_prefix / "lib/leapp/triton-backends/tensorrt"

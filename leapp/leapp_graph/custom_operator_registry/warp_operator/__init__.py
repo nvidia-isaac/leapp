@@ -50,7 +50,7 @@ from leapp.leapp_graph.datatypes.warp import wp
 
 _LIB = torch.library.Library(NAMESPACE, "FRAGMENT")
 
-_SUPPORTED_EXPORT_BACKENDS = frozenset({"onnx-dynamo", "exported-program"})
+_SUPPORTED_EXPORT_BACKENDS = frozenset({"onnx-dynamo", "exported-program", "aoti"})
 
 
 def module_contains_warp_runner(module: "torch.nn.Module | None") -> bool:

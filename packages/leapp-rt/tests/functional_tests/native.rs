@@ -799,3 +799,6 @@ mod tensorrt;
 
 #[path = "native/replay.rs"]
 mod replay;
+
+#[path = "native/aoti.rs"]
+mod aoti;

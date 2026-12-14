@@ -84,6 +84,7 @@ TORCH_COMPONENTS = {
     "leapp-triton-nativert": "nativert",
     "leapp-libs-nativert": "nativert",
     "leapp-warp-triton-nativert": "torch",
+    "leapp-backend-aoti": "torch",
 }
 
 
@@ -576,7 +577,7 @@ def prepare_payloads(work):
             or name == "leapp-libs-nativert"
         ):
             shutil.copy2(ROOT.parents[1] / "LICENSE", license_dir / "LEAPP-LICENSE")
-        if name in {"leapp-backend-nativert", "leapp-rt-cxx"}:
+        if name in {"leapp-backend-nativert", "leapp-backend-aoti", "leapp-rt-cxx"}:
             shutil.copy2(ROOT / "bindings/python/THIRD-PARTY-NOTICES.txt", license_dir)
         if not license_sources[name] and records[name]:
             raise RuntimeError(

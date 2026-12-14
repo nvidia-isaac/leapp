@@ -104,6 +104,7 @@ pub(crate) fn backend_name(name: &str) -> &str {
         "onnx" | "onnx-dynamo" | "onnx-torchscript" => "onnx",
         "jit" | "jit-script" | "jit-trace" => "jit",
         "pt2" | "exported-program" => "pt2",
+        "aoti" | "aotinductor" => "aoti",
         "trt" | "tensorrt" => "trt",
         other => other,
     }

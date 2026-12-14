@@ -252,6 +252,13 @@ const BACKENDS: &[Backend] = &[
         load: |context| bridge::load(context, "nativert", "libleapp_nativert_backend.so"),
     },
     Backend {
+        name: "aoti",
+        validate: |_, _| Ok(()),
+        options: None,
+        replay: false,
+        load: |context| bridge::load(context, "aoti", "libleapp_aoti_backend.so"),
+    },
+    Backend {
         name: "trt",
         validate: |_, location| {
             anyhow::ensure!(

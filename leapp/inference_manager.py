@@ -138,6 +138,10 @@ class NodeManager:
             )
 
             return ExportedProgramExportBackend(None)
+        elif backend in ("aoti", "aotinductor"):
+            from leapp.backends.aoti_backend import AotiExportBackend
+
+            return AotiExportBackend(self, parameters)
         elif backend == "pte":
             from leapp.backends.executorch_backend import ExecuTorchExportBackend
 

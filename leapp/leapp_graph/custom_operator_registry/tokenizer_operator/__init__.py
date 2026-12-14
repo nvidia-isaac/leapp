@@ -71,7 +71,7 @@ def _register():
     register_export_hooks(
         op_name=QUALIFIED_NAME,
         detect_in_module=module_uses_tokenizer,
-        supported_backends=frozenset({"onnx-dynamo", "exported-program"}),
+        supported_backends=frozenset({"onnx-dynamo", "exported-program", "aoti"}),
         unsupported_message=_unsupported_message,
         onnx_op=(ONNX_DOMAIN, ONNX_OP_TYPE),
         onnx_library=_onnx_library,

@@ -89,6 +89,7 @@ class BackendBuildTests(unittest.TestCase):
                 "--backends",
                 "torchscript",
                 "nativert",
+                "aoti",
                 "--jobs",
                 "1",
             ],
@@ -189,26 +190,34 @@ class BackendBuildTests(unittest.TestCase):
         with patch.object(builder.shutil, "which", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "CMake 3.24"):
                 builder.build_backends(["torchscript"], self.source)
-        # Only the PT2 plugin compiles Rust.
+        # Only the PT2 and AOTI plugins compile Rust.
         tools = {"cmake": "cmake"}.get
         with patch.object(builder.shutil, "which", side_effect=tools):
             with patch.object(builder.subprocess, "run") as run:
                 with self.assertRaisesRegex(RuntimeError, "Cargo is required"):
                     builder.build_backends(["nativert"], self.source)
+                with self.assertRaisesRegex(RuntimeError, "Cargo is required"):
+                    builder.build_backends(["aoti"], self.source)
                 run.assert_not_called()
 
-    def test_torchscript_does_not_require_pytorch_sources(self):
-        def install(source, build, prefix, options, jobs):
-            library = prefix / builder.LIBRARIES["torchscript"]
-            library.parent.mkdir(parents=True)
-            library.touch()
+    def test_torchscript_and_aoti_do_not_require_pytorch_sources(self):
+        for backend in ("torchscript", "aoti"):
+            with self.subTest(backend=backend):
+                prefix = self.root / f"installed-{backend}"
 
-        with patch.object(builder.shutil, "which", return_value="cmake"):
-            with patch.object(builder, "cmake_build", side_effect=install) as build:
-                builder.build_backends(
-                    ["torchscript"], self.source, install_prefix=self.prefix
-                )
-        self.assertEqual(build.call_count, 1)
+                def install(source, build, out_prefix, options, jobs, name=backend):
+                    library = out_prefix / builder.LIBRARIES[name]
+                    library.parent.mkdir(parents=True, exist_ok=True)
+                    library.touch()
+
+                with patch.object(builder.shutil, "which", return_value="cmake"):
+                    with patch.object(
+                        builder, "cmake_build", side_effect=install
+                    ) as build:
+                        builder.build_backends(
+                            [backend], self.source, install_prefix=prefix
+                        )
+                self.assertEqual(build.call_count, 1)
 
     def test_explicit_invalid_nativert_library_is_not_silently_rebuilt(self):
         os.environ["PYTORCH_SOURCE"] = str(self.pytorch)

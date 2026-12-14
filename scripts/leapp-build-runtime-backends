@@ -3,12 +3,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build LEAPP's TorchScript/PT2 plugins from a matching runtime checkout.
+"""Build LEAPP's TorchScript/PT2/AOTI plugins from a matching runtime checkout.
 
 Uses only the Python standard library and installed build tools/SDKs. SDKs are
-never downloaded or installed; the PT2 plugin's Rust tokenizer needs Cargo, which
-fetches its locked crates from crates.io unless they are vendored or cached.
-CMake owns SDK version, ABI, and linkage checks.
+never downloaded or installed; the PT2 and AOTI plugins' Rust tokenizer needs
+Cargo, which fetches its locked crates from crates.io unless they are vendored
+or cached. CMake owns SDK version, ABI, and linkage checks.
 """
 
 import argparse
@@ -22,6 +22,7 @@ import sys
 LIBRARIES = {
     "torchscript": "torchscript/libleapp_torchscript.so",
     "nativert": "nativert/libleapp_nativert_backend.so",
+    "aoti": "aoti/libleapp_aoti_backend.so",
 }
 
 
@@ -95,15 +96,17 @@ def build_backends(
         raise RuntimeError("Runtime backend builds currently require Linux.")
     selected = set(backends)
     if not selected or selected - LIBRARIES.keys():
-        raise ValueError("Choose at least one backend: torchscript or nativert (PT2).")
+        raise ValueError(
+            "Choose at least one backend: torchscript, nativert (PT2), or aoti."
+        )
     if jobs < 1:
         raise ValueError("--jobs must be positive.")
     source = runtime_source(source_dir)
     if shutil.which("cmake") is None:
         raise RuntimeError("CMake 3.24+ is required but was not found.")
-    if "nativert" in selected and shutil.which("cargo") is None:
+    if selected & {"nativert", "aoti"} and shutil.which("cargo") is None:
         raise RuntimeError(
-            "Cargo is required to build the PT2 (nativert) plugin's tokenizer "
+            "Cargo is required to build the PT2/AOTI plugin's tokenizer "
             "but was not found; install Rust, for example with rustup."
         )
     torch = sdk_path("TORCH_ROOT")

@@ -39,6 +39,7 @@ BUNDLED_NAMESPACE = "_leapp_rt_bundled_backends"
 PLUGINS = {
     "torchscript": "libleapp_torchscript.so",
     "nativert": "libleapp_nativert_backend.so",
+    "aoti": "libleapp_aoti_backend.so",
     "tensorrt": "libleapp_tensorrt_backend.so",
 }
 # Every manylinux system provides these, like glibc; wheels never require them.
@@ -228,10 +229,10 @@ def stage_plugin(backend, root, info, build, files, sdk, versions):
     ]
     policies = WheelPolicies(libc=Libc.GLIBC, arch=arch)
     notices = {"LEAPP-LICENSE": ROOT.parents[1] / "LICENSE"}
-    if backend in ("torchscript", "nativert"):
+    if backend in ("torchscript", "nativert", "aoti"):
         upstream = torch_notices(sdk, versions["torch"], f"leapp-backend-{backend}")
         notices.update((f"{digest(path)[:12]}-{path.name}", path) for path in upstream)
-    if backend == "nativert":
+    if backend in ("nativert", "aoti"):
         notices["THIRD-PARTY-NOTICES.txt"] = (
             ROOT / "bindings/python/THIRD-PARTY-NOTICES.txt"
         )
