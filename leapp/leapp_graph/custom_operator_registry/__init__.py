@@ -16,6 +16,7 @@ from .registry import (
     register_export_hooks,
     setup_onnx_runtimes,
     setup_torch_runtimes,
+    setup_torch_runtimes_for_aoti_package,
 )
 
 __all__ = [
@@ -26,4 +27,5 @@ __all__ = [
     "register_export_hooks",
     "setup_onnx_runtimes",
     "setup_torch_runtimes",
+    "setup_torch_runtimes_for_aoti_package",
 ]

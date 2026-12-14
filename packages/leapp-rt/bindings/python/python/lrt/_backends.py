@@ -52,6 +52,8 @@ BACKENDS = {
     "jit-trace": "torchscript",
     "pt2": "nativert",
     "exported-program": "nativert",
+    "aoti": "aoti",
+    "aotinductor": "aoti",
     "trt": "tensorrt",
     "tensorrt": "tensorrt",
 }
@@ -65,7 +67,7 @@ def configure(bundle=None, cuda=False):
     """
     defaults, problems, preload = _discover()
     used = set(BACKENDS.values()) if bundle is None else _used(bundle)
-    if not os.environ.get("WARP_ROOT") and used & {"onnx", "nativert"}:
+    if not os.environ.get("WARP_ROOT") and used & {"onnx", "nativert", "aoti"}:
         if warp_root := _warp_root(sys.prefix):
             os.environ["WARP_ROOT"] = warp_root
     for backend in sorted(used & problems.keys()):
@@ -73,7 +75,7 @@ def configure(bundle=None, cuda=False):
     for name, value in defaults.items():
         os.environ.setdefault(name, value)
     for backend in sorted(used & preload.keys()):
-        if backend in ("torchscript", "nativert"):
+        if backend in ("torchscript", "nativert", "aoti"):
             _prepare_torch()
         if backend != "onnx" or cuda:
             _preload(preload[backend])
@@ -240,6 +242,7 @@ def _plugins():
     torch_backends = {item["package"].split("-")[2] for item in manifests} & {
         "torchscript",
         "nativert",
+        "aoti",
     } - unusable
     if torch_backends:
         torch = find_spec("torch")
@@ -248,7 +251,7 @@ def _plugins():
             installed = _version("torch")
             for backend in torch_backends:
                 problems[backend] = (
-                    "LEAPP's TorchScript and NativeRT backends need a CUDA build of "
+                    "LEAPP's TorchScript, NativeRT and AOTI backends need a CUDA build of "
                     f"torch, but torch {installed} is CPU-only. Install PyPI's build, "
                     "which uses CUDA 13: pip install --force-reinstall --index-url "
                     f"https://pypi.org/simple 'torch=={installed.split('+')[0]}'"

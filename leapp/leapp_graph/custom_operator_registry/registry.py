@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import functools
 from typing import TYPE_CHECKING, Any
+import zipfile
 
 if TYPE_CHECKING:
     import onnx
@@ -150,6 +151,26 @@ def setup_torch_runtimes(module: "torch.nn.Module") -> None:
     """Load the native Torch kernels of each custom op used in ``module``."""
     for hooks in _HOOKS:
         if hooks.load_torch_runtime and hooks.detect_in_module(module):
+            hooks.load_torch_runtime()
+
+
+def setup_torch_runtimes_for_aoti_package(model_path: str) -> None:
+    """Load native Torch kernels for custom ops referenced in an AOTI ``.pt2`` archive."""
+    relevant = [hooks for hooks in _HOOKS if hooks.load_torch_runtime]
+    if not relevant:
+        return
+    needles = [(hooks, hooks.op_name.encode("utf-8")) for hooks in relevant]
+    found: set[str] = set()
+    with zipfile.ZipFile(model_path) as archive:
+        for member in archive.namelist():
+            if not member.endswith((".cpp", ".so")):
+                continue
+            payload = archive.read(member)
+            for hooks, needle in needles:
+                if hooks.op_name not in found and needle in payload:
+                    found.add(hooks.op_name)
+    for hooks in relevant:
+        if hooks.op_name in found:
             hooks.load_torch_runtime()
 
 

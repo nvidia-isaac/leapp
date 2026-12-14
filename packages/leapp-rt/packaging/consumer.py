@@ -32,10 +32,12 @@ def main():
     parser.add_argument(
         "--backends",
         nargs="*",
-        choices=["onnx", "torchscript", "nativert", "tensorrt"],
+        choices=["onnx", "torchscript", "nativert", "aoti", "tensorrt"],
         default=[],
     )
-    parser.add_argument("--warp", nargs="*", choices=["onnx", "nativert"], default=[])
+    parser.add_argument(
+        "--warp", nargs="*", choices=["onnx", "nativert", "aoti"], default=[]
+    )
     parser.add_argument("--cuda", action="store_true")
     args = parser.parse_args()
     channel = args.channel.resolve() if args.channel else None
@@ -69,6 +71,8 @@ def main():
         parser.error(
             f"This channel requires Jetson Linux {report['l4t']}; generate the environment on that target"
         )
+    if "aoti" in args.backends and "native" not in args.engines:
+        parser.error("AOTI backend requires the native engine")
     if not set(args.warp) <= set(args.backends):
         parser.error("Select each Warp adapter's backend as well")
     if ("tensorrt" in args.backends or args.warp) and not args.cuda:
@@ -97,6 +101,8 @@ def main():
     for engine in sorted(set(args.engines)):
         kind = "backend" if engine == "native" else "triton"
         for name in args.backends:
+            if engine == "triton" and name == "aoti":
+                continue
             variant = (
                 "-cuda" if engine == "triton" and name == "onnx" and args.cuda else ""
             )
@@ -104,7 +110,9 @@ def main():
         if engine == "native" and args.warp:
             selected.append("leapp-libs-warp")
         elif engine == "triton":
-            selected += [f"leapp-warp-triton-{name}" for name in args.warp]
+            selected += [
+                f"leapp-warp-triton-{name}" for name in args.warp if name != "aoti"
+            ]
     if "triton" in args.engines:
         selected.append("leapp-libs-triton")
     if args.cuda:

@@ -6,8 +6,7 @@ use super::*;
 #[test]
 #[ignore = "requires native aoti backend and LEAPP_AOTI_TEST_BUNDLE"]
 fn aoti_session_run_peer_and_reset() {
-    let bundle_path =
-        std::env::var("LEAPP_AOTI_TEST_BUNDLE").expect("set LEAPP_AOTI_TEST_BUNDLE");
+    let bundle_path = std::env::var("LEAPP_AOTI_TEST_BUNDLE").expect("set LEAPP_AOTI_TEST_BUNDLE");
     let device = match std::env::var("LEAPP_AOTI_TEST_DEVICE")
         .as_deref()
         .unwrap_or("cpu")

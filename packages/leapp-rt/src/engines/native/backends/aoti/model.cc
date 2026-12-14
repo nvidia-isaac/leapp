@@ -56,9 +56,9 @@ class AotiModel final : public Model {
                     "AOTI package was compiled for CPU and cannot run on CUDA");
       }
     }
-    // AOTInductor kernels and built-in custom ops execute on the active CUDA
-    // stream guarded by Context::Execution and treat user inputs as read-only.
-    plan = {std::vector<InputAccess>(inputs.size(), InputAccess::Borrow),
+    // AOTInductor packages do not prove input immutability, so isolate inputs
+    // in scratch storage rather than borrowing caller buffers directly.
+    plan = {std::vector<InputAccess>(inputs.size(), InputAccess::Scratch),
             /*background_work=*/false};
   }
 
