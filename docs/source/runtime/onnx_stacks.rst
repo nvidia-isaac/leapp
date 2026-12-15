@@ -3,39 +3,47 @@
 ONNX Runtime packages
 =====================
 
-ONNX backend packages provide a matched ONNX Runtime core and execution
+Native ONNX backend packages provide a matched ONNX Runtime core and execution
 providers without installing Python's ``onnxruntime`` module. The LEAPP core
 stays independent of CUDA and model libraries. Select one ORT stack per
 environment.
+Embedded Triton deployments still require an ORT adapter and libraries matched
+to their Triton server SDK; these native profiles do not replace that adapter.
 
 Stack selection
 ---------------
 
 .. list-table:: Build profiles
    :header-rows: 1
-   :widths: 22 16 20 42
+   :widths: 19 12 12 17 40
 
    * - pip extra
+     - ORT
      - CUDA
      - TensorRT
      - Deployment target
    * - ``onnx``
+     - 1.32.0
      - None
      - None
      - Linux CPU, glibc 2.28+
    * - ``onnx-cuda12``
+     - 1.24.4
      - 12.6
      - 10.3.0
      - x86-64 Linux server, glibc 2.35+
    * - ``onnx-cuda13``
+     - 1.32.0
      - 13.2
      - 11.5.0.63
      - Linux server, glibc 2.39+
    * - ``onnx-jetpack6``
+     - 1.24.4
      - JetPack's 12.6
      - JetPack's 10.3
      - Jetson Linux R36.4.4+ within R36
    * - ``onnx-jetpack7``
+     - 1.32.0
      - JetPack's 13.2
      - JetPack's 11.4.1
      - AGX Orin/Thor, Jetson Linux R39.2.2+ within R39
@@ -72,9 +80,9 @@ target CUDA 13. GPU backend installation does not change the default ONNX
 execution provider. Set ``ort.execution_provider`` to ``tensorrt`` to select
 TensorRT. Existing fixed shape-input workarounds remain active.
 
-CUDA 12.6 builds omit ORT's FP4 ``QMoE`` kernels, which require CUDA 12.8+.
-
-All profiles use ORT 1.32.0. Their pins and source revisions live in
+CUDA 12.6 profiles use ORT 1.24.4. ORT 1.32's CUDA provider uses newer CUDA
+compiler features that do not compile with that SDK, even with FP4 kernels disabled.
+The CPU and CUDA 13 profiles use ORT 1.32.0. Pins and source revisions live in
 ``packages/leapp-rt/bindings/python/python/lrt/onnx-stacks.json``. Explicit
 ``ORT_DYLIB_PATH`` and custom ``LEAPP_NATIVE_BACKENDS`` settings override package
 discovery. External ORT installations retain the core's C API 24 requirement.

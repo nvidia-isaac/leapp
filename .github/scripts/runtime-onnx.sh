@@ -46,7 +46,7 @@ if platform.machine() not in stack["architectures"]:
     raise SystemExit(f"Profile {sys.argv[2]} is unavailable for {platform.machine()}")
 work = Path(sys.argv[3])
 (work / "requirements.txt").write_text("\n".join(stack["requirements"]) + "\n")
-(work / "ort-revision").write_text(definition["ort_revision"])
+(work / "ort-revision").write_text(stack.get("ort_revision", definition["ort_revision"]))
 (work / "trt-revision").write_text(stack.get("tensorrt_headers_revision", ""))
 PY
   if [[ "$stack" == cuda* ]]; then

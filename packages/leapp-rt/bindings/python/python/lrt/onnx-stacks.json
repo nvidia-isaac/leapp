@@ -31,9 +31,6 @@
         "aarch64": "nvidia/cuda:12.6.3-devel-ubuntu22.04@sha256:12cf7fda869f87f821113f010ee64b3a230a3fed2a56fb6d3c93fb8a82472816",
         "x86_64": "nvidia/cuda:12.6.3-devel-ubuntu22.04@sha256:1608a19a5d6f013d36abfb9ad50a42b4c0ef86f4ab48e351c6899f0280b946c1"
       },
-      "cmake_defines": [
-        "onnxruntime_USE_FP4_QMOE=OFF"
-      ],
       "architectures": [
         "x86_64"
       ],
@@ -45,7 +42,9 @@
         "89",
         "90"
       ],
-      "bundle_native_tensorrt": true
+      "bundle_native_tensorrt": true,
+      "ort_version": "1.24.4",
+      "ort_revision": "2d924974ef147392ced8409d36bd6d2e7fcc8a74"
     },
     "cuda13": {
       "cuda": "13.2",
@@ -92,15 +91,14 @@
       "requirements": {},
       "l4t_min": "36.4.4",
       "tensorrt_headers_revision": "7ad13e72df927b8e505c88c1c11c88cdd9423119",
-      "cmake_defines": [
-        "onnxruntime_USE_FP4_QMOE=OFF"
-      ],
       "architectures": [
         "aarch64"
       ],
       "cuda_architectures": [
         "87"
-      ]
+      ],
+      "ort_version": "1.24.4",
+      "ort_revision": "2d924974ef147392ced8409d36bd6d2e7fcc8a74"
     },
     "jetpack7": {
       "cuda": "13.2",

@@ -172,7 +172,10 @@ class PackagingTests(unittest.TestCase):
         for stack, cuda, trt in [("cuda12", "12", "10"), ("cuda13", "13", "11")]:
             with self.subTest(stack=stack):
                 root = self.root / stack
-                compile_shared(root / "libonnxruntime.so.1.32.0")
+                version = onnx_backend.STACKS[stack].get(
+                    "ort_version", onnx_backend.CONFIG["ort_version"]
+                )
+                compile_shared(root / f"libonnxruntime.so.{version}")
                 with self.assertRaisesRegex(RuntimeError, "Missing.*shared"):
                     onnx_backend.libraries(root, stack)
                 compile_shared(root / "libonnxruntime_providers_shared.so")

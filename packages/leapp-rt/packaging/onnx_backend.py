@@ -51,17 +51,18 @@ def run(*args, **kwargs):
 
 def build(source, output, stack, cuda=None, cudnn=None, tensorrt=None, jobs=2):
     """Build shared CPU/CUDA/TRT providers from one immutable ORT revision."""
+    config = STACKS[stack]
+    expected_revision = config.get("ort_revision", CONFIG["ort_revision"])
     revision = subprocess.check_output(
         ["git", "-C", str(source), "rev-parse", "HEAD"], text=True
     ).strip()
-    if revision != CONFIG["ort_revision"]:
-        raise RuntimeError(f"Expected ORT {CONFIG['ort_revision']}, found {revision}")
+    if revision != expected_revision:
+        raise RuntimeError(f"Expected ORT {expected_revision}, found {revision}")
     if subprocess.check_output(
         ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"],
         text=True,
     ).strip():
         raise RuntimeError("Build ORT from a clean pinned source checkout")
-    config = STACKS[stack]
     options = []
     if config["cuda"]:
         if not all((cuda, cudnn, tensorrt)):
@@ -127,16 +128,17 @@ def build(source, output, stack, cuda=None, cudnn=None, tensorrt=None, jobs=2):
 
 
 def libraries(directory, stack):
+    version = STACKS[stack].get("ort_version", CONFIG["ort_version"])
     cores = sorted(p for p in directory.glob("libonnxruntime.so.*") if p.is_file())
     if not cores:
         raise RuntimeError(f"No versioned libonnxruntime.so in {directory}")
     # A mismatched ORT core/provider pair is unsupported. Require one SDK tree.
     core = next(
-        (p for p in cores if p.name == f"libonnxruntime.so.{CONFIG['ort_version']}"),
+        (p for p in cores if p.name == f"libonnxruntime.so.{version}"),
         None,
     )
     if core is None:
-        raise RuntimeError(f"Expected libonnxruntime.so.{CONFIG['ort_version']}")
+        raise RuntimeError(f"Expected libonnxruntime.so.{version}")
     result = {"libonnxruntime.so": core}
     if STACKS[stack]["cuda"]:
         for suffix in ("shared", "cuda", "tensorrt"):
@@ -189,7 +191,7 @@ def package(directory, output, stack, notices, origin, glibc=None, conda=False):
         "stack": stack,
         "architecture": architecture,
         "glibc": glibc,
-        "ort_version": CONFIG["ort_version"],
+        "ort_version": config.get("ort_version", CONFIG["ort_version"]),
         "origin": origin,
         "requirements": list(config["requirements"]),
         "external_libraries": external,
@@ -314,7 +316,7 @@ def package(directory, output, stack, notices, origin, glibc=None, conda=False):
         "about": {
             "license": "MIT AND LicenseRef-NVIDIA-TensorRT" if vendor else "MIT",
             "license_file": native_license_files,
-            "summary": f"LEAPP private ORT {CONFIG['ort_version']} ({stack})",
+            "summary": f"LEAPP private ORT {manifest['ort_version']} ({stack})",
         },
     }
     recipe_path = output / f"{manifest['package']}-{architecture}.yaml"
