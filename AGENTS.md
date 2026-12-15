@@ -36,6 +36,8 @@ Do not mix the current `(context_obj, output_port)` identity with
 legacy `leapp_tag` helpers. Check the implementation in this repository
 when changing tracing internals.
 
+For native runtime changes, read `packages/leapp-rt/AGENTS.md`. Its shared ORT stack definitions and packaging workflow are independent of exporter extras.
+
 ## Tree (start here)
 
 ```

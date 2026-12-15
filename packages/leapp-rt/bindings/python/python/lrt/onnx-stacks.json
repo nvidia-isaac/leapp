@@ -1,0 +1,131 @@
+{
+  "ort_version": "1.32.0",
+  "ort_revision": "fab30a46491a40f5e4c968b80e8a59acbbb91b53",
+  "stacks": {
+    "cpu": {
+      "cuda": null,
+      "tensorrt": null,
+      "glibc": "2.28",
+      "requirements": {},
+      "architectures": [
+        "x86_64",
+        "aarch64"
+      ]
+    },
+    "cuda12": {
+      "cuda": "12.6",
+      "tensorrt": "10.3.0",
+      "glibc": "2.35",
+      "requirements": {
+        "nvidia-cuda-runtime-cu12==12.6.77": "nvidia/cuda_runtime/lib",
+        "nvidia-cublas-cu12==12.6.4.1": "nvidia/cublas/lib",
+        "nvidia-cufft-cu12==11.3.0.4": "nvidia/cufft/lib",
+        "nvidia-curand-cu12==10.3.7.77": "nvidia/curand/lib",
+        "nvidia-cuda-nvrtc-cu12==12.6.85": "nvidia/cuda_nvrtc/lib",
+        "nvidia-cudnn-cu12==9.3.0.75": "nvidia/cudnn/lib",
+        "tensorrt-cu12-libs==10.3.0": "tensorrt_libs",
+        "nvidia-nvjitlink-cu12==12.6.85": "nvidia/nvjitlink/lib"
+      },
+      "tensorrt_headers_revision": "7ad13e72df927b8e505c88c1c11c88cdd9423119",
+      "sdk_images": {
+        "aarch64": "nvidia/cuda:12.6.3-devel-ubuntu22.04@sha256:12cf7fda869f87f821113f010ee64b3a230a3fed2a56fb6d3c93fb8a82472816",
+        "x86_64": "nvidia/cuda:12.6.3-devel-ubuntu22.04@sha256:1608a19a5d6f013d36abfb9ad50a42b4c0ef86f4ab48e351c6899f0280b946c1"
+      },
+      "cmake_defines": [
+        "onnxruntime_USE_FP4_QMOE=OFF"
+      ],
+      "architectures": [
+        "x86_64"
+      ],
+      "cuda_architectures": [
+        "75",
+        "80",
+        "86",
+        "87",
+        "89",
+        "90"
+      ],
+      "bundle_native_tensorrt": true
+    },
+    "cuda13": {
+      "cuda": "13.2",
+      "tensorrt": "11.5.0.63",
+      "glibc": "2.39",
+      "requirements": {
+        "nvidia-cuda-runtime==13.2.86": "nvidia/cu13/lib",
+        "nvidia-cublas==13.4.1.3": "nvidia/cu13/lib",
+        "nvidia-cufft==12.2.0.57": "nvidia/cu13/lib",
+        "nvidia-curand==10.4.2.66": "nvidia/cu13/lib",
+        "nvidia-cuda-nvrtc==13.2.86": "nvidia/cu13/lib",
+        "nvidia-cudnn-cu13==9.26.0.51": "nvidia/cudnn/lib",
+        "tensorrt-cu13-libs==11.5.0.63": "tensorrt_libs",
+        "nvidia-nvjitlink==13.2.86": "nvidia/cu13/lib"
+      },
+      "tensorrt_headers_revision": "7fe18f085276e1e1dd1f872c5b6568143b31b57d",
+      "sdk_images": {
+        "aarch64": "nvidia/cuda:13.2.1-devel-ubuntu24.04@sha256:0e1392f431f89f143d0d6d0fa397a2b9a6a236f8b3628cfd3afbf21e15ab4a98",
+        "x86_64": "nvidia/cuda:13.2.1-devel-ubuntu24.04@sha256:0e1f7b8e96fa9ec5e36d4709a38c62df7b5665977446081811c12b8234d874bf"
+      },
+      "architectures": [
+        "x86_64",
+        "aarch64"
+      ],
+      "cuda_architectures": [
+        "75",
+        "80",
+        "86",
+        "87",
+        "89",
+        "90",
+        "100",
+        "103",
+        "110",
+        "120",
+        "121"
+      ]
+    },
+    "jetpack6": {
+      "cuda": "12.6",
+      "tensorrt": "10.3.0",
+      "glibc": "2.35",
+      "l4t_major": 36,
+      "requirements": {},
+      "l4t_min": "36.4.4",
+      "tensorrt_headers_revision": "7ad13e72df927b8e505c88c1c11c88cdd9423119",
+      "cmake_defines": [
+        "onnxruntime_USE_FP4_QMOE=OFF"
+      ],
+      "architectures": [
+        "aarch64"
+      ],
+      "cuda_architectures": [
+        "87"
+      ]
+    },
+    "jetpack7": {
+      "cuda": "13.2",
+      "tensorrt": "11.4.1",
+      "glibc": "2.39",
+      "l4t_major": 39,
+      "requirements": {},
+      "l4t_min": "39.2.2",
+      "architectures": [
+        "aarch64"
+      ],
+      "cuda_architectures": [
+        "87",
+        "110"
+      ]
+    }
+  },
+  "cpu_sdks": {
+    "x86_64": {
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz",
+      "sha256": "bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503"
+    },
+    "aarch64": {
+      "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-aarch64-1.32.0.tgz",
+      "sha256": "81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939"
+    }
+  }
+}

@@ -10,6 +10,29 @@ Keep consumer installation, public APIs, and ownership contracts in
 and put implementation-specific contracts beside the code.
 Use `name.rs` beside `name/` directories, rather than `mod.rs`.
 
+## Private ORT stacks
+
+`bindings/python/python/lrt/onnx-stacks.json` owns ORT revisions, SDK profiles,
+CPU archive checksums and exact NVIDIA pip requirements. `packaging/onnx_backend.py`
+builds/packages the core and matching CPU/CUDA/TensorRT providers as private
+wheels and Python-free archives, and generates Conda recipes. Native consumers
+use the same archives through `onnx.bzl`, CMake's `LEAPP_ONNX_SDK`, or the
+existing backend-tree lookup. `consumer --onnx-stack` selects Conda variants.
+
+The core release wheel has a manylinux 2.28 baseline. CUDA 13 Torch and direct
+TensorRT plugins ship separately. ORT profiles must not force their SDK or
+C++ ABI baseline into the shared core. Keep one ORT variant per environment;
+JetPack profiles use system NVIDIA libraries rather than server pip packages.
+`lrt/_onnx.py` validates private package selection only for ONNX sessions.
+Preserve explicit overrides and CPU execution without eagerly loading CUDA.
+
+Run deployment packaging tests after changes, then real clean-install CPU/GPU
+checks. `.github/workflows/runtime-onnx.yml` builds both native architectures;
+GPU qualification checks cold/warm TensorRT inference with CPU fallback disabled.
+ARM64/Jetson hardware qualification is required before publishing support claims.
+Keep the old installer until those replacement paths pass. The exporter is
+outside this feature's scope.
+
 ## Layout
 
 - `src/bundle/`: immutable bundle inspection and validation.
@@ -740,7 +763,7 @@ that every listed dependency is linked into every wheel.
 
 CI and each release-wheel job run `auditwheel show` and check the wheel archive
 and ELF imports. The core extension can import only system libraries.
-Release wheels also include the expected LEAPP plugins. The complete reports are retained as
+Optional backend wheels are audited separately from the shared core. The complete reports are retained as
 `runtime-wheel-audit*` workflow artifacts. To audit a release wheel:
 
 ```sh
@@ -859,8 +882,8 @@ third-party code compiled into them is covered by shipped notice files, not by
 the license expression. Packages that redistribute vendor libraries declare
 `LicenseRef-Vendor-Notices`. Both Torch wheels include PyTorch and LLVM-derived
 C++ header notices. NativeRT also requires its adapter, implementation library and notices for
-nlohmann/json, fmt and concurrentqueue from the matching source or SDK. ONNX has
-no wheel: its extras require `onnxruntime` or `onnxruntime-gpu` directly.
+nlohmann/json, fmt and concurrentqueue from the matching source or SDK. Private ONNX wheels come from `onnx_backend.py`, with ORT notices and exact
+NVIDIA dependencies from the shared stack definition.
 
 `lrt/_backends.py` runs when a native session opens; the binding passes it the
 bundle and execution device. Plugin manifests record the provider packages and

@@ -114,9 +114,9 @@ pub(super) fn load() -> Result<&'static CudaRuntimeApi> {
             if sdk.is_dir() {
                 return Some(sdk);
             }
-            prefix
-                .join("lib/libcudart.so.13")
-                .is_file()
+            ["lib/libcudart.so.13", "lib/libcudart.so.12"]
+                .iter()
+                .any(|name| prefix.join(name).is_file())
                 .then_some(prefix)
         });
     let api = open(root.as_deref())?;

@@ -27,6 +27,8 @@ import platform
 import re
 import sys
 
+from . import _onnx
+
 CUDA = "13"
 # ONNX Runtime's CUDA provider has no RUNPATH. Load the NVIDIA libraries it
 # needs first, as onnxruntime.preload_dlls() does; cublasLt precedes cublas.
@@ -70,6 +72,13 @@ def configure(bundle=None, cuda=False):
             os.environ["WARP_ROOT"] = warp_root
     for backend in sorted(used & problems.keys()):
         raise RuntimeError(problems[backend])
+    if "onnx" in used and defaults.get("ORT_DYLIB_PATH"):
+        private = _onnx.installed()
+        if (
+            private
+            and Path(defaults["ORT_DYLIB_PATH"]) == private[1] / "lib/libonnxruntime.so"
+        ):
+            _onnx.configure(cuda)
     for name, value in defaults.items():
         os.environ.setdefault(name, value)
     for backend in sorted(used & preload.keys()):
@@ -118,6 +127,14 @@ def _discover():
         defaults["LEAPP_NATIVE_BACKENDS"] = str(directory)
     if managed:
         defaults.update(managed)
+        return defaults, problems, preload
+    try:
+        private = _onnx.installed()
+    except RuntimeError as error:
+        problems["onnx"] = str(error)
+        return defaults, problems, preload
+    if private:
+        defaults["ORT_DYLIB_PATH"] = str(private[1] / "lib/libonnxruntime.so")
         return defaults, problems, preload
     nvidia = find_spec("nvidia")
     roots = [Path(p) for p in nvidia.submodule_search_locations or ()] if nvidia else []

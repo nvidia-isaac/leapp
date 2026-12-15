@@ -12,6 +12,35 @@ use std::sync::{
 // unsupported prepared calls. No SDK is needed to exercise trait dispatch.
 struct CopyPlugin(Arc<AtomicUsize>);
 
+#[test]
+fn private_ort_archives_validate_native_deployment_contract() {
+    let root = tempfile::tempdir().unwrap();
+    let library = root.path().join("libonnxruntime.so");
+    let board = root.path().join("nv_tegra_release");
+    let check = || backends::onnx::validate_installation(&library, &board);
+    check().unwrap(); // Explicit external SDKs need no LEAPP manifest.
+    let mut manifest = serde_json::json!({
+        "package": "leapp-rt-onnx-jetpack7", "version": env!("CARGO_PKG_VERSION"),
+        "architecture": std::env::consts::ARCH, "l4t_major": 39, "l4t_min": "39.2.2"
+    });
+    let write = |value: &serde_json::Value| {
+        std::fs::write(root.path().join("manifest.json"), value.to_string()).unwrap()
+    };
+    write(&manifest);
+    assert!(format!("{:#}", check().unwrap_err()).contains("Jetson Linux R39"));
+    std::fs::write(&board, "# R39 (release), REVISION: 2.1, GCID: test\n").unwrap();
+    assert!(format!("{:#}", check().unwrap_err()).contains("39.2.2"));
+    std::fs::write(&board, "# R39 (release), REVISION: 2.2, GCID: test\n").unwrap();
+    check().unwrap();
+    manifest["architecture"] = "other-cpu".into();
+    write(&manifest);
+    assert!(format!("{:#}", check().unwrap_err()).contains("targets other-cpu"));
+    manifest["architecture"] = std::env::consts::ARCH.into();
+    manifest["version"] = "999.0.0".into();
+    write(&manifest);
+    assert!(format!("{:#}", check().unwrap_err()).contains("requires leapp-rt 999.0.0"));
+}
+
 impl BackendPlugin for CopyPlugin {
     fn new_session(&self) -> anyhow::Result<Box<dyn BackendPlugin>> {
         Ok(Box::new(Self(self.0.clone())))

@@ -34,8 +34,8 @@ from sdk import inspect_sdk, verify_binary
 
 NAMESPACE = "_leapp_rt_backends"
 BUNDLED_NAMESPACE = "_leapp_rt_bundled_backends"
-# Backends with a LEAPP plugin. ONNX needs none: the core loads ONNX Runtime
-# from the onnxruntime or onnxruntime-gpu package that its extras install.
+# Backends with a LEAPP plugin. ONNX's private ORT wheels are produced by
+# onnx_backend.py; its adapter is built into the shared LEAPP core.
 PLUGINS = {
     "torchscript": "libleapp_torchscript.so",
     "nativert": "libleapp_nativert_backend.so",

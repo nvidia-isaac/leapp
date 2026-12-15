@@ -59,7 +59,56 @@ jobs:
           if-no-files-found: error
 
   wheels:
-    name: Build stable ABI wheel (${{ matrix.platform.arch }})
+    name: Build shared core wheel (${{ matrix.platform.arch }})
+    needs: sources
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - {runner: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-sources
+          path: distributions
+      - name: Extract source distribution
+        run: |
+          mkdir source
+          tar -xzf distributions/leapp_rt-*.tar.gz -C source --strip-components=1
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
+        with:
+          maturin-version: v1.16.0
+          rust-toolchain: "1.99.0"
+          target: ${{ matrix.platform.target }}
+          manylinux: "2_28"
+          args: >-
+            --locked --release --manifest-path source/bindings/python/Cargo.toml
+            --out wheels -i python3.11
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Audit shared core
+        run: |
+          python -m pip install auditwheel==6.8.2 abi3audit==0.0.26
+          abi3audit --strict --summary wheels/*.whl
+          python packages/leapp-rt/packaging/check_release.py --wheel wheels/*.whl --report-dir wheel-audits
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-wheel-${{ matrix.platform.arch }}
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  onnx-backends:
+    uses: ./.github/workflows/runtime-onnx.yml
+    with:
+      build-gpu: true
+      build-jetson: true
+
+  plugins:
+    name: Build optional plugin wheels (${{ matrix.platform.arch }})
     needs: sources
     # GitHub-hosted runners build and audit the wheels. The GPU install check is
     # disabled until native arm64 GPU runners are available; run it manually.
@@ -104,54 +153,21 @@ jobs:
             --env PIXI_HOME=/ci/pixi --env PIXI_CACHE_DIR=/ci/cache/rattler \
             --env XDG_CACHE_HOME=/ci/cache --env CARGO_HOME=/ci/cargo \
             "$SDK_IMAGE" bash ../../.github/scripts/runtime-backends.sh wheel-plugins
-      - name: Build manylinux wheel from source distribution
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          maturin-version: v1.16.0
-          rust-toolchain: "1.99.0"
-          target: ${{ matrix.platform.target }}
-          container: "2_28"
-          manylinux: "2_39"
-          args: >-
-            --locked --release --auditwheel check --manifest-path source/bindings/python/Cargo.toml
-            --target-dir source/target --out wheels -i python3.11
-      - name: Audit the wheel
-        run: |
-          mkdir wheel-audits
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/repo:ro" --volume "$PWD/wheel-audits:/audits" \
-            --workdir /repo/packages/leapp-rt ubuntu:24.04 bash -euc '
-              apt-get update
-              apt-get install -y --no-install-recommends binutils ca-certificates python3-venv
-              python3 -m venv /app
-              export PATH=/app/bin:$PATH
-              set -- /repo/wheels/*.whl
-              python -m pip install auditwheel==6.8.2 abi3audit==0.0.26
-              python -m zipfile -e "$1" /tmp/abi3
-              abi3audit --strict --summary --assume-minimum-abi3 3.11 /tmp/abi3/lrt/_native.abi3.so
-              python packaging/check_release.py --bundled --wheel "$1" --report-dir /audits
-            '
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: runtime-wheel-audit-${{ matrix.platform.arch }}
-          path: wheel-audits/
-          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: leapp-rt-wheel-${{ matrix.platform.arch }}
-          path: wheels/*-cp311-abi3-manylinux_2_39_${{ matrix.platform.arch }}.whl
+          name: leapp-rt-plugins-${{ matrix.platform.arch }}
+          path: packages/leapp-rt/target/backend-ci/pip-packages/backend-wheels/*.whl
           if-no-files-found: error
-      - name: Clean build files
+      - name: Clean backend build files
         if: always() && env.LEAPP_CI_ROOT != ''
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE:/repo" --volume "$LEAPP_CI_ROOT:/ci" \
-            ubuntu:24.04 bash -euc 'rm -rf /repo/source /repo/wheels /repo/packages/leapp-rt/{target/backend-ci,.pixi} /ci/*'
+            ubuntu:24.04 bash -euc 'rm -rf /repo/source /repo/packages/leapp-rt/{target/backend-ci,.pixi} /ci/*'
           rmdir "$LEAPP_CI_ROOT"
 
   test-wheels:
     name: Test wheel on Python ${{ matrix.python-version }} (${{ matrix.platform.arch }})
-    needs: wheels
+    needs: [wheels, onnx-backends]
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 15
     strategy:
@@ -171,6 +187,10 @@ jobs:
         with:
           name: runtime-onnx-fixtures
           path: packages/leapp-rt/target/triton-fixtures/
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-onnx-cpu-${{ matrix.platform.arch }}
+          path: onnx-backends
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -179,13 +199,13 @@ jobs:
         env:
           LEAPP_TEST_ENGINE: native
         run: |
-          python -m pip install --only-binary=:all: "$GITHUB_WORKSPACE"/wheels/*.whl onnxruntime==1.26.0 pytest
+          python -m pip install --only-binary=:all: "$GITHUB_WORKSPACE"/wheels/*.whl "$GITHUB_WORKSPACE"/onnx-backends/*.whl pytest
           python -m pytest -q bindings/python/tests/test_capsules.py \
             bindings/python/tests/test_runtime.py::test_output_lifetime_feedback_and_close \
             bindings/python/tests/test_runtime.py::test_caller_output_buffers_and_validation
 
   release-artifacts:
-    needs: [sources, test-wheels]
+    needs: [sources, test-wheels, plugins, onnx-backends]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -209,14 +229,29 @@ jobs:
           python-version: "3.12"
       - name: Check complete distribution set
         run: |
-          python -c "from pathlib import Path; assert len(list(Path('distributions').glob('*.whl'))) == 2"
+          python - <<'PY'
+          from pathlib import Path
+          expected = {"leapp_rt": {"x86_64", "aarch64"}}
+          for plugin in ("torchscript", "nativert", "tensorrt"):
+              expected[f"leapp_rt_{plugin}_cuda13"] = {"x86_64", "aarch64"}
+          for stack in ("cpu", "cuda12", "cuda13", "jetpack6", "jetpack7"):
+              expected[f"leapp_rt_onnx_{stack}"] = (
+                  {"x86_64"} if stack == "cuda12" else
+                  {"aarch64"} if stack.startswith("jetpack") else {"x86_64", "aarch64"}
+              )
+          wheels = list(Path("distributions").glob("*.whl"))
+          actual = {(p.name.split("-")[0], arch) for p in wheels
+                    for arch in ("x86_64", "aarch64") if p.name.endswith(f"_{arch}.whl")}
+          wanted = {(name, arch) for name, arches in expected.items() for arch in arches}
+          assert actual == wanted and len(wheels) == len(wanted), (actual ^ wanted, wheels)
+          PY
           python -m pip install twine
           python -m twine check distributions/leapp_rt-*.tar.gz distributions/*.whl
       - name: Attach core distributions to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" distributions/*.crate distributions/leapp_rt-*.tar.gz distributions/*.whl --clobber
+        run: gh release upload "$RELEASE_TAG" distributions/*.crate distributions/leapp_rt-*.tar.gz distributions/*.whl distributions/leapp-rt-onnx-*.tar.gz --clobber
       - name: Attach the Bazel module source archive
         env:
           GH_TOKEN: ${{ github.token }}

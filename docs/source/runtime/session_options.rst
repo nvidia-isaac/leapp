@@ -141,6 +141,10 @@ ONNX nodes support the following options. The execution provider settings requir
      - Graph optimization level for the native ONNX Runtime session on CPU or
        CUDA. Use ``0`` for disabled, ``1`` for basic (default), ``2`` for extended,
        ``3`` for layout, or ``99`` for all optimizations.
+   * - ``ort.disable_cpu_fallback``
+     - Set ``"1"`` to reject implicit CPU execution when qualifying a GPU
+       installation. The native runtime maps this to ORT's
+       ``session.disable_cpu_ep_fallback`` setting. Defaults to ``"0"``.
    * - ``ort.tensorrt.<option>``
      - ONNX Runtime TensorRT provider option, such as ``trt_fp16_enable``,
        forwarded unchanged. Set ``ort.execution_provider`` to ``tensorrt`` for the
