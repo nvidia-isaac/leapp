@@ -202,6 +202,7 @@ def package(directory, output, stack, notices, origin, glibc=None, conda=False):
         "requirements": list(config["requirements"]),
         "external_libraries": external,
         "cuda": config["cuda"],
+        "cuda_architectures": config.get("cuda_architectures", []),
         "tensorrt": config["tensorrt"],
         "l4t_major": config.get("l4t_major"),
         "l4t_min": config.get("l4t_min"),
