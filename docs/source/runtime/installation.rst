@@ -187,8 +187,8 @@ Install only what the bundle uses. Model libraries are separate from the core;
 adding a supported backend does not rebuild it or require Cargo features.
 Pixi is the default for locked deployments. Python applications can also use
 pip extras. Deployment needs compatible shared libraries and, for GPU work,
-an NVIDIA driver supporting CUDA 13 (JetPack 7 on Jetson), rather than the
-exporter environment or build tools.
+an NVIDIA driver and SDK compatible with the selected backend profile. See
+:ref:`runtime-onnx-stacks` for ONNX choices.
 
 Use **one** of these sources, matching the method chosen above:
 
@@ -201,7 +201,7 @@ Use **one** of these sources, matching the method chosen above:
       .. code-block:: bash
 
          python -m pip install 'leapp-rt[onnx]'
-         python -m pip install 'leapp-rt[onnx-cuda]'
+         python -m pip install --extra-index-url https://pypi.nvidia.com 'leapp-rt[onnx-cuda13]'
          python -m pip install 'leapp-rt[torchscript,nativert]'
          python -m pip install --extra-index-url https://pypi.nvidia.com 'leapp-rt[tensorrt]'
 
@@ -216,9 +216,13 @@ Use **one** of these sources, matching the method chosen above:
          * - Extra
            - Installs
          * - ``onnx``
-           - ``onnxruntime``, CPU only
-         * - ``onnx-cuda``
-           - ``onnxruntime-gpu`` with NVIDIA's CUDA and cuDNN packages
+           - Private ORT 1.32, CPU only
+         * - ``onnx-cuda12``
+           - Private ORT with CUDA 12 and TensorRT 10 providers
+         * - ``onnx-cuda13`` (also ``onnx-cuda``)
+           - Private ORT with CUDA 13 and TensorRT 11 providers
+         * - ``onnx-jetpack6`` / ``onnx-jetpack7``
+           - Native Jetson builds using the matching JetPack SDK libraries
          * - ``torchscript``
            - ``torch`` 2.15 and the CUDA runtime
          * - ``nativert``
@@ -229,15 +233,12 @@ Use **one** of these sources, matching the method chosen above:
              servers. See :ref:`TensorRT setup <runtime-jetson-tensorrt>` for
              Jetson.
 
-      Release wheels already include LEAPP's ``torchscript``, ``nativert`` and
-      ``tensorrt`` plugins; their extras install the libraries those plugins
-      load. Opening a session checks that the installed versions match the
+      The ``torchscript``, ``nativert`` and ``tensorrt`` extras install
+      separate plugin wheels and their model libraries. Opening a session checks that the installed versions match the
       plugin and otherwise names the extra to install.
 
-      The GPU extras use CUDA 13. Choose ``onnx`` or ``onnx-cuda``, not both:
-      ``onnxruntime`` and ``onnxruntime-gpu`` install into the same folder, and
-      opening a session reports the conflict when one replaced the other's
-      files. The Torch extras need PyPI's CUDA build of ``torch``; a CPU-only
+      Install one ONNX stack per environment. See :ref:`runtime-onnx-stacks`
+      for the exact SDK and platform requirements. The Torch extras need PyPI's CUDA build of ``torch``; a CPU-only
       build is also reported. These are the same releases as the Pixi packages.
       Build ``trt`` engines with the installed TensorRT release, which
       ``pip show tensorrt-cu13-libs`` prints.
@@ -359,22 +360,11 @@ Use **one** of these sources, matching the method chosen above:
 TensorRT
 --------
 
-**ONNX models.** LEAPP uses ONNX Runtime's CUDA provider by default on GPU. To
-enable TensorRT, complete the setup for your platform below and set
-``ort.execution_provider`` to ``tensorrt`` in :ref:`runtime-node-options`.
-
-* With **pip on x86-64**, install ``leapp-rt[onnx-cuda]``. The ONNX Runtime 1.32
-  GPU wheel includes the provider. Install the matching runtime, plugins, and
-  ONNX parser on the library search path using
-  `NVIDIA's TensorRT 10 installation guide <https://docs.nvidia.com/deeplearning/tensorrt/10.x.x/installing-tensorrt/installing.html>`_.
-* With **pip on ARM64**, including Jetson, run ``leapp-install-onnx-tensorrt``
-  once in your LEAPP virtual environment.
-* With **Pixi on either architecture**, install ``leapp-backend-onnx`` and run
-  ``pixi run leapp-install-onnx-tensorrt-native`` once.
-
-Start your application normally after setup. Reopen any existing Pixi shell once.
-On Jetson, the helper was tested on AGX Thor with JetPack 7.1 and uses a TensorRT
-build outside NVIDIA's JetPack support matrix.
+**ONNX models.** Install the profile from :ref:`runtime-onnx-stacks` and set
+``ort.execution_provider`` to ``tensorrt``. CUDA remains the default GPU
+provider. Keep engine caches separate when changing ORT or TensorRT versions.
+The private SDK helper remains available for existing deployment paths while
+replacement GPU packages are qualified.
 
 **Serialized TensorRT engines** (``trt``). On servers, install the ``tensorrt``
 pip extra or ``leapp-backend-tensorrt`` with Pixi. On Jetson AGX Orin and Thor,
@@ -384,4 +374,5 @@ use NVIDIA's TensorRT 11.4.1 SDK with JetPack 7.2.2 or later to
 .. toctree::
    :maxdepth: 1
 
+   onnx_stacks
    manual_build

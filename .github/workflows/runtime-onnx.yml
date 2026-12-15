@@ -1,0 +1,217 @@
+name: Build ORT Backend Distributions
+
+on:
+  workflow_dispatch:
+    inputs:
+      build-gpu:
+        description: Build CUDA 12 and CUDA 13 providers from pinned ORT sources
+        type: boolean
+        default: true
+      build-jetson:
+        description: Build and qualify packages on provisioned JetPack runners
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      build-gpu:
+        type: boolean
+        default: true
+      build-jetson:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build private CPU ORT artifacts
+        working-directory: packages/leapp-rt
+        run: bash ../../.github/scripts/runtime-onnx.sh cpu
+      - name: Build the shared runtime core
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
+        with:
+          maturin-version: v1.16.0
+          rust-toolchain: '1.99.0'
+          target: ${{ matrix.target }}
+          manylinux: '2_28'
+          args: >-
+            --locked --release --manifest-path packages/leapp-rt/bindings/python/Cargo.toml
+            --out core -i python3.11
+      - name: Test installed CPU stack
+        working-directory: packages/leapp-rt
+        env:
+          LEAPP_TEST_ENGINE: native
+          LEAPP_TRITON_FIXTURES: ${{ github.workspace }}/packages/leapp-rt/target/fixtures
+        run: |
+          python -m pip install onnx==1.21.0
+          python tests/generators/generate_models.py --output target/fixtures
+          python -m venv target/consumer
+          target/consumer/bin/python -m pip install ../../core/*.whl target/onnx-stacks/cpu/artifacts/*.whl pytest
+          target/consumer/bin/python tests/deployment/check_installation.py --backend onnx --engine native --installed-only --without-triton --without-cuda
+          target/consumer/bin/python -m pytest -q bindings/python/tests/test_capsules.py bindings/python/tests/test_runtime.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ort-test-core-${{ matrix.arch }}
+          path: core/*.whl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-onnx-cpu-${{ matrix.arch }}
+          path: |
+            packages/leapp-rt/target/onnx-stacks/cpu/artifacts/*.whl
+            packages/leapp-rt/target/onnx-stacks/cpu/artifacts/*.tar.gz
+            packages/leapp-rt/target/onnx-stacks/cpu/artifacts/*.json
+            packages/leapp-rt/target/onnx-stacks/cpu/artifacts/*.yaml
+          if-no-files-found: error
+
+  test-gpu:
+    if: inputs.build-gpu == true
+    needs: [cpu, gpu]
+    runs-on: [self-hosted, linux, x64, gpu, '${{ matrix.stack }}']
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [cuda12, cuda13]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ort-test-core-x86_64
+          path: core
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-onnx-${{ matrix.stack }}-x86_64
+          path: onnx-backends
+      - name: Qualify installed CUDA and TensorRT providers
+        run: |
+          docker run --rm --gpus all --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo/packages/leapp-rt \
+            ubuntu:24.04 bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends python3-venv ca-certificates
+              python3 -m venv /app
+              cupy=cupy-cuda13x==14.2.0
+              if [[ "$1" == cuda12 ]]; then cupy=cupy-cuda12x==13.6.0; fi
+              /app/bin/pip install --extra-index-url https://pypi.nvidia.com /repo/core/*.whl /repo/onnx-backends/*.whl "$cupy" onnx==1.21.0
+              /app/bin/python tests/generators/generate_models.py --output /tmp/fixtures
+              export LEAPP_TRITON_FIXTURES=/tmp/fixtures
+              if [[ "$1" == cuda12 ]]; then export CUDA_PATH=/app/lib/python3.12/site-packages/nvidia/cuda_runtime; else export CUDA_PATH=/app/lib/python3.12/site-packages/nvidia/cu13; fi
+              /app/bin/python tests/deployment/check_installation.py --backend onnx --engine native --installed-only --without-triton --cuda
+              /app/bin/python tests/deployment/check_onnx_tensorrt.py --fixtures /tmp/fixtures --cache /tmp/engine-cache --private-install
+            ' bash '${{ matrix.stack }}'
+
+  gpu:
+    if: inputs.build-gpu == true
+    runs-on: [self-hosted, linux, '${{ matrix.platform.runner_arch }}', ort-build]
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - {runner_arch: x64, arch: x86_64}
+          - {runner_arch: arm64, arch: aarch64}
+        stack: [cuda12, cuda13]
+        exclude:
+          - platform: {runner_arch: arm64, arch: aarch64}
+            stack: cuda12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Isolate SDK build files
+        run: |
+          work="$RUNNER_TEMP/leapp-ort-${{ matrix.stack }}-${{ matrix.platform.arch }}-${{ github.run_id }}-${{ github.run_attempt }}"
+          mkdir -p "$work"
+          echo "LEAPP_ONNX_WORK=$work" >> "$GITHUB_ENV"
+      - name: Build matching CUDA and TensorRT providers
+        run: |
+          image=$(python3 -c 'import json,sys; print(json.load(open("packages/leapp-rt/bindings/python/python/lrt/onnx-stacks.json"))["stacks"][sys.argv[1]]["sdk_images"][sys.argv[2]])' '${{ matrix.stack }}' '${{ matrix.platform.arch }}')
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --volume "$LEAPP_ONNX_WORK:/work" \
+            --env LEAPP_ONNX_WORK=/work --env CMAKE_BUILD_PARALLEL_LEVEL=8 \
+            --workdir /repo/packages/leapp-rt "$image" bash -euc '
+            apt-get update
+            apt-get install -y --no-install-recommends git python3 python3-venv ninja-build ca-certificates
+            python3 -m venv /tmp/bootstrap
+            /tmp/bootstrap/bin/pip install uv==0.9.18 cmake==3.31.6
+            /tmp/bootstrap/bin/uv venv --python 3.12 /tmp/build-python
+            export PATH=/tmp/build-python/bin:/tmp/bootstrap/bin:$PATH
+            bash ../../.github/scripts/runtime-onnx.sh "$1"
+          ' bash '${{ matrix.stack }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-onnx-${{ matrix.stack }}-${{ matrix.platform.arch }}
+          path: |
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.whl
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.tar.gz
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.json
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.yaml
+          if-no-files-found: error
+      - name: Clean SDK build files
+        if: always() && env.LEAPP_ONNX_WORK != ''
+        run: |
+          [[ "$LEAPP_ONNX_WORK" == "$RUNNER_TEMP/"* ]]
+          docker run --rm --volume "$LEAPP_ONNX_WORK:/work" ubuntu:24.04 \
+            bash -euc 'rm -rf -- /work/{*,.[!.]*,..?*}'
+          rmdir "$LEAPP_ONNX_WORK"
+
+  jetson:
+    if: inputs.build-jetson == true
+    runs-on: [self-hosted, linux, arm64, '${{ matrix.stack }}']
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [jetpack6, jetpack7]
+    env:
+      RUSTUP_TOOLCHAIN: '1.99.0'
+      CUDA_PATH: /usr/local/cuda
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Isolate Jetson build files
+        run: echo "LEAPP_ONNX_WORK=$RUNNER_TEMP/leapp-ort-${{ matrix.stack }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+      - name: Build against the provisioned JetPack SDK
+        working-directory: packages/leapp-rt
+        run: |
+          python -m pip install cmake==3.31.6 ninja maturin==1.16.0
+          rustup toolchain install 1.99.0 --profile minimal --no-self-update
+          bash ../../.github/scripts/runtime-onnx.sh '${{ matrix.stack }}'
+          maturin build --locked --release --manifest-path bindings/python/Cargo.toml --target-dir "$LEAPP_ONNX_WORK/core-target" --out "$LEAPP_ONNX_WORK/core"
+      - name: Test the installed Jetson profile
+        working-directory: packages/leapp-rt
+        run: |
+          python -m venv "$LEAPP_ONNX_WORK/consumer"
+          python="$LEAPP_ONNX_WORK/consumer/bin/python"
+          cupy=cupy-cuda13x==14.2.0
+          if [[ '${{ matrix.stack }}' == jetpack6 ]]; then cupy=cupy-cuda12x==13.6.0; fi
+          "$python" -m pip install "$LEAPP_ONNX_WORK"/core/*.whl "$LEAPP_ONNX_WORK"/artifacts/*.whl "$cupy" onnx==1.21.0
+          "$python" tests/generators/generate_models.py --output "$LEAPP_ONNX_WORK/fixtures"
+          LEAPP_TRITON_FIXTURES="$LEAPP_ONNX_WORK/fixtures" "$python" tests/deployment/check_installation.py --backend onnx --engine native --installed-only --without-triton --cuda
+          "$python" tests/deployment/check_onnx_tensorrt.py --fixtures "$LEAPP_ONNX_WORK/fixtures" --cache "$LEAPP_ONNX_WORK/cache" --private-install
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-onnx-${{ matrix.stack }}-aarch64
+          path: |
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.whl
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.tar.gz
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.json
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.yaml
+          if-no-files-found: error
+      - name: Clean Jetson build files
+        if: always() && env.LEAPP_ONNX_WORK != ''
+        run: |
+          [[ "$LEAPP_ONNX_WORK" == "$RUNNER_TEMP/"* ]]
+          rm -rf -- "$LEAPP_ONNX_WORK"

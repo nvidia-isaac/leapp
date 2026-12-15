@@ -20,7 +20,7 @@ import tomllib
 import unittest
 from email import message_from_bytes
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -87,9 +87,23 @@ class PackagingTests(unittest.TestCase):
     def isolate_discovery(self):
         """Load Python discovery without an installed LEAPP or ambient SDKs."""
         path = check_release.ROOT / "bindings/python/python/lrt/_backends.py"
-        spec = importlib.util.spec_from_file_location("pip_backends", path)
+        package = ModuleType("packaging_test_lrt")
+        package.__path__ = [str(path.parent)]
+        self.enterContext(patch.dict(sys.modules, {package.__name__: package}))
+        spec = importlib.util.spec_from_file_location(
+            "packaging_test_lrt._backends", path
+        )
         backends = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(backends)
+        backends._onnx.installed.cache_clear()
+        backends._onnx._dependencies.cache_clear()
+        self.enterContext(
+            patch.object(
+                backends._onnx,
+                "distribution",
+                side_effect=importlib.metadata.PackageNotFoundError,
+            )
+        )
         self.enterContext(patch.dict(os.environ, clear=True))
         self.enterContext(patch.object(sys, "prefix", str(self.root)))
 
@@ -101,6 +115,344 @@ class PackagingTests(unittest.TestCase):
 
         self.enterContext(patch.object(backends, "find_spec", side_effect=find_fixture))
         return backends
+
+    @unittest.skipUnless(LINUX_CC, "Linux cc")
+    def test_private_onnx_wheel_and_native_archive_relocate(self):
+        import onnx_backend
+
+        source = self.root / "sdk"
+        compile_shared(source / "libonnxruntime.so.1.32.0")
+        notices = [
+            write(source / "LICENSE", "ORT license"),
+            write(source / "ThirdPartyNotices.txt", "Dependency notices"),
+        ]
+        output = self.root / "artifacts"
+        origin = "https://example.test/ort.tgz#sha256=" + "a" * 64
+
+        def build_conda(*args):
+            recipe = Path(args[args.index("--recipe") + 1])
+            self.assertEqual(list(recipe.parent.iterdir()), [recipe])
+            self.assertNotEqual(recipe.parent, output)
+            self.assertIn("leapp-backend-onnx", recipe.read_text())
+
+        with patch.object(onnx_backend, "run", side_effect=build_conda) as build:
+            report = onnx_backend.package(
+                source, output, "cpu", notices, origin, conda=True
+            )
+        build.assert_called_once()
+        with ZipFile(output / report["wheel"]) as wheel:
+            metadata = message_from_bytes(
+                wheel.read("leapp_rt_onnx_cpu-0.1.0.dist-info/METADATA")
+            )
+            self.assertEqual(metadata.get_all("Requires-Dist"), ["leapp-rt==0.1.0"])
+            self.assertEqual(metadata["License-Expression"], "MIT")
+            self.assertEqual(len(metadata.get_all("License-File")), 2)
+            wheel.extractall(self.root / "first prefix")
+        first = self.root / "first prefix"
+        relocated = self.root / "relocated prefix"
+        first.rename(relocated)
+        shutil.rmtree(source)
+        script = "import ctypes,sys; assert ctypes.CDLL(sys.argv[1]).value() == 1"
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                script,
+                relocated / "_leapp_rt_onnx_cpu/lib/libonnxruntime.so",
+            ],
+            env={},
+            check=True,
+        )
+        with tarfile.open(output / report["archive"]) as archive:
+            archive.extractall(self.root / "native", filter="data")
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                script,
+                self.root
+                / "native/lib/leapp/native-backends/onnxruntime/libonnxruntime.so",
+            ],
+            env={},
+            check=True,
+        )
+        self.assertIn(
+            "leapp-backend-onnx", (output / report["conda_recipe"]).read_text()
+        )
+        self.assertEqual(list(output.glob(".onnx-*")), [])
+
+    @unittest.skipUnless(LINUX_CC, "Linux cc")
+    def test_private_gpu_onnx_rejects_missing_and_wrong_providers(self):
+        import onnx_backend
+
+        for stack, cuda, trt in [("cuda12", "12", "10"), ("cuda13", "13", "11")]:
+            with self.subTest(stack=stack):
+                root = self.root / stack
+                version = onnx_backend.STACKS[stack].get(
+                    "ort_version", onnx_backend.CONFIG["ort_version"]
+                )
+                compile_shared(root / f"libonnxruntime.so.{version}")
+                with self.assertRaisesRegex(RuntimeError, "Missing.*shared"):
+                    onnx_backend.libraries(root, stack)
+                compile_shared(root / "libonnxruntime_providers_shared.so")
+                with self.assertRaisesRegex(RuntimeError, "Missing.*cuda"):
+                    onnx_backend.libraries(root, stack)
+                compile_shared(root / f"libcudart.so.{cuda}")
+                compile_shared(
+                    root / "libonnxruntime_providers_cuda.so",
+                    "int value(void); int load(void) { return value(); }",
+                    f"-L{root}",
+                    f"-l:libcudart.so.{cuda}",
+                )
+                with self.assertRaisesRegex(RuntimeError, "Missing.*tensorrt"):
+                    onnx_backend.libraries(root, stack)
+                provider = root / "libonnxruntime_providers_tensorrt.so"
+                compile_shared(provider)
+                with self.assertRaisesRegex(RuntimeError, f"libnvinfer.so.{trt}"):
+                    onnx_backend.libraries(root, stack)
+                for name in (f"libnvinfer.so.{trt}", f"libnvonnxparser.so.{trt}"):
+                    compile_shared(root / name)
+                compile_shared(
+                    provider,
+                    "int value(void); int load(void) { return value(); }",
+                    f"-L{root}",
+                    "-Wl,--no-as-needed",
+                    f"-l:libnvinfer.so.{trt}",
+                    f"-l:libnvonnxparser.so.{trt}",
+                )
+                self.assertEqual(len(onnx_backend.libraries(root, stack)), 4)
+                compile_shared(root / "libonnxruntime_providers_cuda.so")
+                with self.assertRaisesRegex(RuntimeError, f"libcudart.so.{cuda}"):
+                    onnx_backend.libraries(root, stack)
+
+    def test_private_onnx_selection_and_explicit_override(self):
+        backends = self.isolate_discovery()
+        private = backends._onnx
+        installed = {}
+
+        def lookup(name):
+            if name == "leapp-rt":
+                return SimpleNamespace(version="0.1.0")
+            if name not in installed:
+                raise importlib.metadata.PackageNotFoundError(name)
+            return SimpleNamespace(locate_file=lambda relative: self.root / relative)
+
+        self.enterContext(patch.object(private, "distribution", side_effect=lookup))
+        installed["leapp-rt-onnx-cpu"] = True
+        library = write(self.root / "_leapp_rt_onnx_cpu/lib/libonnxruntime.so")
+        # A previously installed helper or automatic native plugin directory
+        # must not silently replace the newly selected pip stack.
+        write(self.root / "share/leapp/onnx-tensorrt/current/lib/libonnxruntime.so")
+        (self.root / "lib/leapp/native-backends").mkdir(parents=True)
+        write(
+            library.parent.parent / "manifest.json",
+            json.dumps(
+                {
+                    "stack": "cpu",
+                    "version": "0.1.0",
+                    "architecture": __import__("platform").machine(),
+                    "glibc": "2.28",
+                }
+            ),
+        )
+        with patch.object(
+            private.ctypes, "CDLL", side_effect=AssertionError("CPU must not load CUDA")
+        ):
+            backends.configure(bundle("onnx"))
+        self.assertEqual(os.environ["ORT_DYLIB_PATH"], str(library))
+        with self.assertRaisesRegex(RuntimeError, "CPU-only ORT"):
+            backends.configure(bundle("onnx"), cuda=True)
+        del os.environ["ORT_DYLIB_PATH"]
+        backends._discover.cache_clear()
+        private.installed.cache_clear()
+        installed["leapp-rt-onnx-cuda13"] = True
+        # Broken ONNX installations do not block unrelated backend sessions.
+        backends.configure(bundle("trt"))
+        with self.assertRaisesRegex(RuntimeError, "Conflicting ORT"):
+            backends.configure(bundle("onnx"))
+        os.environ["ORT_DYLIB_PATH"] = "/external/libonnxruntime.so"
+        backends._discover.cache_clear()
+        backends.configure(bundle("onnx"), cuda=True)
+        self.assertEqual(os.environ["ORT_DYLIB_PATH"], "/external/libonnxruntime.so")
+        os.environ.pop("ORT_DYLIB_PATH")
+        os.environ["LEAPP_NATIVE_BACKENDS"] = "/external/plugins"
+        backends._discover.cache_clear()
+        backends.configure(bundle("onnx"), cuda=True)
+        self.assertNotIn("ORT_DYLIB_PATH", os.environ)
+
+    def test_private_server_onnx_rejects_jetson_but_cpu_is_supported(self):
+        private = self.isolate_discovery()._onnx
+        release = Path("/etc/nv_tegra_release")
+        is_file = Path.is_file
+        self.enterContext(
+            patch.object(Path, "is_file", lambda path: path == release or is_file(path))
+        )
+        self.enterContext(
+            patch.object(private.platform, "libc_ver", return_value=("glibc", "2.39"))
+        )
+        self.enterContext(
+            patch.object(
+                private, "distribution", return_value=SimpleNamespace(version="0.1.0")
+            )
+        )
+        for stack in ("cpu", "cuda13"):
+            with self.subTest(stack=stack):
+                library = write(self.root / stack / "lib/libonnxruntime.so")
+                write(
+                    library.parent.parent / "manifest.json",
+                    json.dumps(
+                        {
+                            "stack": stack,
+                            "version": "0.1.0",
+                            "architecture": private.platform.machine(),
+                            "glibc": "2.28",
+                        }
+                    ),
+                )
+                with patch.object(
+                    private,
+                    "installed",
+                    return_value=(stack, library.parent.parent, None),
+                ):
+                    if stack == "cpu":
+                        self.assertTrue(private.configure())
+                    else:
+                        with self.assertRaisesRegex(
+                            RuntimeError, "not supported on Jetson"
+                        ):
+                            private.configure()
+
+    @unittest.skipUnless(LINUX_CC and shutil.which("git"), "Linux compiler and git")
+    def test_ort_source_build_validates_sdk_and_preserves_output_path(self):
+        import onnx_backend
+
+        source = self.root / "source"
+        source.mkdir()
+        write(
+            source / "build.sh",
+            '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n if [ "$1" = --build_dir ]; then shift; directory=$1; fi\n shift\ndone\nmkdir -p "$directory/Release"\n',
+        )
+        subprocess.run(["git", "init", "-q", source], check=True)
+        subprocess.run(["git", "-C", source, "add", "build.sh"], check=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                source,
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+            check=True,
+        )
+        revision = subprocess.check_output(
+            ["git", "-C", source, "rev-parse", "HEAD"], text=True
+        ).strip()
+        cuda = self.root / "cuda"
+        nvcc = write(
+            cuda / "bin/nvcc",
+            '#!/bin/sh\nprintf "Cuda compilation tools, release 13.2, V13.2.86\\n"\n',
+        )
+        nvcc.chmod(0o755)
+        sdk_root = self.root / "tensorrt"
+        write(
+            sdk_root / "include/NvInferVersion.h",
+            "#define NV_TENSORRT_MAJOR 11\n#define NV_TENSORRT_MINOR 5\n#define NV_TENSORRT_PATCH 0\n#define NV_TENSORRT_BUILD 63\n",
+        )
+        with patch.dict(onnx_backend.CONFIG, ort_revision=revision):
+            output = self.root / "output with spaces"
+            result = onnx_backend.build(
+                source, output, "cuda13", cuda, self.root, sdk_root
+            )
+            self.assertEqual(result, output / "Release")
+            self.assertTrue(result.is_dir())
+            nvcc.write_text('#!/bin/sh\nprintf "release 12.6\\n"\n')
+            with self.assertRaisesRegex(RuntimeError, "requires CUDA 13.2"):
+                onnx_backend.build(source, output, "cuda13", cuda, self.root, sdk_root)
+
+    def test_private_gpu_dependency_errors_are_actionable(self):
+        backends = self.isolate_discovery()
+        private = backends._onnx
+
+        def missing(name):
+            raise importlib.metadata.PackageNotFoundError(name)
+
+        with (
+            patch.object(private, "distribution", side_effect=missing),
+            self.assertRaisesRegex(RuntimeError, "needs nvidia-cuda-runtime==13.2.86"),
+        ):
+            private._dependencies("cuda13")
+
+        def wrong_version(name):
+            if name == "nvidia-cudnn-cu12":
+                return missing(name)
+            return SimpleNamespace(version="13.0.0")
+
+        with (
+            patch.object(private, "distribution", side_effect=wrong_version),
+            self.assertRaisesRegex(RuntimeError, "installed 13.0.0"),
+        ):
+            private._dependencies("cuda13")
+        with (
+            patch.object(
+                private, "distribution", return_value=SimpleNamespace(version="9.3.0")
+            ),
+            self.assertRaisesRegex(RuntimeError, "separate environments"),
+        ):
+            private._dependencies("cuda13")
+
+    @unittest.skipUnless(LINUX_CC, "Linux cc")
+    def test_native_cuda12_includes_linux_tensorrt_and_its_license(self):
+        import onnx_backend
+
+        config = onnx_backend.STACKS["cuda12"]
+        libraries = self.root / "tensorrt_libs"
+        for name in [
+            "libnvinfer.so.10",
+            "libnvinfer_plugin.so.10",
+            "libnvonnxparser.so.10",
+            "libnvinfer_builder_resource.so.10.3.0",
+            "libnvinfer_builder_resource_win.so.10.3.0",
+        ]:
+            compile_shared(libraries / name)
+        notice = write(
+            self.root / "trt.dist-info/LICENSE.txt", "NVIDIA TensorRT notice"
+        )
+        dist = SimpleNamespace(
+            version="10.3.0",
+            files=[notice.relative_to(self.root)],
+            locate_file=lambda relative: self.root / relative,
+        )
+        destination = self.root / "native/lib"
+        destination.mkdir(parents=True)
+        notices = self.root / "native/notices"
+        notices.mkdir()
+        with patch.object(onnx_backend, "distribution", return_value=dist):
+            records = onnx_backend.bundle_tensorrt(
+                destination, notices, config, sdk.native_platform(), "2.28"
+            )
+        self.assertEqual(len(records), 4)
+        self.assertTrue(
+            (destination / "libnvinfer_builder_resource.so.10.3.0").is_file()
+        )
+        self.assertFalse(
+            (destination / "libnvinfer_builder_resource_win.so.10.3.0").exists()
+        )
+        self.assertEqual(next(notices.iterdir()).read_text(), "NVIDIA TensorRT notice")
+        self.assertFalse(
+            any(
+                "libnvinfer " in requirement
+                for requirement in onnx_backend.native_requirements(config)
+            )
+        )
 
     def test_release_staging_keeps_extras_and_includes_plugins(self):
         from wheels import BUNDLED_NAMESPACE, PLUGINS, stage_for_maturin
@@ -295,7 +647,11 @@ import sys
 from types import SimpleNamespace
 
 sys.path[:0] = sys.argv[1:]
-import _backends
+import types
+package = types.ModuleType("packaging_test_lrt")
+package.__path__ = [sys.argv[-1]]
+sys.modules[package.__name__] = package
+from packaging_test_lrt import _backends
 
 bundle = SimpleNamespace(
     model_names=lambda: ["node"], model_parameters=lambda _: {"backend": "trt"}
@@ -549,6 +905,18 @@ assert ctypes.CDLL(str(path)).load() == 1
             ):
                 backends.configure(bundle("onnx"), cuda=True)
                 self.assertEqual(os.environ["WARP_ROOT"], str(warp))
+
+        write(plugins / "onnxruntime/manifest.json", "{}")
+        for overrides in ({}, {"LEAPP_NATIVE_BACKENDS": str(plugins)}):
+            with (
+                self.subTest(native_package=overrides),
+                patch.dict(os.environ, overrides, clear=True),
+            ):
+                backends._discover.cache_clear()
+                backends.configure(bundle("onnx"), cuda=True)
+                self.assertEqual(os.environ["LEAPP_NATIVE_BACKENDS"], str(plugins))
+                self.assertNotIn("ORT_DYLIB_PATH", os.environ)
+                self.assertNotIn("CUDA_ROOT", os.environ)
 
     def test_conda_json_notice_comes_from_owning_package(self):
         from payloads import triton_json_notices

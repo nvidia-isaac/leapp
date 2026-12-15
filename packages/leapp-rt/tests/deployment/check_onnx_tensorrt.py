@@ -37,6 +37,7 @@ def check_cache(
         engine=engine,
         device="cuda:0",
         output_device="cpu",
+        options={"ort.disable_cpu_fallback": "1"} if engine == "native" else {},
         node_options={"arithmetic": tensorrt(parameters)},
     )
     snapshot = None
@@ -93,6 +94,33 @@ def check_managed(fixtures, cache):
     )
 
 
+def check_private(fixtures, cache):
+    from lrt import _onnx
+
+    selected = _onnx.installed()
+    assert selected is not None, "Install a private ORT GPU stack"
+    provider = (selected[1] / "lib/libonnxruntime_providers_tensorrt.so").resolve(
+        strict=True
+    )
+
+    def inspect():
+        mappings = Path("/proc/self/maps").read_text()
+        assert str(provider) in mappings, (
+            f"Expected private TensorRT provider {provider}"
+        )
+
+    check_cache(
+        lrt.Bundle.open(fixtures / "named_ports_dynamic.yaml"),
+        cache,
+        "native",
+        {"trt_min_subgraph_size": "1"},
+        True,
+        inspect,
+        sizes=(4, 7),
+    )
+    print("PASS private ORT: TensorRT cold/warm inference, CPU fallback disabled")
+
+
 def check(fixtures, cache, engine, inspect=lambda: None):
     bundle = lrt.Bundle.open(fixtures / "named_ports_dynamic.yaml")
     if engine == "triton":
@@ -146,12 +174,19 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--engine", choices=["native", "triton"])
     mode.add_argument(
+        "--private-install",
+        action="store_true",
+        help="Check the selected private ORT GPU package",
+    )
+    mode.add_argument(
         "--managed-install",
         action="store_true",
         help="Check the installed native helper SDK",
     )
     args = parser.parse_args()
-    if args.managed_install:
+    if args.private_install:
+        check_private(args.fixtures, args.cache)
+    elif args.managed_install:
         check_managed(args.fixtures, args.cache)
     else:
         check(args.fixtures, args.cache, args.engine)
