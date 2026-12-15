@@ -102,6 +102,7 @@ jobs:
           if-no-files-found: error
 
   onnx-backends:
+    needs: sources
     uses: ./.github/workflows/runtime-onnx.yml
     with:
       build-gpu: true

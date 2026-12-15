@@ -170,5 +170,6 @@ Before publishing a Jetson or ARM64 GPU profile, repeat these checks on that
 target. Include changed inputs, cache reuse, retained outputs and a clean
 environment without the private SDK installer. Keep the legacy installer until
 replacement paths have passed this hardware qualification.
-Release builds require provisioned self-hosted ``gpu``, ``jetpack6`` and
-``jetpack7`` runners; the Jetson jobs build against each runner's installed SDK.
+Release builds require provisioned self-hosted ``gpu`` runners labeled
+``cuda12`` or ``cuda13`` for matching hardware, plus ``jetpack6`` and
+``jetpack7`` runners. The Jetson jobs build against each runner's installed SDK.
