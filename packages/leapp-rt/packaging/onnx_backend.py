@@ -64,6 +64,7 @@ def build(source, output, stack, cuda=None, cudnn=None, tensorrt=None, jobs=2):
     ).strip():
         raise RuntimeError("Build ORT from a clean pinned source checkout")
     options = []
+    defines = ["onnxruntime_BUILD_UNIT_TESTS=OFF"]
     if config["cuda"]:
         if not all((cuda, cudnn, tensorrt)):
             raise RuntimeError(
@@ -104,10 +105,13 @@ def build(source, output, stack, cuda=None, cudnn=None, tensorrt=None, jobs=2):
             "--use_tensorrt",
             "--tensorrt_home",
             tensorrt,
-            "--cmake_extra_defines",
-            f"CMAKE_CUDA_ARCHITECTURES={architectures}",
-            *config.get("cmake_defines", []),
         ]
+        defines.extend(
+            [
+                f"CMAKE_CUDA_ARCHITECTURES={architectures}",
+                *config.get("cmake_defines", []),
+            ]
+        )
     run(
         "bash",
         source / "build.sh",
@@ -122,6 +126,8 @@ def build(source, output, stack, cuda=None, cudnn=None, tensorrt=None, jobs=2):
         "--skip_tests",
         "--compile_no_warning_as_error",
         *options,
+        "--cmake_extra_defines",
+        *defines,
         cwd=source,
     )
     return output / "Release"

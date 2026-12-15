@@ -86,6 +86,8 @@ The CPU and CUDA 13 profiles use ORT 1.32.0. Pins and source revisions live in
 ``packages/leapp-rt/bindings/python/python/lrt/onnx-stacks.json``. Explicit
 ``ORT_DYLIB_PATH`` and custom ``LEAPP_NATIVE_BACKENDS`` settings override package
 discovery. External ORT installations retain the core's C API 24 requirement.
+Models must use operators and ONNX versions supported by their selected ORT
+release; choosing the legacy CUDA stack also selects the older ORT release.
 
 Build and package a backend
 ---------------------------
