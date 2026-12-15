@@ -49,6 +49,46 @@ def run(*args, **kwargs):
     subprocess.run(list(map(str, args)), check=True, **kwargs)
 
 
+def cccl_workaround(source, cuda, output):
+    """Apply ORT's existing 13.3 header fix to affected CUDA 13.2 SDKs.
+
+    NVIDIA/cccl#8833 affects both versions. Corrected headers live in the build
+    tree; neither the SDK nor the pinned ORT checkout is modified.
+    """
+    originals = {}
+    for name in (
+        "cub/device/device_transform.cuh",
+        "cub/device/dispatch/tuning/tuning_transform.cuh",
+    ):
+        path = cuda / "include/cccl" / name
+        if (
+            path.is_file()
+            and "struct ::cuda::proclaims_copyable_arguments" in path.read_text()
+        ):
+            originals[name] = digest(path)
+    if not originals:
+        return None
+    helper = source / "cmake/onnxruntime_cuda_cccl.cmake"
+    if not helper.is_file():
+        raise RuntimeError("Missing pinned ORT CCCL compatibility helper")
+    root = output / "cccl-compat"
+    root.mkdir(parents=True, exist_ok=True)
+    hook = root / "configure.cmake"
+    lines = [f"include([==[{helper}]==])"]
+    for name in originals:
+        lines.extend(
+            [
+                f"ort_cuda133_patch_cccl_header([==[{cuda / 'include/cccl' / name}]==] [==[{root / name}]==])",
+                f"if(NOT EXISTS [==[{root / name}]==])",
+                '  message(FATAL_ERROR "ORT did not generate the required CCCL header fix")',
+                "endif()",
+            ]
+        )
+    lines.append(f"include_directories(BEFORE [==[{root}]==])")
+    hook.write_text("\n".join(lines) + "\n")
+    return hook, root, originals
+
+
 def build(source, output, stack, cuda=None, cudnn=None, tensorrt=None, jobs=2):
     """Build shared CPU/CUDA/TRT providers from one immutable ORT revision."""
     config = STACKS[stack]
@@ -64,7 +104,8 @@ def build(source, output, stack, cuda=None, cudnn=None, tensorrt=None, jobs=2):
     ).strip():
         raise RuntimeError("Build ORT from a clean pinned source checkout")
     options = []
-    defines = ["onnxruntime_BUILD_UNIT_TESTS=OFF"]
+    defines = ["onnxruntime_BUILD_UNIT_TESTS=OFF", "CMAKE_PROJECT_TOP_LEVEL_INCLUDES="]
+    cccl = None
     if config["cuda"]:
         if not all((cuda, cudnn, tensorrt)):
             raise RuntimeError(
@@ -112,6 +153,10 @@ def build(source, output, stack, cuda=None, cudnn=None, tensorrt=None, jobs=2):
                 *config.get("cmake_defines", []),
             ]
         )
+        if version == "13.2":
+            cccl = cccl_workaround(source, cuda, output)
+            if cccl:
+                defines[1] = f"CMAKE_PROJECT_TOP_LEVEL_INCLUDES={cccl[0]}"
     run(
         "bash",
         source / "build.sh",
@@ -130,7 +175,25 @@ def build(source, output, stack, cuda=None, cudnn=None, tensorrt=None, jobs=2):
         *defines,
         cwd=source,
     )
-    return output / "Release"
+    info = {
+        "ort_revision": revision,
+        "cuda_architectures": config.get("cuda_architectures", []),
+    }
+    if cccl:
+        _, root, originals = cccl
+        info["cccl_workaround"] = {
+            "upstream": "https://github.com/NVIDIA/cccl/issues/8833",
+            "headers": {
+                name: {
+                    "original_sha256": original,
+                    "patched_sha256": digest(root / name),
+                }
+                for name, original in originals.items()
+            },
+        }
+    sdk = output / "Release"
+    (sdk / "leapp-build.json").write_text(json.dumps(info, indent=2) + "\n")
+    return sdk
 
 
 def libraries(directory, stack):
@@ -208,6 +271,8 @@ def package(directory, output, stack, notices, origin, glibc=None, conda=False):
         "l4t_min": config.get("l4t_min"),
         "source_sha256": {name: digest(path) for name, path in files.items()},
     }
+    if (directory / "leapp-build.json").is_file():
+        manifest["build"] = json.loads((directory / "leapp-build.json").read_text())
     with tempfile.TemporaryDirectory(prefix=".onnx-", dir=output) as temporary:
         work = Path(temporary)
         root = work / namespace

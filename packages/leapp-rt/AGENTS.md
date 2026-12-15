@@ -21,6 +21,8 @@ existing backend-tree lookup. `consumer --onnx-stack` selects Conda variants.
 CUDA 12.6 profiles pin ORT 1.24.4; ORT 1.32 needs newer CUDA intrinsics.
 CPU and CUDA 13 profiles use ORT 1.32. Keep core and providers from one build
 within each profile rather than mixing their shared libraries.
+CUDA 13.2 uses ORT's CCCL compatibility helper through a build-directory overlay;
+preserve the source/SDK and retain original/corrected header hashes in provenance.
 
 The core release wheel has a manylinux 2.28 baseline. CUDA 13 Torch and direct
 TensorRT plugins ship separately. ORT profiles must not force their SDK or

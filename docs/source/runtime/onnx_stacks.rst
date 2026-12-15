@@ -115,6 +115,12 @@ with ``--source /src/onnxruntime`` and add ``--cuda-root``, ``--cudnn-root`` and
 exact NVIDIA dependencies when creating server wheels. Build Jetson profiles
 on the matching board with its SDK.
 
+For CUDA 13.2, the producer reuses ORT's header correction in a private build
+directory to handle an `NVIDIA compiler/header issue
+<https://github.com/NVIDIA/cccl/issues/8833>`_. Original and corrected header
+hashes are recorded in the build report. The SDK and ORT checkout remain
+unchanged.
+
 The output contains a private backend wheel, a Python-free native archive, a
 Conda recipe and a provenance report with artifact hashes. ``--conda`` builds
 the local Conda channel. CUDA and cuDNN remain external; native CUDA 12 archives
