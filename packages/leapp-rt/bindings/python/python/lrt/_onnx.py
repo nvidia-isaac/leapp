@@ -67,8 +67,12 @@ def configure(cuda=False):
         raise RuntimeError(
             "CPU-only ORT backend selected; install leapp-rt[onnx-cuda12] or leapp-rt[onnx-cuda13]"
         )
+    release = Path("/etc/nv_tegra_release")
+    if config["cuda"] and not config.get("l4t_major") and release.is_file():
+        raise RuntimeError(
+            "Server CUDA ORT backends are not supported on Jetson; install the matching onnx-jetpack6 or onnx-jetpack7 backend"
+        )
     if config.get("l4t_major"):
-        release = Path("/etc/nv_tegra_release")
         text = release.read_text() if release.is_file() else ""
         match = re.search(r"\bR(\d+)\s+\(release\),\s*REVISION:\s*([\d.]+)", text)
         have = f"{match[1]}.{match[2]}" if match else "0"

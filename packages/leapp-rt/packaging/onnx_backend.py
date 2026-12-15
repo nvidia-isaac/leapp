@@ -395,19 +395,24 @@ def package(directory, output, stack, notices, origin, glibc=None, conda=False):
     recipe_path.write_text(yaml.safe_dump(recipe, sort_keys=False))
     report.update(conda_recipe=recipe_path.name, native_requirements=requirements)
     if conda:
-        run(
-            "rattler-build",
-            "build",
-            "--recipe",
-            recipe_path,
-            "--target-platform",
-            target,
-            "--output-dir",
-            output / "channel",
-            "--channel",
-            "conda-forge",
-            "--no-config",
-        )
+        # Rattler includes the recipe's entire directory in package metadata.
+        # Keep SDK archives, wheels and other build outputs out of that copy.
+        with tempfile.TemporaryDirectory(prefix="leapp-onnx-recipe-") as directory:
+            isolated_recipe = Path(directory) / "recipe.yaml"
+            shutil.copyfile(recipe_path, isolated_recipe)
+            run(
+                "rattler-build",
+                "build",
+                "--recipe",
+                isolated_recipe,
+                "--target-platform",
+                target,
+                "--output-dir",
+                output / "channel",
+                "--channel",
+                "conda-forge",
+                "--no-config",
+            )
     (output / f"{manifest['package']}-{architecture}.json").write_text(
         json.dumps(report, indent=2) + "\n"
     )

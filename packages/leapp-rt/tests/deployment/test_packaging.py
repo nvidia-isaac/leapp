@@ -128,7 +128,18 @@ class PackagingTests(unittest.TestCase):
         ]
         output = self.root / "artifacts"
         origin = "https://example.test/ort.tgz#sha256=" + "a" * 64
-        report = onnx_backend.package(source, output, "cpu", notices, origin)
+
+        def build_conda(*args):
+            recipe = Path(args[args.index("--recipe") + 1])
+            self.assertEqual(list(recipe.parent.iterdir()), [recipe])
+            self.assertNotEqual(recipe.parent, output)
+            self.assertIn("leapp-backend-onnx", recipe.read_text())
+
+        with patch.object(onnx_backend, "run", side_effect=build_conda) as build:
+            report = onnx_backend.package(
+                source, output, "cpu", notices, origin, conda=True
+            )
+        build.assert_called_once()
         with ZipFile(output / report["wheel"]) as wheel:
             metadata = message_from_bytes(
                 wheel.read("leapp_rt_onnx_cpu-0.1.0.dist-info/METADATA")
@@ -270,6 +281,48 @@ class PackagingTests(unittest.TestCase):
         backends._discover.cache_clear()
         backends.configure(bundle("onnx"), cuda=True)
         self.assertNotIn("ORT_DYLIB_PATH", os.environ)
+
+    def test_private_server_onnx_rejects_jetson_but_cpu_is_supported(self):
+        private = self.isolate_discovery()._onnx
+        release = Path("/etc/nv_tegra_release")
+        is_file = Path.is_file
+        self.enterContext(
+            patch.object(Path, "is_file", lambda path: path == release or is_file(path))
+        )
+        self.enterContext(
+            patch.object(private.platform, "libc_ver", return_value=("glibc", "2.39"))
+        )
+        self.enterContext(
+            patch.object(
+                private, "distribution", return_value=SimpleNamespace(version="0.1.0")
+            )
+        )
+        for stack in ("cpu", "cuda13"):
+            with self.subTest(stack=stack):
+                library = write(self.root / stack / "lib/libonnxruntime.so")
+                write(
+                    library.parent.parent / "manifest.json",
+                    json.dumps(
+                        {
+                            "stack": stack,
+                            "version": "0.1.0",
+                            "architecture": private.platform.machine(),
+                            "glibc": "2.28",
+                        }
+                    ),
+                )
+                with patch.object(
+                    private,
+                    "installed",
+                    return_value=(stack, library.parent.parent, None),
+                ):
+                    if stack == "cpu":
+                        self.assertTrue(private.configure())
+                    else:
+                        with self.assertRaisesRegex(
+                            RuntimeError, "not supported on Jetson"
+                        ):
+                            private.configure()
 
     @unittest.skipUnless(LINUX_CC and shutil.which("git"), "Linux compiler and git")
     def test_ort_source_build_validates_sdk_and_preserves_output_path(self):

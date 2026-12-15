@@ -76,6 +76,7 @@ pub(in crate::engines::native) fn validate_installation(
     struct Installation {
         version: String,
         architecture: String,
+        cuda: Option<String>,
         l4t_major: Option<u32>,
         l4t_min: Option<String>,
     }
@@ -92,6 +93,12 @@ pub(in crate::engines::native) fn validate_installation(
         installed.architecture,
         std::env::consts::ARCH
     );
+    if installed.cuda.is_some() && installed.l4t_major.is_none() {
+        ensure!(
+            !jetson_release.is_file(),
+            "Server CUDA ORT backends are not supported on Jetson; select the matching JetPack backend"
+        );
+    }
     if let Some(major) = installed.l4t_major {
         let release = std::fs::read_to_string(jetson_release)
             .with_context(|| format!("ORT backend requires Jetson Linux R{major}"))?;

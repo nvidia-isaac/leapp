@@ -39,6 +39,19 @@ fn private_ort_archives_validate_native_deployment_contract() {
     manifest["version"] = "999.0.0".into();
     write(&manifest);
     assert!(format!("{:#}", check().unwrap_err()).contains("requires leapp-rt 999.0.0"));
+    manifest["version"] = env!("CARGO_PKG_VERSION").into();
+    manifest["l4t_major"] = serde_json::Value::Null;
+    manifest["l4t_min"] = serde_json::Value::Null;
+    manifest["cuda"] = "13.2".into();
+    write(&manifest);
+    assert!(format!("{:#}", check().unwrap_err()).contains("not supported on Jetson"));
+    manifest["cuda"] = serde_json::Value::Null;
+    write(&manifest);
+    check().unwrap(); // CPU packages also work on Jetson.
+    manifest["cuda"] = "13.2".into();
+    write(&manifest);
+    std::fs::remove_file(&board).unwrap();
+    check().unwrap(); // Server CUDA packages work on non-Jetson hosts.
 }
 
 impl BackendPlugin for CopyPlugin {

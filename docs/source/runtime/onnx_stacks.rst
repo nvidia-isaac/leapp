@@ -58,7 +58,8 @@ require native ARM64 builds against the supported JetPack SDK and use its
 installed NVIDIA libraries. Server pip profiles install pinned NVIDIA packages.
 The CUDA 13 pins match Torch 2.15. CUDA 12 native archives include the Linux TensorRT 10 libraries,
 which conda-forge does not supply; CUDA and cuDNN remain external.
-TensorRT 11.5 server libraries must not be installed on Jetson. Refer to
+Server CUDA backends reject detected Jetson installations; select the matching
+JetPack backend instead. TensorRT 11.5 server libraries must not be installed on Jetson. Refer to
 `NVIDIA's Jetson support guidance
 <https://docs.nvidia.com/deeplearning/tensorrt/latest/api/migration/tensorrt-10x-to-11x-jetson.html>`_.
 
