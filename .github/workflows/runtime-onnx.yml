@@ -30,8 +30,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: ubuntu-24.04, arch: x86_64}
-          - {runner: ubuntu-24.04-arm, arch: aarch64}
+          - {runner: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,16 +41,22 @@ jobs:
         working-directory: packages/leapp-rt
         run: bash ../../.github/scripts/runtime-onnx.sh cpu
       - name: Build the shared runtime core
-        run: |
-          rustup toolchain install 1.99.0 --profile minimal --no-self-update
-          python -m pip install maturin==1.16.0 onnx==1.21.0
-          RUSTUP_TOOLCHAIN=1.99.0 maturin build --locked --release --manifest-path packages/leapp-rt/bindings/python/Cargo.toml --out core
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b
+        with:
+          maturin-version: v1.16.0
+          rust-toolchain: '1.99.0'
+          target: ${{ matrix.target }}
+          manylinux: '2_28'
+          args: >-
+            --locked --release --manifest-path packages/leapp-rt/bindings/python/Cargo.toml
+            --out core -i python3.11
       - name: Test installed CPU stack
         working-directory: packages/leapp-rt
         env:
           LEAPP_TEST_ENGINE: native
           LEAPP_TRITON_FIXTURES: ${{ github.workspace }}/packages/leapp-rt/target/fixtures
         run: |
+          python -m pip install onnx==1.21.0
           python tests/generators/generate_models.py --output target/fixtures
           python -m venv target/consumer
           target/consumer/bin/python -m pip install ../../core/*.whl target/onnx-stacks/cpu/artifacts/*.whl pytest
@@ -74,7 +80,7 @@ jobs:
   test-gpu:
     if: inputs.build-gpu == true
     needs: [cpu, gpu]
-    runs-on: [self-hosted, linux, x64, gpu]
+    runs-on: [self-hosted, linux, x64, gpu, '${{ matrix.stack }}']
     timeout-minutes: 45
     strategy:
       fail-fast: false
