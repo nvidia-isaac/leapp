@@ -112,22 +112,21 @@ def _discover():
         return {}, {}, {}
     sdk = prefix / "share/leapp/onnx-tensorrt/current"
     managed = {}
-    if sdk.is_dir():
+    if sdk.is_dir() and not (packaged / "onnxruntime/manifest.json").is_file():
         managed = {
             "ORT_DYLIB_PATH": str(sdk / "lib/libonnxruntime.so"),
             "CUDA_ROOT": str(sdk),
         }
     if selected is not None:
         return managed, {}, {}
-    if packaged.is_dir():
-        return {"LEAPP_NATIVE_BACKENDS": str(packaged), **managed}, {}, {}
-    directory, problems, preload = _plugins()
+    native_installed = packaged.is_dir()
+    if native_installed:
+        directory, problems, preload = packaged, {}, {}
+    else:
+        directory, problems, preload = _plugins()
     defaults = {}
     if directory:
         defaults["LEAPP_NATIVE_BACKENDS"] = str(directory)
-    if managed:
-        defaults.update(managed)
-        return defaults, problems, preload
     try:
         private = _onnx.installed()
     except RuntimeError as error:
@@ -135,6 +134,11 @@ def _discover():
         return defaults, problems, preload
     if private:
         defaults["ORT_DYLIB_PATH"] = str(private[1] / "lib/libonnxruntime.so")
+        return defaults, problems, preload
+    if managed:
+        defaults.update(managed)
+        return defaults, problems, preload
+    if native_installed:
         return defaults, problems, preload
     nvidia = find_spec("nvidia")
     roots = [Path(p) for p in nvidia.submodule_search_locations or ()] if nvidia else []

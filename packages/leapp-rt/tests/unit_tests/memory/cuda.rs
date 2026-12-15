@@ -27,12 +27,22 @@ fn pixi_sdk_respects_manual_backend_and_ort_paths() {
     std::fs::create_dir_all(&sdk).unwrap();
     let manual = prefix.join("manual");
     std::fs::create_dir(&manual).unwrap();
-    for (backend, ort, expected) in [
-        (None, None, "managed"),
-        (Some(&default), None, "managed"),
-        (Some(&manual), None, "manual"),
-        (None, Some(&manual), "manual"),
+    let managed_ort = sdk.join("lib/libonnxruntime.so");
+    for (vendored, backend, ort, expected) in [
+        (false, None, None, "managed"),
+        (false, Some(&default), None, "managed"),
+        (false, Some(&manual), None, "manual"),
+        (false, None, Some(&manual), "manual"),
+        (true, None, None, "native"),
+        (true, Some(&default), None, "native"),
+        (true, None, Some(&managed_ort), "managed"),
+        (true, Some(&manual), None, "manual"),
+        (true, None, Some(&manual), "manual"),
     ] {
+        if vendored {
+            std::fs::create_dir_all(default.join("onnxruntime")).unwrap();
+            std::fs::write(default.join("onnxruntime/manifest.json"), "{}").unwrap();
+        }
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([

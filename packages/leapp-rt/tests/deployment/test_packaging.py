@@ -97,6 +97,13 @@ class PackagingTests(unittest.TestCase):
         spec.loader.exec_module(backends)
         backends._onnx.installed.cache_clear()
         backends._onnx._dependencies.cache_clear()
+        self.enterContext(
+            patch.object(
+                backends._onnx,
+                "distribution",
+                side_effect=importlib.metadata.PackageNotFoundError,
+            )
+        )
         self.enterContext(patch.dict(os.environ, clear=True))
         self.enterContext(patch.object(sys, "prefix", str(self.root)))
 
@@ -224,6 +231,10 @@ class PackagingTests(unittest.TestCase):
         self.enterContext(patch.object(private, "distribution", side_effect=lookup))
         installed["leapp-rt-onnx-cpu"] = True
         library = write(self.root / "_leapp_rt_onnx_cpu/lib/libonnxruntime.so")
+        # A previously installed helper or automatic native plugin directory
+        # must not silently replace the newly selected pip stack.
+        write(self.root / "share/leapp/onnx-tensorrt/current/lib/libonnxruntime.so")
+        (self.root / "lib/leapp/native-backends").mkdir(parents=True)
         write(
             library.parent.parent / "manifest.json",
             json.dumps(
@@ -254,6 +265,11 @@ class PackagingTests(unittest.TestCase):
         backends._discover.cache_clear()
         backends.configure(bundle("onnx"), cuda=True)
         self.assertEqual(os.environ["ORT_DYLIB_PATH"], "/external/libonnxruntime.so")
+        os.environ.pop("ORT_DYLIB_PATH")
+        os.environ["LEAPP_NATIVE_BACKENDS"] = "/external/plugins"
+        backends._discover.cache_clear()
+        backends.configure(bundle("onnx"), cuda=True)
+        self.assertNotIn("ORT_DYLIB_PATH", os.environ)
 
     @unittest.skipUnless(LINUX_CC and shutil.which("git"), "Linux compiler and git")
     def test_ort_source_build_validates_sdk_and_preserves_output_path(self):
@@ -836,6 +852,18 @@ assert ctypes.CDLL(str(path)).load() == 1
             ):
                 backends.configure(bundle("onnx"), cuda=True)
                 self.assertEqual(os.environ["WARP_ROOT"], str(warp))
+
+        write(plugins / "onnxruntime/manifest.json", "{}")
+        for overrides in ({}, {"LEAPP_NATIVE_BACKENDS": str(plugins)}):
+            with (
+                self.subTest(native_package=overrides),
+                patch.dict(os.environ, overrides, clear=True),
+            ):
+                backends._discover.cache_clear()
+                backends.configure(bundle("onnx"), cuda=True)
+                self.assertEqual(os.environ["LEAPP_NATIVE_BACKENDS"], str(plugins))
+                self.assertNotIn("ORT_DYLIB_PATH", os.environ)
+                self.assertNotIn("CUDA_ROOT", os.environ)
 
     def test_conda_json_notice_comes_from_owning_package(self):
         from payloads import triton_json_notices
