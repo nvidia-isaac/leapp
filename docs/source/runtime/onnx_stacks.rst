@@ -173,3 +173,6 @@ replacement paths have passed this hardware qualification.
 Release builds require provisioned self-hosted ``gpu`` runners labeled
 ``cuda12`` or ``cuda13`` for matching hardware, plus ``jetpack6`` and
 ``jetpack7`` runners. The Jetson jobs build against each runner's installed SDK.
+Server SDK builds use native x64/ARM64 ``ort-build`` runners with Docker,
+at least 32 CPU cores, 64 GB RAM and 80 GB free disk. They need no GPU.
+SDK build directories are isolated and removed after artifacts are uploaded.

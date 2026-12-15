@@ -115,24 +115,31 @@ jobs:
 
   gpu:
     if: inputs.build-gpu == true
-    runs-on: ${{ matrix.platform.runner }}
+    runs-on: [self-hosted, linux, '${{ matrix.platform.runner_arch }}', ort-build]
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
         platform:
-          - {runner: ubuntu-24.04, arch: x86_64}
-          - {runner: ubuntu-24.04-arm, arch: aarch64}
+          - {runner_arch: x64, arch: x86_64}
+          - {runner_arch: arm64, arch: aarch64}
         stack: [cuda12, cuda13]
         exclude:
-          - platform: {runner: ubuntu-24.04-arm, arch: aarch64}
+          - platform: {runner_arch: arm64, arch: aarch64}
             stack: cuda12
     steps:
       - uses: actions/checkout@v4
+      - name: Isolate SDK build files
+        run: |
+          work="$RUNNER_TEMP/leapp-ort-${{ matrix.stack }}-${{ matrix.platform.arch }}-${{ github.run_id }}-${{ github.run_attempt }}"
+          mkdir -p "$work"
+          echo "LEAPP_ONNX_WORK=$work" >> "$GITHUB_ENV"
       - name: Build matching CUDA and TensorRT providers
         run: |
           image=$(python3 -c 'import json,sys; print(json.load(open("packages/leapp-rt/bindings/python/python/lrt/onnx-stacks.json"))["stacks"][sys.argv[1]]["sdk_images"][sys.argv[2]])' '${{ matrix.stack }}' '${{ matrix.platform.arch }}')
-          docker run --rm --volume "$GITHUB_WORKSPACE:/repo" --workdir /repo/packages/leapp-rt "$image" bash -euc '
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --volume "$LEAPP_ONNX_WORK:/work" \
+            --env LEAPP_ONNX_WORK=/work --env CMAKE_BUILD_PARALLEL_LEVEL=8 \
+            --workdir /repo/packages/leapp-rt "$image" bash -euc '
             apt-get update
             apt-get install -y --no-install-recommends git python3 python3-venv ninja-build ca-certificates
             python3 -m venv /tmp/bootstrap
@@ -145,11 +152,18 @@ jobs:
         with:
           name: leapp-rt-onnx-${{ matrix.stack }}-${{ matrix.platform.arch }}
           path: |
-            packages/leapp-rt/target/onnx-stacks/${{ matrix.stack }}/artifacts/*.whl
-            packages/leapp-rt/target/onnx-stacks/${{ matrix.stack }}/artifacts/*.tar.gz
-            packages/leapp-rt/target/onnx-stacks/${{ matrix.stack }}/artifacts/*.json
-            packages/leapp-rt/target/onnx-stacks/${{ matrix.stack }}/artifacts/*.yaml
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.whl
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.tar.gz
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.json
+            ${{ env.LEAPP_ONNX_WORK }}/artifacts/*.yaml
           if-no-files-found: error
+      - name: Clean SDK build files
+        if: always() && env.LEAPP_ONNX_WORK != ''
+        run: |
+          [[ "$LEAPP_ONNX_WORK" == "$RUNNER_TEMP/"* ]]
+          docker run --rm --volume "$LEAPP_ONNX_WORK:/work" ubuntu:24.04 \
+            bash -euc 'rm -rf -- /work/{*,.[!.]*,..?*}'
+          rmdir "$LEAPP_ONNX_WORK"
 
   jetson:
     if: inputs.build-jetson == true
