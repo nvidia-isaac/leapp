@@ -206,6 +206,16 @@ a tested dependency environment and caches in writable locations; account for
 cost across the Python/backend matrix. Changing which compatibility checks CI
 runs is a separate policy change, not an implicit consequence of test cleanup.
 
+Release rehearsals run through `.github/workflows/release-rehearsal.yml` on
+same-repository `develop` PRs targeting `main`. The stable `Release rehearsal`
+check must fail when either shared artifact builder fails, is cancelled, or is
+skipped. Keep actual builds and validation in `exporter-build.yml` and
+`runtime-build.yml`, which published releases also call; only the release
+wrappers may attach assets. Rehearsals save workflow artifacts and never push
+tags or publish packages. Validate workflow interfaces with Actionlint and run
+`packages/leapp-rt/tests/deployment/test_packaging.py` after changing the gate,
+local tag preparation, or final distribution assembly.
+
 Before enabling parallel tests, isolate output directories and mutable global
 state. Many existing tests share `test_graph`, global patches, and CUDA capture
 resources, so parallelism requires checking those assumptions first.

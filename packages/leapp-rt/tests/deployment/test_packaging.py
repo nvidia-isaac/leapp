@@ -24,6 +24,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packaging"))
 import check_release
 import consumer
@@ -658,6 +660,125 @@ assert ctypes.CDLL(str(path)).load() == 1
                         check_release.check_versions(self.root)
                 finally:
                     path.write_text(original)
+
+    def test_release_upload_requires_both_architectures_and_all_sources(self):
+        version = "0.1.0"
+        names = [
+            "leapp-rt-0.1.0.crate",
+            "leapp_rt-0.1.0.tar.gz",
+            "leapp_rt-bazel-0.1.0.tar.gz",
+            "leapp_rt-0.1.0-cp311-abi3-manylinux_2_39_x86_64.whl",
+            "leapp_rt-0.1.0-cp311-abi3-manylinux_2_39_aarch64.whl",
+        ]
+        for name in names:
+            write(self.root / name, name)
+        for name in names:
+            with self.subTest(missing=name):
+                (self.root / name).unlink()
+                with self.assertRaisesRegex(RuntimeError, "missing="):
+                    check_release.check_distributions(self.root, version)
+                write(self.root / name, name)
+        extra = write(self.root / "old.whl", "wrong release")
+        with self.assertRaisesRegex(RuntimeError, "unexpected=.*old.whl"):
+            check_release.check_distributions(self.root, version)
+        extra.unlink()
+        for _ in range(2):
+            check_release.check_distributions(self.root, version)
+            sums = (self.root / "SHA256SUMS").read_text().splitlines()
+            self.assertEqual(len(sums), len(names))
+            for line in sums:
+                digest, name = line.split("  ")
+                self.assertEqual(
+                    digest, hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+                )
+
+    def test_release_rehearsal_gate_rejects_failed_cancelled_and_skipped_builds(self):
+        workflow = yaml.safe_load(
+            (
+                check_release.ROOT.parents[1]
+                / ".github/workflows/release-rehearsal.yml"
+            ).read_text()
+        )
+        gate = workflow["jobs"]["required"]["steps"][0]["run"]
+        for required, results, succeeds in [
+            (True, {"exporter": "success", "runtime": "success"}, True),
+            (True, {"exporter": "failure", "runtime": "success"}, False),
+            (True, {"exporter": "success", "runtime": "cancelled"}, False),
+            (True, {"exporter": "success", "runtime": "skipped"}, False),
+            (True, {"exporter": "success"}, False),
+            (False, {"exporter": "skipped", "runtime": "skipped"}, True),
+        ]:
+            with self.subTest(required=required, results=results):
+                result = subprocess.run(
+                    ["bash", "-e", "-c", gate],
+                    env={
+                        **os.environ,
+                        "REHEARSAL_REQUIRED": str(required).lower(),
+                        "BUILD_RESULTS": json.dumps(
+                            {name: {"result": value} for name, value in results.items()}
+                        ),
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+
+    def test_release_tag_preparation_keeps_production_strict(self):
+        runtime = self.root / "packages/leapp-rt"
+        for name in [
+            *check_release.MANIFESTS,
+            "bindings/python/pyproject.toml",
+            "bindings/cxx/CMakeLists.txt",
+            "Cargo.lock",
+            "packaging/check_release.py",
+        ]:
+            write(runtime / name, (check_release.ROOT / name).read_text())
+        script = (
+            check_release.ROOT.parents[1] / ".github/scripts/runtime-release-tag.sh"
+        )
+
+        def git(*args):
+            return subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "user.name=Release test",
+                    "-c",
+                    "user.email=release-test@example.invalid",
+                    *args,
+                ],
+                cwd=self.root,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            ).strip()
+
+        def prepare(rehearsal, tag=""):
+            return subprocess.run(
+                ["bash", str(script)],
+                cwd=self.root,
+                env={**os.environ, "REHEARSAL": rehearsal, "RELEASE_TAG": tag},
+                capture_output=True,
+                text=True,
+            )
+
+        git("init", "--quiet")
+        git("add", ".")
+        git("commit", "--quiet", "-s", "-m", "Release fixture")
+        tag = f"runtime-v{check_release.check_versions()}"
+        git("tag", tag)
+        git("commit", "--quiet", "--allow-empty", "-s", "-m", "Candidate")
+        self.assertNotEqual(prepare("false", tag).returncode, 0)
+        self.assertNotEqual(prepare("false").returncode, 0)
+        self.assertNotEqual(prepare("invalid").returncode, 0)
+        result = prepare("true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git("rev-parse", tag), git("rev-parse", "HEAD"))
+        self.assertEqual(git("status", "--porcelain"), "")
+        self.assertEqual(git("remote"), "")
+        result = prepare("false", tag)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_loaded_libraries_in_prefix_with_spaces(self):
         from check_packages import loaded_libraries

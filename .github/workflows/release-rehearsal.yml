@@ -1,0 +1,50 @@
+name: Release Rehearsal
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-rehearsal-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exporter:
+    if: github.head_ref == 'develop' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/exporter-build.yml
+
+  runtime:
+    if: github.head_ref == 'develop' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/runtime-build.yml
+    with:
+      rehearsal: true
+
+  required:
+    name: Release rehearsal
+    if: always()
+    needs: [exporter, runtime]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every release build to succeed
+        env:
+          REHEARSAL_REQUIRED: ${{ github.head_ref == 'develop' && github.event.pull_request.head.repo.full_name == github.repository }}
+          BUILD_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          if os.environ["REHEARSAL_REQUIRED"] == "true":
+              results = json.loads(os.environ["BUILD_RESULTS"])
+              failed = {name: results.get(name, {}).get("result", "missing")
+                        for name in ("exporter", "runtime")
+                        if results.get(name, {}).get("result") != "success"}
+              if failed:
+                  raise SystemExit(f"Release rehearsal failed: {failed}")
+              print("All release artifacts built and validated; publication was skipped.")
+          else:
+              print("Release rehearsal applies only to this repository's develop-to-main PRs.")
+          PYTHON

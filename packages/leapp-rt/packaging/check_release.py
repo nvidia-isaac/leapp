@@ -4,6 +4,7 @@
 """Check runtime release versions and the core crate's distributable contents."""
 
 import argparse
+import hashlib
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -131,6 +132,31 @@ def check_crate(path, version):
     )
 
 
+def check_distributions(directory, version):
+    """Require the whole upload payload and record its artifact checksums."""
+    expected = {
+        f"leapp-rt-{version}.crate",
+        f"leapp_rt-{version}.tar.gz",
+        f"leapp_rt-bazel-{version}.tar.gz",
+        *(
+            f"leapp_rt-{version}-cp311-abi3-manylinux_2_39_{arch}.whl"
+            for arch in ("x86_64", "aarch64")
+        ),
+    }
+    actual = {path.name for path in directory.iterdir()} - {"SHA256SUMS"}
+    if actual != expected:
+        raise RuntimeError(
+            f"Incomplete release distributions: missing={sorted(expected - actual)}, "
+            f"unexpected={sorted(actual - expected)}"
+        )
+    checksums = []
+    for name in sorted(expected):
+        with (directory / name).open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        checksums.append(f"{digest}  {name}\n")
+    (directory / "SHA256SUMS").write_text("".join(checksums))
+
+
 def check_wheel(path, report_dir, root=ROOT, *, bundled=False):
     """Check the wheel payload and the core extension's system-only imports."""
     with ZipFile(path) as archive:
@@ -219,6 +245,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="Expected runtime-vVERSION release tag")
     parser.add_argument("--crate", type=Path, help="Core .crate archive to inspect")
+    parser.add_argument(
+        "--distributions", type=Path, help="Check and checksum the complete release set"
+    )
     parser.add_argument("--wheel", type=Path, nargs="+", help="Runtime wheels to audit")
     parser.add_argument(
         "--bundled", action="store_true", help="Require bundled plugins"
@@ -229,6 +258,8 @@ def main():
     print(f"Runtime versions aligned: {version}")
     if args.crate:
         check_crate(args.crate, version)
+    if args.distributions:
+        check_distributions(args.distributions, version)
     for wheel in args.wheel or []:
         check_wheel(wheel, args.report_dir, bundled=args.bundled)
 

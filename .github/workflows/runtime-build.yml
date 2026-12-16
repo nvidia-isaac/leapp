@@ -1,0 +1,310 @@
+# Shared by published runtime releases and the develop-to-main rehearsal.
+name: Build Runtime Artifacts
+
+on:
+  workflow_call:
+    inputs:
+      release-tag:
+        type: string
+        default: ""
+      rehearsal:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/leapp-rt
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pixi
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-runtime-tool.sh" pixi
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/rattler
+          key: pixi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/leapp-rt/pixi.lock') }}
+      - name: Install build environment
+        run: pixi install --locked
+      - name: Validate runtime versions and prepare the local tag
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+          REHEARSAL: ${{ inputs.rehearsal }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/runtime-release-tag.sh"
+      - name: Check dependency inventory and notices
+        run: pixi run --locked python packaging/licenses.py --check
+      - name: Check crate contents and dry-run publication
+        run: |
+          pixi run --locked cargo package --locked -p leapp-rt --list
+          pixi run --locked cargo package --locked -p leapp-rt
+          pixi run --locked cargo publish --dry-run --locked -p leapp-rt
+          pixi run --locked python packaging/check_release.py --crate target/package/leapp-rt-*.crate
+      - name: Build Python source distribution
+        run: |
+          pixi run --locked build-sdist
+          cp target/package/leapp-rt-*.crate target/distributions/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-sources
+          path: packages/leapp-rt/target/distributions/
+          if-no-files-found: error
+      - name: Generate shared ONNX fixtures
+        run: |
+          pixi run --locked python -m venv "$RUNNER_TEMP/onnx-fixtures"
+          "$RUNNER_TEMP/onnx-fixtures/bin/python" -m pip install --only-binary=:all: onnx==1.21.0
+          "$RUNNER_TEMP/onnx-fixtures/bin/python" tests/generators/generate_models.py --output target/triton-fixtures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-onnx-fixtures
+          path: packages/leapp-rt/target/triton-fixtures/
+          if-no-files-found: error
+
+  wheels:
+    name: Build stable ABI wheel (${{ matrix.platform.arch }})
+    needs: sources
+    # GitHub-hosted runners build and audit the wheels. The GPU install check is
+    # disabled until native arm64 GPU runners are available; run it manually.
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - {runner: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu}
+    env:
+      SDK_IMAGE: nvcr.io/nvidia/tritonserver:26.05-py3@sha256:f319b4364ab48ab44c846654c4aca8ed1e1c6c1687a7c510d1c58b524ca84cdc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate runtime versions and prepare the local tag
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+          REHEARSAL: ${{ inputs.rehearsal }}
+        run: bash .github/scripts/runtime-release-tag.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-sources
+          path: distributions
+      - name: Extract shared source distribution
+        run: |
+          mkdir source
+          tar -xzf distributions/leapp_rt-*.tar.gz -C source --strip-components=1
+      - name: Free disk space for the SDK image
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune --all --force
+          df -h /
+      - name: Set up the backend build environment
+        run: |
+          ci_root=$(mktemp -d "$RUNNER_TEMP/leapp-wheel-XXXXXX")
+          echo "LEAPP_CI_ROOT=$ci_root" >> "$GITHUB_ENV"
+          LEAPP_CI_ROOT="$ci_root" bash .github/scripts/install-runtime-tool.sh pixi
+      - name: Stage the compiled plugins
+        run: |
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/repo" --volume "$LEAPP_CI_ROOT:/ci" \
+            --volume "$(command -v pixi):/usr/local/bin/pixi:ro" \
+            --workdir /repo/packages/leapp-rt --env SDK_IMAGE \
+            --env PIXI_HOME=/ci/pixi --env PIXI_CACHE_DIR=/ci/cache/rattler \
+            --env XDG_CACHE_HOME=/ci/cache --env CARGO_HOME=/ci/cargo \
+            "$SDK_IMAGE" bash ../../.github/scripts/runtime-backends.sh wheel-plugins
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-backend-fixtures-${{ matrix.platform.arch }}
+          path: packages/leapp-rt/target/backend-ci/fixtures/
+          if-no-files-found: error
+      - name: Build manylinux wheel from source distribution
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          rust-toolchain: "1.99.0"
+          target: ${{ matrix.platform.target }}
+          container: "2_28"
+          manylinux: "2_39"
+          args: >-
+            --locked --release --auditwheel check --manifest-path source/bindings/python/Cargo.toml
+            --target-dir source/target --out wheels -i python3.11
+      - name: Audit the wheel
+        run: |
+          mkdir wheel-audits
+          docker run --rm \
+            --volume "$GITHUB_WORKSPACE:/repo:ro" --volume "$PWD/wheel-audits:/audits" \
+            --workdir /repo/packages/leapp-rt ubuntu:24.04 bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends binutils ca-certificates python3-venv
+              python3 -m venv /app
+              export PATH=/app/bin:$PATH
+              set -- /repo/wheels/*.whl
+              python -m pip install auditwheel==6.8.2 abi3audit==0.0.26
+              python -m zipfile -e "$1" /tmp/abi3
+              abi3audit --strict --summary --assume-minimum-abi3 3.11 /tmp/abi3/lrt/_native.abi3.so
+              python packaging/check_release.py --bundled --wheel "$1" --report-dir /audits
+            '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-wheel-audit-${{ matrix.platform.arch }}
+          path: wheel-audits/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-wheel-${{ matrix.platform.arch }}
+          path: wheels/*-cp311-abi3-manylinux_2_39_${{ matrix.platform.arch }}.whl
+          if-no-files-found: error
+      - name: Clean build files
+        if: always() && env.LEAPP_CI_ROOT != ''
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo" --volume "$LEAPP_CI_ROOT:/ci" \
+            ubuntu:24.04 bash -euc 'rm -rf /repo/source /repo/wheels /repo/packages/leapp-rt/{target/backend-ci,.pixi} /ci/*'
+          rmdir "$LEAPP_CI_ROOT"
+
+  test-wheels:
+    name: Test wheel on Python ${{ matrix.python-version }} (${{ matrix.platform.arch }})
+    needs: wheels
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        platform:
+          - {runner: ubuntu-24.04, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: leapp-rt-wheel-${{ matrix.platform.arch }}
+          path: wheels
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-onnx-fixtures
+          path: packages/leapp-rt/target/triton-fixtures/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@v4
+        if: matrix.python-version == '3.12'
+        with:
+          name: runtime-backend-fixtures-${{ matrix.platform.arch }}
+          path: packages/leapp-rt/target/backend-fixtures/
+      - name: Test installed wheel with CPU DLPack
+        working-directory: packages/leapp-rt
+        env:
+          LEAPP_TEST_ENGINE: native
+        run: |
+          python -m pip install --only-binary=:all: "$GITHUB_WORKSPACE"/wheels/*.whl onnxruntime==1.26.0 pytest
+          python -m pytest -q bindings/python/tests/test_capsules.py \
+            bindings/python/tests/test_runtime.py::test_output_lifetime_feedback_and_close \
+            bindings/python/tests/test_runtime.py::test_caller_output_buffers_and_validation
+
+      - name: Test the bundled TorchScript and NativeRT plugins on CPU
+        if: matrix.python-version == '3.12'
+        working-directory: packages/leapp-rt
+        env:
+          LEAPP_TORCHSCRIPT_FIXTURES: target/backend-fixtures/torchscript
+          LEAPP_PT2_FIXTURES: target/backend-fixtures/pt2
+        run: |
+          set -- "$GITHUB_WORKSPACE"/wheels/*.whl
+          python -m pip install --only-binary=:all: "$1[torchscript,nativert]"
+          python tests/deployment/check_installation.py --backend torchscript nativert \
+            --engine native --installed-only --without-triton
+
+  native-consumers:
+    name: Native consumers (${{ matrix.runner }})
+    needs: sources
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    defaults:
+      run:
+        working-directory: packages/leapp-rt
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pixi
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-runtime-tool.sh" pixi
+      - name: Install build environment
+        run: pixi install --locked
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-onnx-fixtures
+          path: packages/leapp-rt/target/triton-fixtures/
+      - name: Build Rust and installed C++ consumers
+        run: |
+          pixi run --locked cargo test --locked --test bundle --test dlpack
+          pixi run --locked python -m venv target/native-sdk
+          target/native-sdk/bin/python -m pip install --only-binary=:all: onnxruntime==1.26.0
+          ORT_DYLIB_PATH=$(target/native-sdk/bin/python -c 'import onnxruntime, pathlib; print(next(pathlib.Path(onnxruntime.__file__).parent.glob("capi/libonnxruntime.so.*")))')
+          export ORT_DYLIB_PATH
+          pixi run --locked cmake -S bindings/cxx -B target/release-cxx -GNinja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/runtime-sdk"
+          pixi run --locked cmake --build target/release-cxx --parallel 2
+          pixi run --locked ctest --test-dir target/release-cxx --output-on-failure
+          pixi run --locked cmake --install target/release-cxx
+          cp -R bindings/cxx/tests/consumer "$RUNNER_TEMP/runtime-consumer"
+          pixi run --locked cmake -S "$RUNNER_TEMP/runtime-consumer" -B target/release-consumer \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/runtime-sdk"
+          pixi run --locked cmake --build target/release-consumer --parallel 2
+          pixi run --locked target/release-consumer/consumer target/triton-fixtures/feedback.yaml native
+
+  bazel:
+    name: Bazel release archive consumers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bazel and Buildifier
+        run: |
+          bash .github/scripts/install-runtime-tool.sh bazel
+          bash .github/scripts/install-runtime-tool.sh buildifier
+      - name: Build and test the archive and independent consumers
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("packages/leapp-rt/Cargo.toml", "rb"))["package"]["version"])')
+          bash .github/scripts/runtime-bazel.sh "$RUNNER_TEMP/leapp_rt-bazel-$version.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-bazel
+          path: ${{ runner.temp }}/leapp_rt-bazel-*.tar.gz
+          if-no-files-found: error
+
+  assemble:
+    needs: [sources, test-wheels, native-consumers, bazel]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-deny and Rust
+        run: |
+          bash .github/scripts/install-runtime-tool.sh cargo-deny
+          rustup toolchain install 1.99.0 --profile minimal --no-self-update
+      - name: Check runtime dependency licenses and advisories
+        run: >-
+          cargo +1.99.0 deny --manifest-path packages/leapp-rt/Cargo.toml
+          --locked --workspace check licenses advisories
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: leapp-rt-*
+          path: distributions
+          merge-multiple: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check complete distribution set
+        run: |
+          python packages/leapp-rt/packaging/check_release.py --distributions distributions
+          python -m pip install twine
+          python -m twine check distributions/leapp_rt-*.tar.gz distributions/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-release-artifacts
+          path: distributions/
+          if-no-files-found: error
