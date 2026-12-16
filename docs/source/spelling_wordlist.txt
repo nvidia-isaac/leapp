@@ -291,6 +291,7 @@ functionalizes
 TopK
 Bazel
 Bzlmod
+Skylib
 booleans
 deleter
 dereferenced

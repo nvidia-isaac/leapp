@@ -437,7 +437,9 @@ jobs:
                 apt-get install -y --no-install-recommends ca-certificates curl python3-venv
                 python3 -m venv /app
                 set -- /core/*.whl
-                /app/bin/python -m pip install --only-binary=:all: --find-links=/backends "$1[$EXTRA]" cupy-cuda13x==14.2.0
+                plugins=()
+                if [[ "$EXTRA" != onnx* ]]; then plugins=(/backends/leapp_rt_"${EXTRA}"_cuda13-*.whl); fi
+                /app/bin/python -m pip install --only-binary=:all: "$1[$EXTRA]" "${plugins[@]}" cupy-cuda13x==14.2.0
                 # CuPy uses the CUDA runtime from NVIDIA'"'"'s wheel, as LEAPP does.
                 export CUDA_PATH=/app/lib/python3.12/site-packages/nvidia/cu13
                 backend=$BACKEND

@@ -1,5 +1,5 @@
 {
-  "checksum": "f67f3c75657c0745eb4d3ab5bf70126782226da245ac0156e39d21ca44720d9a",
+  "checksum": "10310c31de5e2798b164f732cd6eaedb6770b00a0fed3394f8889bb8b18b5305",
   "conditions": {
     "aarch64-linux-android": [],
     "aarch64-pc-windows-gnullvm": [],
@@ -300,6 +300,76 @@
         }
       ],
       "version": "0.13.1"
+    },
+    "bit-set 0.8.0": {
+      "common_attrs": {
+        "crate_features": [
+          "std"
+        ],
+        "deps": [
+          {
+            "id": "bit-vec 0.8.0",
+            "target": "bit_vec"
+          }
+        ],
+        "edition": "2015"
+      },
+      "library_target_name": "bit_set",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "bit-set",
+      "package_url": "https://github.com/contain-rs/bit-set",
+      "repository": {
+        "Http": {
+          "sha256": "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3",
+          "url": "https://static.crates.io/crates/bit-set/0.8.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "bit_set",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.8.0"
+    },
+    "bit-vec 0.8.0": {
+      "common_attrs": {
+        "crate_features": [
+          "std"
+        ],
+        "edition": "2015"
+      },
+      "library_target_name": "bit_vec",
+      "license": "Apache-2.0 OR MIT",
+      "license_file": "LICENSE-APACHE",
+      "license_ids": [
+        "Apache-2.0",
+        "MIT"
+      ],
+      "name": "bit-vec",
+      "package_url": "https://github.com/contain-rs/bit-vec",
+      "repository": {
+        "Http": {
+          "sha256": "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7",
+          "url": "https://static.crates.io/crates/bit-vec/0.8.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "bit_vec",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.8.0"
     },
     "bitflags 2.13.2": {
       "common_attrs": {
@@ -1571,6 +1641,55 @@
         }
       ],
       "version": "0.1.10"
+    },
+    "fancy-regex 0.17.0": {
+      "common_attrs": {
+        "crate_features": [
+          "default",
+          "perf",
+          "std",
+          "unicode",
+          "variable-lookbehinds"
+        ],
+        "deps": [
+          {
+            "id": "bit-set 0.8.0",
+            "target": "bit_set"
+          },
+          {
+            "id": "regex-automata 0.4.18",
+            "target": "regex_automata"
+          },
+          {
+            "id": "regex-syntax 0.8.11",
+            "target": "regex_syntax"
+          }
+        ],
+        "edition": "2018"
+      },
+      "library_target_name": "fancy_regex",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "fancy-regex",
+      "package_url": "https://github.com/fancy-regex/fancy-regex",
+      "repository": {
+        "Http": {
+          "sha256": "72cf461f865c862bb7dc573f643dd6a2b6842f7c30b07882b56bd148cc2761b8",
+          "url": "https://static.crates.io/crates/fancy-regex/0.17.0/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "fancy_regex",
+            "crate_root": "src/lib.rs"
+          }
+        }
+      ],
+      "version": "0.17.0"
     },
     "fastrand 2.5.0": {
       "common_attrs": {
@@ -3213,108 +3332,6 @@
       ],
       "version": "1.21.4"
     },
-    "onig 6.5.3": {
-      "common_attrs": {
-        "deps": {
-          "common": [
-            {
-              "id": "bitflags 2.13.2",
-              "target": "bitflags"
-            },
-            {
-              "id": "once_cell 1.21.4",
-              "target": "once_cell"
-            },
-            {
-              "id": "onig_sys 69.9.3",
-              "target": "onig_sys"
-            }
-          ],
-          "selects": {
-            "cfg(windows)": [
-              {
-                "id": "libc 0.2.189",
-                "target": "libc"
-              }
-            ]
-          }
-        },
-        "edition": "2021"
-      },
-      "library_target_name": "onig",
-      "license": "MIT",
-      "license_file": "LICENSE.md",
-      "license_ids": [
-        "MIT"
-      ],
-      "name": "onig",
-      "package_url": "https://github.com/iwillspeak/rust-onig",
-      "repository": {
-        "Http": {
-          "sha256": "0cc3cbf698f9438986c11a880c90a6d04b9de27575afd28bbf45b154b6c709e2",
-          "url": "https://static.crates.io/crates/onig/6.5.3/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {
-            "crate_name": "onig",
-            "crate_root": "src/lib.rs"
-          }
-        }
-      ],
-      "version": "6.5.3"
-    },
-    "onig_sys 69.9.3": {
-      "build_script_attrs": {
-        "deps": [
-          {
-            "id": "cc 1.8.0",
-            "target": "cc"
-          },
-          {
-            "id": "pkg-config 0.3.34",
-            "target": "pkg_config"
-          }
-        ],
-        "links": "onig"
-      },
-      "common_attrs": {
-        "edition": "2021",
-        "extra_deps": [
-          ":build_script_build"
-        ]
-      },
-      "library_target_name": "onig_sys",
-      "license": "MIT",
-      "license_file": "LICENSE.md",
-      "license_ids": [
-        "MIT"
-      ],
-      "name": "onig_sys",
-      "package_url": "https://github.com/rust-onig/rust-onig",
-      "repository": {
-        "Http": {
-          "sha256": "1e68317604e77e53b85896388e1a803c1d21b74c899ec9e5e1112db90735edd7",
-          "url": "https://static.crates.io/crates/onig_sys/69.9.3/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {
-            "crate_name": "onig_sys",
-            "crate_root": "src/lib.rs"
-          }
-        },
-        {
-          "BuildScript": {
-            "crate_name": "build_script_build",
-            "crate_root": "build.rs"
-          }
-        }
-      ],
-      "version": "69.9.3"
-    },
     "ort 2.0.0-rc.13": {
       "common_attrs": {
         "crate_features": [
@@ -3524,35 +3541,6 @@
         }
       ],
       "version": "0.2.17"
-    },
-    "pkg-config 0.3.34": {
-      "common_attrs": {
-        "edition": "2021"
-      },
-      "library_target_name": "pkg_config",
-      "license": "MIT OR Apache-2.0",
-      "license_file": "LICENSE-APACHE",
-      "license_ids": [
-        "Apache-2.0",
-        "MIT"
-      ],
-      "name": "pkg-config",
-      "package_url": "https://github.com/rust-lang/pkg-config-rs",
-      "repository": {
-        "Http": {
-          "sha256": "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548",
-          "url": "https://static.crates.io/crates/pkg-config/0.3.34/download"
-        }
-      },
-      "targets": [
-        {
-          "Library": {
-            "crate_name": "pkg_config",
-            "crate_root": "src/lib.rs"
-          }
-        }
-      ],
-      "version": "0.3.34"
     },
     "portable-atomic 1.15.0": {
       "build_script_attrs": {},
@@ -4683,12 +4671,17 @@
       "common_attrs": {
         "crate_features": [
           "alloc",
+          "dfa",
+          "dfa-build",
           "dfa-onepass",
+          "dfa-search",
           "hybrid",
           "meta",
+          "nfa",
           "nfa-backtrack",
           "nfa-pikevm",
           "nfa-thompson",
+          "perf",
           "perf-inline",
           "perf-literal",
           "perf-literal-multisubstring",
@@ -6047,7 +6040,7 @@
     "tokenizers 0.23.2": {
       "common_attrs": {
         "crate_features": [
-          "onig"
+          "fancy-regex"
         ],
         "deps": [
           {
@@ -6075,6 +6068,10 @@
             "target": "esaxx_rs"
           },
           {
+            "id": "fancy-regex 0.17.0",
+            "target": "fancy_regex"
+          },
+          {
             "id": "getrandom 0.3.4",
             "target": "getrandom"
           },
@@ -6093,10 +6090,6 @@
           {
             "id": "monostate 0.1.18",
             "target": "monostate"
-          },
-          {
-            "id": "onig 6.5.3",
-            "target": "onig"
           },
           {
             "id": "rand 0.9.5",

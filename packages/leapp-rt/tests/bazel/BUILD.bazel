@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@leapp_rt//bazel:defs.bzl", "native_backend_plugin")
 load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_rust//rust:defs.bzl", "rust_test")
@@ -28,4 +30,16 @@ cc_test(
     data = [":libleapp_example.so"],
     linkopts = ["-ldl"],
     deps = ["@leapp_rt//:runtime"],
+)
+
+# Stage the library as a packaging step would. copy_file accepts exactly one file.
+copy_file(
+    name = "staged_runtime",
+    src = "@leapp_rt//:runtime_shared_library",
+    out = "staged/lib/libleapp_rt.so",
+)
+
+build_test(
+    name = "staged_runtime_test",
+    targets = [":staged_runtime"],
 )
