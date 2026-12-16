@@ -1,5 +1,5 @@
-# Temporary entrypoint for validating this implementation; removed after the run.
-name: Validate Release Builders
+# Temporary entrypoint for replaying final assembly with the tested build artifacts.
+name: Validate Release Assembly
 
 on:
   pull_request:
@@ -8,14 +8,39 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  exporter:
-    if: github.head_ref == 'ci/release-rehearsal' && github.event.pull_request.head.repo.full_name == github.repository
-    uses: ./.github/workflows/exporter-build.yml
-
-  runtime:
-    if: github.head_ref == 'ci/release-rehearsal' && github.event.pull_request.head.repo.full_name == github.repository
-    uses: ./.github/workflows/runtime-build.yml
-    with:
-      rehearsal: true
+  assemble:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-deny and Rust
+        run: |
+          bash .github/scripts/install-runtime-tool.sh cargo-deny
+          rustup toolchain install 1.99.0 --profile minimal --no-self-update
+      - name: Check runtime dependency licenses and advisories
+        run: >-
+          cargo +1.99.0 deny --manifest-path packages/leapp-rt/Cargo.toml
+          --locked --workspace check licenses advisories
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 49932464217
+          github-token: ${{ github.token }}
+          pattern: leapp-rt-*
+          path: distributions
+          merge-multiple: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check complete distribution set
+        run: |
+          python packages/leapp-rt/packaging/check_release.py --distributions distributions
+          python -m pip install twine
+          # The Bazel archive is not a Python source distribution.
+          python -m twine check distributions/leapp_rt-[0-9]*.tar.gz distributions/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-release-artifacts
+          path: distributions/
+          if-no-files-found: error

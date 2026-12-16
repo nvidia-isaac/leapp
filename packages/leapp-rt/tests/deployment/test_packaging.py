@@ -663,6 +663,8 @@ assert ctypes.CDLL(str(path)).load() == 1
 
     def test_release_upload_requires_both_architectures_and_all_sources(self):
         version = "0.1.0"
+        distributions = self.root / "distributions"
+        distributions.mkdir()
         names = [
             "leapp-rt-0.1.0.crate",
             "leapp_rt-0.1.0.tar.gz",
@@ -671,26 +673,122 @@ assert ctypes.CDLL(str(path)).load() == 1
             "leapp_rt-0.1.0-cp311-abi3-manylinux_2_39_aarch64.whl",
         ]
         for name in names:
-            write(self.root / name, name)
+            write(distributions / name, name)
         for name in names:
             with self.subTest(missing=name):
-                (self.root / name).unlink()
+                (distributions / name).unlink()
                 with self.assertRaisesRegex(RuntimeError, "missing="):
-                    check_release.check_distributions(self.root, version)
-                write(self.root / name, name)
-        extra = write(self.root / "old.whl", "wrong release")
+                    check_release.check_distributions(distributions, version)
+                write(distributions / name, name)
+        extra = write(distributions / "old.whl", "wrong release")
         with self.assertRaisesRegex(RuntimeError, "unexpected=.*old.whl"):
-            check_release.check_distributions(self.root, version)
+            check_release.check_distributions(distributions, version)
         extra.unlink()
         for _ in range(2):
-            check_release.check_distributions(self.root, version)
-            sums = (self.root / "SHA256SUMS").read_text().splitlines()
+            check_release.check_distributions(distributions, version)
+            sums = (distributions / "SHA256SUMS").read_text().splitlines()
             self.assertEqual(len(sums), len(names))
             for line in sums:
                 digest, name = line.split("  ")
                 self.assertEqual(
-                    digest, hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+                    digest,
+                    hashlib.sha256((distributions / name).read_bytes()).hexdigest(),
                 )
+
+        # Exercise each real wrapper's upload command against a local sink.
+        # This catches omitted files and preserves a failed publisher's exit code.
+        capture = self.root / "upload.json"
+        command = write(
+            self.root / "bin/gh",
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "Path(os.environ['UPLOAD_CAPTURE']).write_text(json.dumps(sys.argv[1:]))\n"
+            "raise SystemExit(int(os.environ['UPLOAD_EXIT']))\n",
+        )
+        command.chmod(0o755)
+        for workflow, tag, payload in [
+            ("runtime-release.yml", "runtime-v0.1.0", [*names, "SHA256SUMS"]),
+            (
+                "publish.yml",
+                "v0.9.0",
+                ["leapp-0.9.0-py3-none-any.whl", "leapp-0.9.0.tar.gz"],
+            ),
+        ]:
+            upload_root = self.root / workflow
+            for name in payload:
+                write(upload_root / "distributions" / name, name)
+            source = yaml.safe_load(
+                (
+                    check_release.ROOT.parents[1] / ".github/workflows" / workflow
+                ).read_text()
+            )
+            upload = source["jobs"]["publish"]["steps"][-1]["run"]
+            for exit_code in (0, 7):
+                with self.subTest(workflow=workflow, publisher_exit=exit_code):
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", upload],
+                        cwd=upload_root,
+                        env={
+                            **os.environ,
+                            "PATH": str(command.parent)
+                            + os.pathsep
+                            + os.environ["PATH"],
+                            "RELEASE_TAG": tag,
+                            "UPLOAD_CAPTURE": str(capture),
+                            "UPLOAD_EXIT": str(exit_code),
+                        },
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, exit_code, result.stderr)
+                    args = json.loads(capture.read_text())
+                    self.assertEqual(args[:3], ["release", "upload", tag])
+                    self.assertEqual(args[-1], "--clobber")
+                    self.assertEqual(
+                        set(args[3:-1]),
+                        {f"distributions/{name}" for name in payload},
+                    )
+
+        # Replay the assembly shell with a local Python sink to check which
+        # files its real glob forwards to Twine. Bazel tarballs are not sdists.
+        command = write(
+            self.root / "bin/python",
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[1:4] == ['-m', 'twine', 'check']:\n"
+            "    Path(os.environ['UPLOAD_CAPTURE']).write_text(json.dumps(sys.argv[4:]))\n",
+        )
+        command.chmod(0o755)
+        workflow = yaml.safe_load(
+            (
+                check_release.ROOT.parents[1] / ".github/workflows/runtime-build.yml"
+            ).read_text()
+        )
+        assembly = next(
+            step["run"]
+            for step in workflow["jobs"]["assemble"]["steps"]
+            if step.get("name") == "Check complete distribution set"
+        )
+        subprocess.run(
+            ["bash", "-e", "-c", assembly],
+            cwd=self.root,
+            env={
+                **os.environ,
+                "PATH": str(command.parent) + os.pathsep + os.environ["PATH"],
+                "UPLOAD_CAPTURE": str(capture),
+            },
+            check=True,
+        )
+        self.assertEqual(
+            set(json.loads(capture.read_text())),
+            {
+                f"distributions/{name}"
+                for name in names
+                if name.endswith(".whl") or name == "leapp_rt-0.1.0.tar.gz"
+            },
+        )
 
     def test_release_rehearsal_gate_rejects_failed_cancelled_and_skipped_builds(self):
         workflow = yaml.safe_load(

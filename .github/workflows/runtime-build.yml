@@ -302,7 +302,8 @@ jobs:
         run: |
           python packages/leapp-rt/packaging/check_release.py --distributions distributions
           python -m pip install twine
-          python -m twine check distributions/leapp_rt-*.tar.gz distributions/*.whl
+          # The Bazel archive is not a Python source distribution.
+          python -m twine check distributions/leapp_rt-[0-9]*.tar.gz distributions/*.whl
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-release-artifacts
