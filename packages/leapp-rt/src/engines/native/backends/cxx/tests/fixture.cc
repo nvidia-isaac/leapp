@@ -123,6 +123,7 @@ lrt::Status load(const native::LoadContext& context,
 }  // namespace fixture
 
 LEAPP_NATIVE_BACKEND(fixture, fixture::load)
+LEAPP_NATIVE_BACKEND(compiled, fixture::load)
 
 extern "C" __attribute__((visibility("default")))
 const lrt::native::detail::Header*
