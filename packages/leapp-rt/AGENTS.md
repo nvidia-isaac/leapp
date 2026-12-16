@@ -96,6 +96,9 @@ CARGO_BAZEL_REPIN=1 bazel build //:lrt //bindings/cxx:libleapp_rt.so
 bazel mod deps
 ```
 
+Crate-universe also hashes package metadata in Cargo manifests. Regenerate the
+Bazel lock after description, keyword, or category edits even when dependency
+versions are unchanged; review the lock delta and keep CI's frozen check enabled.
 `Cargo.lock` remains the source of truth and is not overwritten. Optional
 ONNX/CUDA targets are `//:native_onnx_test` and `//:memory_test`; pass fixture,
 library, and CUDA settings using `--test_env` with the environment below.
