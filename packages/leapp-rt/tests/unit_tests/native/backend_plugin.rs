@@ -60,6 +60,7 @@ fn plan(nodes: usize) -> Arc<Plan> {
                 checked_inputs: Vec::new(),
                 name: format!("node{i}"),
                 model: i,
+                compiled: false,
                 inputs: vec![i],
                 outputs: vec![i + 1],
             })
@@ -229,6 +230,41 @@ impl BackendPlugin for PreparedProbe {
 
     fn loaded_identity(&self) -> usize {
         Arc::as_ptr(&self.runs) as usize
+    }
+}
+
+#[test]
+fn staging_swapped_compiled_outputs_preserves_both_sources() {
+    let mut graph = plan(3);
+    let calls = &mut Arc::get_mut(&mut graph).unwrap().calls;
+    calls.remove(1);
+    calls[0].compiled = true;
+    calls[0].outputs = vec![1, 2];
+    calls[1].compiled = true;
+    calls[1].model = 1;
+    calls[1].inputs = vec![1, 2];
+    let probe = PreparedProbe {
+        alignment: 4,
+        outcome: Ok(()),
+        input: 0,
+        outputs: Vec::new(),
+        runs: Arc::new(AtomicUsize::new(0)),
+    };
+    let models = vec![probe.new_session().unwrap(), Box::new(probe)];
+    let engine = NativeEngine::with_models(graph, models, None, &Default::default()).unwrap();
+    let mut ws = engine.workspace.lock().unwrap();
+    // Simulate a producer lending its two prepared output buffers in reverse.
+    for (id, other) in [(1, 2), (2, 1)] {
+        let tensor = *ws.slots[id].view().unwrap().descriptor();
+        // SAFETY: the workspace exclusively owns these fixed CPU float slots.
+        unsafe { tensor.data.cast::<f32>().write(id as f32) };
+        ws.bind_lent(other, tensor).unwrap();
+    }
+    ws.run_prepared_staged(1, &[]).unwrap();
+    assert_eq!(ws.calls[1].staged_inputs.len(), 2);
+    for &(source, target) in &ws.calls[1].staged_inputs {
+        let value = ws.slots[target].view().unwrap();
+        assert_eq!(value.as_cpu_slice::<f32>().unwrap(), &[(3 - source) as f32]);
     }
 }
 

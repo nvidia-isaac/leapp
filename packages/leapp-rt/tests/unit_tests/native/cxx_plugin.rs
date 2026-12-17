@@ -282,6 +282,11 @@ fn compiled_backend_uses_verified_digest() {
     config["models"]["model"]["inputs"][0]["shape"] = json!([0]);
     config["models"]["model"]["outputs"][0]["shape"] = json!([0]);
     load(&open(&config).unwrap()).unwrap();
+
+    config["system information"]["leapp config version"] = json!("1.5");
+    config["models"]["model"]["outputs"][0]["shape"] = json!([-1]);
+    config["models"]["model"]["outputs"][0]["axes"] = json!([{"size":[0,0]}]);
+    load(&open(&config).unwrap()).unwrap();
 }
 
 #[test]

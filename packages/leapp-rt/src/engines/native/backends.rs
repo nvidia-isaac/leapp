@@ -249,7 +249,7 @@ fn load_compiled(context: &LoadContext<'_>) -> Result<Box<dyn BackendPlugin>> {
     // buffers have their own alignment checks at invocation.
     let alignment = model.output_alignment();
     for (position, (_, shape)) in context.spec.output_ports().enumerate() {
-        if shape.dims.contains(&0) {
+        if shape.dims.contains(&0) || shape.max_shape().is_some_and(|dims| dims.contains(&0)) {
             continue;
         }
         let location = model.output_location(position).unwrap_or(context.location);

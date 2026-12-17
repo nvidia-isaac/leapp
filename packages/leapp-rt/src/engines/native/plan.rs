@@ -36,6 +36,7 @@ impl TensorSpec {
 pub(super) struct Call {
     pub name: String,
     pub model: usize,
+    pub compiled: bool,
     pub inputs: Vec<usize>,
     /// (position, consumer spec) for inputs whose contract neither the boundary
     /// nor the producer already enforces. Usually empty.
@@ -158,6 +159,7 @@ impl Plan {
             plan.calls.push(Call {
                 name: name.clone(),
                 model: model_id,
+                compiled: model.parameters.backend == "compiled",
                 inputs,
                 checked_inputs,
                 outputs: model

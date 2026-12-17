@@ -174,6 +174,9 @@ impl NativeEngine {
             transfers: Transfers::new(location, options)
                 .map_err(|e| backends::error("prepare", e))?,
         };
+        // Compiled models may lend one prepared output as another. A consumer
+        // staging into the producer's slots could overwrite a still-live view.
+        let mut private_inputs = vec![false; workspace.slots.len()];
         // Workspace's field order also protects buffers on failed preparation.
         for call in &workspace.plan.calls {
             let replay = options.cuda_graph_replay.contains(&call.name);
@@ -196,10 +199,10 @@ impl NativeEngine {
                     .all(|&id| workspace.slots[id].fixed.is_some())
             {
                 // Preserve producer storage for public outputs; consumers bind
-                // private execution-device slots only where a transfer is needed.
+                // private slots for transfers and potentially aliased results.
                 let mut input_slots = call.inputs.clone();
                 for id in &mut input_slots {
-                    if workspace.slots[*id].location() != location {
+                    if private_inputs[*id] || workspace.slots[*id].location() != location {
                         let slot = workspace.slots.len();
                         workspace.slots.push(
                             plan::Slot::new(workspace.slots[*id].spec.clone(), false, location)
@@ -242,7 +245,18 @@ impl NativeEngine {
                     }));
             }
             let input_alignment = if prepared {
-                workspace.models[call.model].input_alignment()
+                if call.compiled && call.outputs.len() > 1 {
+                    for &id in &call.outputs {
+                        private_inputs[id] = true;
+                    }
+                }
+                // Warmup, defaults and forwarded inputs may have weaker alignment.
+                let alignment = workspace.models[call.model].input_alignment();
+                if call.compiled && alignment > 1 {
+                    0
+                } else {
+                    alignment
+                }
             } else {
                 // Dynamic calls borrow Session inputs on the execution device.
                 1
@@ -267,7 +281,8 @@ impl NativeEngine {
                     if workspace.input_positions[id].is_none() {
                         if input_alignment != 0 && !replay {
                             forwarded_inputs.push((position, id));
-                        } else if workspace.slots[id].location() == location {
+                        } else if !private_inputs[id] && workspace.slots[id].location() == location
+                        {
                             // These consumers require their original prepared
                             // address (replay or backend input isolation).
                             staged_inputs.push((id, id));
@@ -673,6 +688,7 @@ impl Workspace {
                 *Self::forwarded_input(&self.slots, &self.forwarded_bindings, source)?.descriptor();
             if self.calls[index].input_alignment != 0
                 && self.calls[index].replay.is_none()
+                && self.forwarded_bindings.contains_key(&source)
                 && crate::engines::memory::dlpack::location(tensor.device)? == self.location
             {
                 // A supplied output can already be on the consumer's device,
