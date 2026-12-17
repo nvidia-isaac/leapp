@@ -719,9 +719,12 @@ Bazel archive; `SHA256SUMS` accompanies those five artifacts.
 The exporter uses `publish.yml` and the shared `exporter-build.yml` for its
 `v*` and `release-v*` tags. Neither release wrapper publishes to a registry.
 
-`release-rehearsal.yml` calls both shared builders before a same-repository
-`develop` PR merges into `main`. Its required check is `Release rehearsal`.
-Other PRs into `main` return success without running the expensive builders.
+`release-rehearsal.yml` calls both shared builders before any PR touching runtime
+files merges into `main`, regardless of source branch or fork. Its path filter
+also covers shared native operator sources and runtime/release build inputs.
+Its required check is `Release rehearsal`; failed change detection or a failed,
+cancelled, skipped or missing required build fails that check. Unrelated PRs
+into `main` return success without running the expensive builders.
 The rehearsal uses temporary local runtime tags in isolated CI checkouts so
 the production provenance checks remain active; it never pushes those tags.
 Both builders have read-only repository permissions and only save workflow

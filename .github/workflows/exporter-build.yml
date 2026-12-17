@@ -1,4 +1,4 @@
-# Shared by published exporter releases and the develop-to-main rehearsal.
+# Shared by published exporter releases and pre-merge release rehearsals.
 name: Build Exporter Artifacts
 
 on:

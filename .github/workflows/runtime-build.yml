@@ -1,4 +1,4 @@
-# Shared by published runtime releases and the develop-to-main rehearsal.
+# Shared by published runtime releases and pre-merge release rehearsals.
 name: Build Runtime Artifacts
 
 on:
