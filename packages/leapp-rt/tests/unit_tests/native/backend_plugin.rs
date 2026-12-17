@@ -242,7 +242,7 @@ fn staging_swapped_compiled_outputs_preserves_both_sources() {
     calls[0].outputs = vec![1, 2];
     calls[1].compiled = true;
     calls[1].model = 1;
-    calls[1].inputs = vec![1, 2];
+    calls[1].inputs = vec![1, 2, 1]; // Repeated inputs share one staging slot.
     let probe = PreparedProbe {
         alignment: 4,
         outcome: Ok(()),

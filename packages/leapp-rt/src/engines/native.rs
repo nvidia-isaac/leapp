@@ -203,6 +203,13 @@ impl NativeEngine {
                 let mut input_slots = call.inputs.clone();
                 for id in &mut input_slots {
                     if private_inputs[*id] || workspace.slots[*id].location() != location {
+                        // Preserve repeated argument identity for prepared consumers.
+                        if let Some(&(_, slot)) =
+                            staged_inputs.iter().find(|&&(source, _)| source == *id)
+                        {
+                            *id = slot;
+                            continue;
+                        }
                         let slot = workspace.slots.len();
                         workspace.slots.push(
                             plan::Slot::new(workspace.slots[*id].spec.clone(), false, location)
