@@ -21,6 +21,67 @@ standard names. You can inspect bundles with custom backend names; the runtime
 checks whether it supports them when you open a session. See
 :doc:`../generated_configs` for details of the YAML format.
 
+Compiled native models
+----------------------
+
+Use the native engine's ``compiled`` backend when you have a trusted C++
+implementation of a specific model. Keep the original artifact, ports and
+pipeline wiring. Set the node's ``parameters`` as follows, replacing the digest
+with the SHA-256 of the original model file.
+
+.. code-block:: yaml
+
+   parameters:
+     backend: compiled
+     model_path: model.onnx
+     sha256sum: "<64 hexadecimal digits>"
+
+Build the implementation separately against the matching runtime's
+``lrt::native_backend`` CMake target. Export the factory with
+``LEAPP_NATIVE_BACKEND(compiled, Load)`` from ``<leapp/native/export.h>``.
+Give the factory internal linkage (for example, ``static``) and hide model
+symbols so a globally loaded library cannot override them. Export only the
+SDK entry point from the model library itself. Do not link another model
+plugin as a dependency, since the system loader can resolve an absent
+entry point from a dependency.
+
+For nonempty outputs, use a power of two for alignment, up to 8 bytes for
+host memory or 256 bytes for CUDA device memory. Check the byte count before
+using an address or checking alignment. Empty tensors have no storage and
+can carry a non-null placeholder address. For prepared inputs, the runtime
+keeps the fixed bindings if the plugin requests more than one byte of
+alignment for borrowed inputs. This also covers warmup and inputs from
+other models.
+
+The plugin must validate the requested device and port names, types and
+shapes against its implementation before execution. The digest covers only
+the model file. It excludes the YAML, external weights and shared library.
+Use a self-contained model or independently verify any other dependencies.
+
+Install the plugin under an absolute, trusted native backend directory.
+This example assumes a bundle with only compiled nodes. For mixed bundles,
+add the plugin to the existing installation. Setting ``LEAPP_NATIVE_BACKENDS``
+overrides automatic discovery for all native backends (see :doc:`installation`).
+
+.. code-block:: bash
+
+   export LEAPP_NATIVE_BACKENDS="$HOME/.local/leapp-rt/backends"
+   digest=$(sha256sum model.onnx | cut -d' ' -f1)
+   install -D -m 755 libmodel.so "$LEAPP_NATIVE_BACKENDS/compiled/$digest.so"
+
+Opening the bundle verifies the model digest. Opening a native session
+requires that digest and loads ``compiled/<lowercase-digest>.so`` under the
+native backend directory. A missing plugin, unresolved symbol or
+incompatible plugin ABI prevents session creation. The runtime does not
+compile models or fall back to the original backend. Compiled nodes accept
+no node options or runtime CUDA graph replay.
+
+Treat plugins and their dependencies as executable code. Keep the installation
+directory separate from bundles and writable only by trusted operators.
+Anyone supplying a bundle can select any installed implementation for which
+they supply a matching model. The runtime never searches beside the model
+for a plugin.
+
 Inspect inputs and outputs
 --------------------------
 

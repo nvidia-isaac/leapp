@@ -21,9 +21,17 @@ pub(super) fn load(
     library: &str,
 ) -> Result<Box<dyn BackendPlugin>> {
     let directory = crate::engines::native_backend_directory();
+    load_path(context, backend, &directory.join(backend).join(library))
+}
+
+pub(super) fn load_path(
+    context: &LoadContext<'_>,
+    backend: &str,
+    path: &std::path::Path,
+) -> Result<Box<dyn BackendPlugin>> {
     Ok(Box::new(Model::load_library(
         context,
-        ffi::Library::open(&directory.join(backend).join(library), backend)?,
+        ffi::Library::open(path, backend)?,
     )?))
 }
 

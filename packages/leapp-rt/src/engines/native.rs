@@ -170,9 +170,13 @@ impl NativeEngine {
             output_bindings: Vec::with_capacity(binding_capacity),
             forwarded_bindings: HashMap::new(),
             allocated_outputs: HashMap::new(),
+            staged_values: Vec::new(),
             transfers: Transfers::new(location, options)
                 .map_err(|e| backends::error("prepare", e))?,
         };
+        // Compiled models may lend one prepared output as another. A consumer
+        // staging into the producer's slots could overwrite a still-live view.
+        let mut private_inputs = vec![false; workspace.slots.len()];
         // Workspace's field order also protects buffers on failed preparation.
         for call in &workspace.plan.calls {
             let replay = options.cuda_graph_replay.contains(&call.name);
@@ -195,10 +199,17 @@ impl NativeEngine {
                     .all(|&id| workspace.slots[id].fixed.is_some())
             {
                 // Preserve producer storage for public outputs; consumers bind
-                // private execution-device slots only where a transfer is needed.
+                // private slots for transfers and potentially aliased results.
                 let mut input_slots = call.inputs.clone();
                 for id in &mut input_slots {
-                    if workspace.slots[*id].location() != location {
+                    if private_inputs[*id] || workspace.slots[*id].location() != location {
+                        // Preserve repeated argument identity for prepared consumers.
+                        if let Some(&(_, slot)) =
+                            staged_inputs.iter().find(|&&(source, _)| source == *id)
+                        {
+                            *id = slot;
+                            continue;
+                        }
                         let slot = workspace.slots.len();
                         workspace.slots.push(
                             plan::Slot::new(workspace.slots[*id].spec.clone(), false, location)
@@ -241,7 +252,18 @@ impl NativeEngine {
                     }));
             }
             let input_alignment = if prepared {
-                workspace.models[call.model].input_alignment()
+                if call.compiled && call.outputs.len() > 1 {
+                    for &id in &call.outputs {
+                        private_inputs[id] = true;
+                    }
+                }
+                // Warmup, defaults and forwarded inputs may have weaker alignment.
+                let alignment = workspace.models[call.model].input_alignment();
+                if call.compiled && alignment > 1 {
+                    0
+                } else {
+                    alignment
+                }
             } else {
                 // Dynamic calls borrow Session inputs on the execution device.
                 1
@@ -266,7 +288,8 @@ impl NativeEngine {
                     if workspace.input_positions[id].is_none() {
                         if input_alignment != 0 && !replay {
                             forwarded_inputs.push((position, id));
-                        } else if workspace.slots[id].location() == location {
+                        } else if !private_inputs[id] && workspace.slots[id].location() == location
+                        {
                             // These consumers require their original prepared
                             // address (replay or backend input isolation).
                             staged_inputs.push((id, id));
@@ -472,6 +495,7 @@ struct Workspace {
     // Keep invocation allocations alive until forwarded backend views are released,
     // including downstream failures and partially collected public results.
     allocated_outputs: HashMap<usize, Arc<Buffer>>,
+    staged_values: Vec<SharedTensor>,
     transfers: Transfers,
 }
 
@@ -562,13 +586,15 @@ impl Engine for NativeEngine {
         // Release invocation descriptors; replay retains only effective addresses.
         workspace.output_bindings.clear();
         workspace.forwarded_bindings.clear();
-        for model in &mut workspace.models {
-            model.release_outputs();
+        // Consumers may lend views of producer storage, including its shape.
+        let workspace = &mut *workspace;
+        for call in workspace.plan.calls.iter().rev() {
+            workspace.models[call.model].release_outputs();
         }
         workspace.allocated_outputs.clear();
+        workspace.staged_values.clear();
 
         // No dynamic value from a failed/previous call can feed a later call.
-        let workspace = &mut *workspace;
         for &id in &workspace.dynamic_slots {
             workspace.slots[id].clear_dynamic();
         }
@@ -669,6 +695,7 @@ impl Workspace {
                 *Self::forwarded_input(&self.slots, &self.forwarded_bindings, source)?.descriptor();
             if self.calls[index].input_alignment != 0
                 && self.calls[index].replay.is_none()
+                && self.forwarded_bindings.contains_key(&source)
                 && crate::engines::memory::dlpack::location(tensor.device)? == self.location
             {
                 // A supplied output can already be on the consumer's device,
@@ -807,8 +834,17 @@ impl Workspace {
         let model = call.model;
         let outputs = unsafe {
             self.models[model].run_dynamic(&inputs, &self.output_bindings, &mut self.transfers)
-        }?;
-        for (position, value) in outputs.into_iter().enumerate() {
+        };
+        // A forwarded output may alias a cross-device copy until release_outputs,
+        // including when this invocation fails during output processing.
+        if staged.iter().any(Option::is_some)
+            && !outputs.as_ref().is_ok_and(|values| {
+                values.iter().filter(|v| v.is_none()).count() == self.output_bindings.len()
+            })
+        {
+            self.staged_values.extend(staged.into_iter().flatten());
+        }
+        for (position, value) in outputs?.into_iter().enumerate() {
             let id = self.plan.calls[index].outputs[position];
             match value {
                 Some(value) => {

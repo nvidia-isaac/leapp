@@ -225,8 +225,55 @@ struct Backend {
     load: LoadBackend,
 }
 
+// Bundle::open verified this digest against the model. Only the digest can
+// select installed code, never a path or library name supplied by the bundle.
+fn compiled_digest(spec: &NodeSpec) -> Result<&str> {
+    let digest = spec.parameters.sha256sum.as_deref().unwrap_or_default();
+    ensure!(
+        digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit()),
+        "compiled backend requires a 64-digit hexadecimal sha256sum"
+    );
+    Ok(digest)
+}
+
+fn load_compiled(context: &LoadContext<'_>) -> Result<Box<dyn BackendPlugin>> {
+    let directory = crate::engines::native_backend_directory();
+    ensure!(
+        directory.is_absolute(),
+        "compiled backend requires an absolute installation directory"
+    );
+    let digest = compiled_digest(context.spec)?.to_ascii_lowercase();
+    let path = directory.join("compiled").join(format!("{digest}.so"));
+    let model = bridge::load_path(context, "compiled", &path)?;
+    // Both prepared slots and fresh results use the runtime allocator. Caller
+    // buffers have their own alignment checks at invocation.
+    let alignment = model.output_alignment();
+    for (position, (_, shape)) in context.spec.output_ports().enumerate() {
+        if shape.dims.contains(&0) || shape.max_shape().is_some_and(|dims| dims.contains(&0)) {
+            continue;
+        }
+        let location = model.output_location(position).unwrap_or(context.location);
+        let guaranteed = match location {
+            MemoryLocation::Cuda { .. } => 256,
+            MemoryLocation::Cpu | MemoryLocation::PinnedCpu => std::mem::align_of::<u64>(),
+        };
+        ensure!(
+            alignment.is_power_of_two() && alignment <= guaranteed,
+            "compiled output {position} requires alignment {alignment}, expected a power of two up to {guaranteed} bytes"
+        );
+    }
+    Ok(model)
+}
+
 // One registration entry per canonical bundle backend. Lookup is load-time only.
 const BACKENDS: &[Backend] = &[
+    Backend {
+        name: "compiled",
+        validate: |spec, _| compiled_digest(spec).map(|_| ()),
+        options: None,
+        replay: false,
+        load: load_compiled,
+    },
     Backend {
         name: "onnx",
         validate: |_, _| Ok(()),
