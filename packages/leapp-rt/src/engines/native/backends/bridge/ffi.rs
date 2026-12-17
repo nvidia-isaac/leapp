@@ -212,7 +212,14 @@ impl Library {
             // SAFETY: only registered trusted plugins are loaded. Check the stable
             // header before reading callbacks; retain the library through all handles.
             unsafe {
-                let library = libloading::Library::new(path)?;
+                // Resolve compiled kernels at load. Lazy binding can terminate
+                // the process on the first call to a missing dependency.
+                let library = if backend == "compiled" {
+                    use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
+                    Library::open(Some(path), RTLD_NOW | RTLD_LOCAL)?.into()
+                } else {
+                    libloading::Library::new(path)?
+                };
                 let symbol = format!("leapp_native_{backend}_v1\0");
                 let entry =
                     library.get::<unsafe extern "C" fn() -> *const Header>(symbol.as_bytes())?;

@@ -21,8 +21,8 @@ standard names. You can inspect bundles with custom backend names; the runtime
 checks whether it supports them when you open a session. See
 :doc:`../generated_configs` for details of the YAML format.
 
-Precompiled native models
--------------------------
+Compiled native models
+----------------------
 
 Use the native engine's ``compiled`` backend when you have a trusted C++
 implementation of a specific model. Keep the original artifact, ports and
@@ -45,8 +45,9 @@ the model file. It excludes the YAML, external weights and shared library.
 Use a self-contained model or independently verify any other dependencies.
 
 Install the plugin under an absolute, trusted native backend directory.
-For example, from a directory containing the original model and your
-trusted build output, run
+This example assumes a bundle with only compiled nodes. For mixed bundles,
+add the plugin to the existing installation. Setting ``LEAPP_NATIVE_BACKENDS``
+overrides automatic discovery for all native backends (see :doc:`installation`).
 
 .. code-block:: bash
 
@@ -56,9 +57,10 @@ trusted build output, run
 
 Opening the bundle verifies the model digest. Opening a native session
 requires that digest and loads ``compiled/<lowercase-digest>.so`` under the
-native backend directory. A missing or incompatible plugin fails session
-creation. There is no automatic compilation or fallback to the original
-backend. This backend accepts no node options or runtime CUDA graph replay.
+native backend directory. A missing plugin, unresolved symbol or
+incompatible plugin ABI prevents session creation. The runtime does not
+compile models or fall back to the original backend. Compiled nodes accept
+no node options or runtime CUDA graph replay.
 
 Treat plugins and their dependencies as executable code. Keep the installation
 directory separate from bundles and writable only by trusted operators.

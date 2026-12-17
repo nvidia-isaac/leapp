@@ -12,8 +12,10 @@ namespace lrt::native::detail {
 Error load(LoadBackend, const LoadArgs*, void**) noexcept;
 Api make_api(decltype(Api::load)) noexcept;
 
+// Keep the callback table local to this library. GCC can otherwise merge
+// template statics across plugins with identically named factories.
 template <LoadBackend Loader>
-const Api* export_backend() noexcept {
+static const Api* export_backend() noexcept {
   static const Api api =
       make_api([](const LoadArgs* args, void** value) noexcept {
         return load(Loader, args, value);

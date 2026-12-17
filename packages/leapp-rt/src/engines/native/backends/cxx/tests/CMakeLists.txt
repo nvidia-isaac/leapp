@@ -12,8 +12,8 @@ endif()
 add_library(leapp_plugin_fixture SHARED fixture.cc)
 target_link_libraries(leapp_plugin_fixture PRIVATE lrt::native_backend)
 target_compile_options(leapp_plugin_fixture PRIVATE -Wall -Wextra -Wpedantic -Werror)
+# Use SDK defaults to exercise symbol isolation across model libraries.
 set_target_properties(leapp_plugin_fixture PROPERTIES
-  CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins")
 
 add_executable(leapp_plugin_types types_test.cc)

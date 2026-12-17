@@ -220,28 +220,30 @@ fn compiled_backend_uses_verified_digest() {
     config["models"]["model"]["parameters"]["sha256sum"] = json!(hash.to_uppercase());
     let bundle = open(&config).unwrap();
     let root = PathBuf::from(env::var_os("LEAPP_NATIVE_BACKENDS").unwrap());
-    let library = PathBuf::from("compiled").join(format!("{hash}.so"));
-    let installed = root.join(&library);
-    // Even a working plugin next to the model must never be discovered.
-    let local = bundle_dir.path().join(library);
-    if let Some(directory) = plugins() {
-        fs::create_dir(local.parent().unwrap()).unwrap();
-        fs::copy(directory.join("libleapp_plugin_fixture.so"), &local).unwrap();
-    }
-    let error = load(&bundle).err().unwrap();
     if root.is_relative() {
+        let error = load(&bundle).err().unwrap();
         assert!(
             error.to_string().contains("absolute installation"),
             "{error}"
         );
         return;
     }
+    let library = PathBuf::from("compiled").join(format!("{hash}.so"));
+    let installed = root.join(&library);
+    // Even a working plugin next to the model must never be discovered.
+    let local = bundle_dir.path().join(library);
+    let fixture = plugins();
+    if let Some(directory) = &fixture {
+        fs::create_dir(local.parent().unwrap()).unwrap();
+        fs::copy(directory.join("libleapp_plugin_fixture.so"), &local).unwrap();
+    }
+    let error = load(&bundle).err().unwrap();
     assert!(
         error.to_string().contains(installed.to_str().unwrap()),
         "{error}"
     );
 
-    if plugins().is_none() {
+    if fixture.is_none() {
         return;
     }
     fs::create_dir_all(installed.parent().unwrap()).unwrap();
@@ -254,4 +256,46 @@ fn compiled_backend_uses_verified_digest() {
         outputs.get("model/y").unwrap().to_cpu_vec::<f32>().unwrap(),
         values
     );
+}
+
+#[test]
+fn compiled_factories_are_local_to_each_library() {
+    let Some(directory) = plugins() else { return };
+    let temp = tempfile::tempdir().unwrap();
+    let original = directory.join("libleapp_plugin_fixture.so");
+    let copy = temp.path().join("second.so");
+    std::fs::copy(&original, &copy).unwrap();
+    // Separate builds can use the same factory name and signature. Even two
+    // identical files must dispatch through their own loaded code.
+    let first = ffi::Library::open(&original, "compiled").unwrap();
+    let second = ffi::Library::open(&copy, "compiled").unwrap();
+    assert!(!std::ptr::fn_addr_eq(
+        first.api.load.unwrap(),
+        second.api.load.unwrap()
+    ));
+}
+
+#[test]
+fn compiled_library_rejects_unresolved_functions_at_open() {
+    if plugins().is_none() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("broken.c");
+    let library = temp.path().join("broken.so");
+    std::fs::write(
+        &source,
+        "extern void missing_kernel(void); void run(void) { missing_kernel(); }",
+    )
+    .unwrap();
+    assert!(std::process::Command::new("cc")
+        .args(["-shared", "-fPIC", "-Wl,-z,lazy"])
+        .arg(source)
+        .arg("-o")
+        .arg(&library)
+        .status()
+        .unwrap()
+        .success());
+    let error = ffi::Library::open(&library, "compiled").err().unwrap();
+    assert!(error.to_string().contains("missing_kernel"), "{error}");
 }
