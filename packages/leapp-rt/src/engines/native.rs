@@ -170,6 +170,7 @@ impl NativeEngine {
             output_bindings: Vec::with_capacity(binding_capacity),
             forwarded_bindings: HashMap::new(),
             allocated_outputs: HashMap::new(),
+            staged_values: Vec::new(),
             transfers: Transfers::new(location, options)
                 .map_err(|e| backends::error("prepare", e))?,
         };
@@ -472,6 +473,7 @@ struct Workspace {
     // Keep invocation allocations alive until forwarded backend views are released,
     // including downstream failures and partially collected public results.
     allocated_outputs: HashMap<usize, Arc<Buffer>>,
+    staged_values: Vec<SharedTensor>,
     transfers: Transfers,
 }
 
@@ -566,6 +568,7 @@ impl Engine for NativeEngine {
             model.release_outputs();
         }
         workspace.allocated_outputs.clear();
+        workspace.staged_values.clear();
 
         // No dynamic value from a failed/previous call can feed a later call.
         let workspace = &mut *workspace;
@@ -807,8 +810,11 @@ impl Workspace {
         let model = call.model;
         let outputs = unsafe {
             self.models[model].run_dynamic(&inputs, &self.output_bindings, &mut self.transfers)
-        }?;
-        for (position, value) in outputs.into_iter().enumerate() {
+        };
+        // A forwarded output may alias a cross-device copy until release_outputs,
+        // including when this invocation fails during output processing.
+        self.staged_values.extend(staged.into_iter().flatten());
+        for (position, value) in outputs?.into_iter().enumerate() {
             let id = self.plan.calls[index].outputs[position];
             match value {
                 Some(value) => {

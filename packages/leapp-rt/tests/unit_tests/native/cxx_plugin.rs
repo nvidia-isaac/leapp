@@ -256,6 +256,11 @@ fn compiled_backend_uses_verified_digest() {
         outputs.get("model/y").unwrap().to_cpu_vec::<f32>().unwrap(),
         values
     );
+
+    fs::copy(artifact, bundle_dir.path().join("aligned.bin")).unwrap();
+    config["models"]["model"]["parameters"]["model_path"] = json!("aligned.bin");
+    let error = load(&open(&config).unwrap()).err().unwrap();
+    assert!(error.to_string().contains("alignment 64"), "{error}");
 }
 
 #[test]

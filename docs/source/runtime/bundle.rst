@@ -39,6 +39,11 @@ with the SHA-256 of the original model file.
 Build the implementation separately against the matching runtime's
 ``lrt::native_backend`` CMake target. Export the factory with
 ``LEAPP_NATIVE_BACKEND(compiled, Load)`` from ``<leapp/native/export.h>``.
+Give the factory internal linkage (for example, ``static``) and hide model
+symbols so a globally loaded library cannot override them. Export only the
+SDK entry point. Use a power of two for output alignment, up to 8 bytes for
+host memory or 256 bytes for CUDA device memory.
+
 The plugin must validate the requested device and port names, types and
 shapes against its implementation before execution. The digest covers only
 the model file. It excludes the YAML, external weights and shared library.
