@@ -247,21 +247,22 @@ impl NativeEngine {
                 // Dynamic calls borrow Session inputs on the execution device.
                 1
             };
-            if input_alignment != 0 {
-                for route in &external_inputs {
-                    if route.boundary < workspace.plan.public_inputs {
-                        input_alignments[route.boundary] =
-                            input_alignments[route.boundary].max(input_alignment);
-                    }
+            // Only public inputs have caller alignment validation. Use the
+            // prepared slot for private defaults with stricter requirements.
+            external_inputs.retain(|route| {
+                let public = route.boundary < workspace.plan.public_inputs;
+                if input_alignment == 0 || (!public && input_alignment > 1) {
+                    workspace
+                        .staged_inputs
+                        .push((call.inputs[route.position], route.boundary));
+                    return false;
                 }
-            } else {
-                workspace.staged_inputs.extend(
-                    external_inputs
-                        .iter()
-                        .map(|route| (call.inputs[route.position], route.boundary)),
-                );
-                external_inputs.clear();
-            }
+                if public {
+                    input_alignments[route.boundary] =
+                        input_alignments[route.boundary].max(input_alignment);
+                }
+                true
+            });
             if prepared {
                 for (position, &id) in call.inputs.iter().enumerate() {
                     if workspace.input_positions[id].is_none() {
@@ -564,14 +565,15 @@ impl Engine for NativeEngine {
         // Release invocation descriptors; replay retains only effective addresses.
         workspace.output_bindings.clear();
         workspace.forwarded_bindings.clear();
-        for model in &mut workspace.models {
-            model.release_outputs();
+        // Consumers may lend views of producer storage, including its shape.
+        let workspace = &mut *workspace;
+        for call in workspace.plan.calls.iter().rev() {
+            workspace.models[call.model].release_outputs();
         }
         workspace.allocated_outputs.clear();
         workspace.staged_values.clear();
 
         // No dynamic value from a failed/previous call can feed a later call.
-        let workspace = &mut *workspace;
         for &id in &workspace.dynamic_slots {
             workspace.slots[id].clear_dynamic();
         }
@@ -813,7 +815,13 @@ impl Workspace {
         };
         // A forwarded output may alias a cross-device copy until release_outputs,
         // including when this invocation fails during output processing.
-        self.staged_values.extend(staged.into_iter().flatten());
+        if staged.iter().any(Option::is_some)
+            && !outputs.as_ref().is_ok_and(|values| {
+                values.iter().filter(|v| v.is_none()).count() == self.output_bindings.len()
+            })
+        {
+            self.staged_values.extend(staged.into_iter().flatten());
+        }
         for (position, value) in outputs?.into_iter().enumerate() {
             let id = self.plan.calls[index].outputs[position];
             match value {

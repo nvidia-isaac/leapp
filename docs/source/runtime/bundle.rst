@@ -41,8 +41,14 @@ Build the implementation separately against the matching runtime's
 ``LEAPP_NATIVE_BACKEND(compiled, Load)`` from ``<leapp/native/export.h>``.
 Give the factory internal linkage (for example, ``static``) and hide model
 symbols so a globally loaded library cannot override them. Export only the
-SDK entry point. Use a power of two for output alignment, up to 8 bytes for
-host memory or 256 bytes for CUDA device memory.
+SDK entry point from the model library itself. Do not link another model
+plugin as a dependency, since the system loader can resolve an absent
+entry point from a dependency.
+
+For nonempty outputs, use a power of two for alignment, up to 8 bytes for
+host memory or 256 bytes for CUDA device memory. Check the byte count before
+using an address or checking alignment. Empty tensors have no storage and
+can carry a non-null placeholder address.
 
 The plugin must validate the requested device and port names, types and
 shapes against its implementation before execution. The digest covers only
