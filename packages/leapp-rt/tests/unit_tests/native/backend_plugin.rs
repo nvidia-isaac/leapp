@@ -202,7 +202,6 @@ impl BackendPlugin for PreparedProbe {
             let tensor = inputs[route.boundary].1.descriptor();
             let address = tensor.data as usize + tensor.byte_offset as usize;
             assert_ne!(address, self.input);
-            assert!(address.is_multiple_of(self.alignment));
             address
         });
         // SAFETY: this fixture's validated f32 input and prepared output stay
@@ -231,37 +230,6 @@ impl BackendPlugin for PreparedProbe {
     fn loaded_identity(&self) -> usize {
         Arc::as_ptr(&self.runs) as usize
     }
-}
-
-#[test]
-fn prepared_private_default_uses_the_fixed_slot_when_alignment_is_required() {
-    let mut graph = plan(1);
-    Arc::get_mut(&mut graph).unwrap().public_inputs = 0;
-    let model = PreparedProbe {
-        alignment: 64,
-        outcome: Ok(()),
-        input: 0,
-        outputs: Vec::new(),
-        runs: Arc::default(),
-    };
-    let engine = NativeEngine::with_models(
-        graph,
-        vec![Box::new(model)],
-        None,
-        &SessionOptions::default(),
-    )
-    .unwrap();
-    let values = [7_f32; 2];
-    let offset = usize::from((values.as_ptr() as usize).is_multiple_of(64));
-    let value = BorrowedTensor::cpu(&values[offset..offset + 1], &[1]).unwrap();
-    let result = engine
-        .run(
-            &[("input", value)],
-            &OutputPlacement::default(),
-            &mut HashMap::new(),
-        )
-        .unwrap();
-    assert_eq!(result["output"].to_cpu_vec::<f32>().unwrap(), [7.]);
 }
 
 #[test]

@@ -248,7 +248,10 @@ fn load_compiled(context: &LoadContext<'_>) -> Result<Box<dyn BackendPlugin>> {
     // Both prepared slots and fresh results use the runtime allocator. Caller
     // buffers have their own alignment checks at invocation.
     let alignment = model.output_alignment();
-    for position in 0..context.spec.outputs.len() {
+    for (position, (_, shape)) in context.spec.output_ports().enumerate() {
+        if shape.dims.contains(&0) {
+            continue;
+        }
         let location = model.output_location(position).unwrap_or(context.location);
         let guaranteed = match location {
             MemoryLocation::Cuda { .. } => 256,

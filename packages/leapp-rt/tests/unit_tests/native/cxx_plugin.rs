@@ -257,10 +257,31 @@ fn compiled_backend_uses_verified_digest() {
         values
     );
 
+    // A prepared plugin can require stronger alignment for borrowed inputs
+    // than warmup or the caller provides. In that case keep its fixed slot.
+    fs::copy(&artifact, bundle_dir.path().join("strict.bin")).unwrap();
+    config["models"]["model"]["parameters"]["model_path"] = json!("strict.bin");
+    let mut strict = load(&open(&config).unwrap()).unwrap();
+    strict.warmup().unwrap();
+    let data = [1_f32, 2., 3.];
+    let offset = usize::from((data.as_ptr() as usize).is_multiple_of(64));
+    let slice = &data[offset..offset + 2];
+    let inputs = HashMap::from([("model/x", BorrowedTensor::cpu(slice, &[2]).unwrap())]);
+    let outputs = strict.run(&inputs).unwrap();
+    assert_eq!(
+        outputs.get("model/y").unwrap().to_cpu_vec::<f32>().unwrap(),
+        slice
+    );
+
     fs::copy(artifact, bundle_dir.path().join("aligned.bin")).unwrap();
     config["models"]["model"]["parameters"]["model_path"] = json!("aligned.bin");
     let error = load(&open(&config).unwrap()).err().unwrap();
     assert!(error.to_string().contains("alignment 64"), "{error}");
+
+    // An empty host output has no storage to align.
+    config["models"]["model"]["inputs"][0]["shape"] = json!([0]);
+    config["models"]["model"]["outputs"][0]["shape"] = json!([0]);
+    load(&open(&config).unwrap()).unwrap();
 }
 
 #[test]

@@ -177,7 +177,14 @@ impl BackendPlugin for Model {
 
     fn input_alignment(&self) -> usize {
         // SAFETY: live instance, queried only during initialization.
-        unsafe { (self.library.api.input_alignment.unwrap())(self.instance) }
+        let alignment = unsafe { (self.library.api.input_alignment.unwrap())(self.instance) };
+        // Warmup, defaults and forwarded inputs may have weaker alignment.
+        // Keep the prepared slots for compiled kernels that require more.
+        if self.library.compiled && alignment > 1 {
+            0
+        } else {
+            alignment
+        }
     }
 
     fn output_location(&self, position: usize) -> Option<MemoryLocation> {

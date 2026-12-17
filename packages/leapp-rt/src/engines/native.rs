@@ -247,22 +247,21 @@ impl NativeEngine {
                 // Dynamic calls borrow Session inputs on the execution device.
                 1
             };
-            // Only public inputs have caller alignment validation. Use the
-            // prepared slot for private defaults with stricter requirements.
-            external_inputs.retain(|route| {
-                let public = route.boundary < workspace.plan.public_inputs;
-                if input_alignment == 0 || (!public && input_alignment > 1) {
-                    workspace
-                        .staged_inputs
-                        .push((call.inputs[route.position], route.boundary));
-                    return false;
+            if input_alignment != 0 {
+                for route in &external_inputs {
+                    if route.boundary < workspace.plan.public_inputs {
+                        input_alignments[route.boundary] =
+                            input_alignments[route.boundary].max(input_alignment);
+                    }
                 }
-                if public {
-                    input_alignments[route.boundary] =
-                        input_alignments[route.boundary].max(input_alignment);
-                }
-                true
-            });
+            } else {
+                workspace.staged_inputs.extend(
+                    external_inputs
+                        .iter()
+                        .map(|route| (call.inputs[route.position], route.boundary)),
+                );
+                external_inputs.clear();
+            }
             if prepared {
                 for (position, &id) in call.inputs.iter().enumerate() {
                     if workspace.input_positions[id].is_none() {

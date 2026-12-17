@@ -33,12 +33,16 @@ class Plugin final : public native::BackendPlugin {
     return {};
   }
 
+  size_t input_alignment() const noexcept override {
+    return model_->mode.ends_with("strict.bin") ? 64 : 0;
+  }
+
   size_t output_alignment() const noexcept override {
     return model_->mode.ends_with("aligned.bin") ? 64 : 1;
   }
 
   bool can_prepare() const noexcept override {
-    return model_->mode == "prepared";
+    return model_->mode == "prepared" || input_alignment() != 0;
   }
 
   bool is_prepared() const noexcept override { return prepared_; }

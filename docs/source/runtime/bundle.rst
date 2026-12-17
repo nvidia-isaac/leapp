@@ -48,7 +48,10 @@ entry point from a dependency.
 For nonempty outputs, use a power of two for alignment, up to 8 bytes for
 host memory or 256 bytes for CUDA device memory. Check the byte count before
 using an address or checking alignment. Empty tensors have no storage and
-can carry a non-null placeholder address.
+can carry a non-null placeholder address. For prepared inputs, the runtime
+keeps the fixed bindings if the plugin requests more than one byte of
+alignment for borrowed inputs. This also covers warmup and inputs from
+other models.
 
 The plugin must validate the requested device and port names, types and
 shapes against its implementation before execution. The digest covers only

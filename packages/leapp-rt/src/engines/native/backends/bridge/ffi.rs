@@ -203,6 +203,7 @@ const ABI_VERSION: u32 = 1;
 
 pub(super) struct Library {
     pub api: Api,
+    pub compiled: bool,
     _library: libloading::Library,
 }
 
@@ -214,7 +215,8 @@ impl Library {
             unsafe {
                 // Resolve compiled kernels at load. Lazy binding can terminate
                 // the process on the first call to a missing dependency.
-                let library = if backend == "compiled" {
+                let compiled = backend == "compiled";
+                let library = if compiled {
                     use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
                     Library::open(Some(path), RTLD_NOW | RTLD_LOCAL)?.into()
                 } else {
@@ -240,6 +242,7 @@ impl Library {
                 api.validate()?;
                 Ok(Self {
                     api,
+                    compiled,
                     _library: library,
                 })
             }
