@@ -96,6 +96,9 @@ CARGO_BAZEL_REPIN=1 bazel build //:lrt //bindings/cxx:libleapp_rt.so
 bazel mod deps
 ```
 
+Crate-universe also hashes package metadata in Cargo manifests. Regenerate the
+Bazel lock after description, keyword, or category edits even when dependency
+versions are unchanged; review the lock delta and keep CI's frozen check enabled.
 `Cargo.lock` remains the source of truth and is not overwritten. Optional
 ONNX/CUDA targets are `//:native_onnx_test` and `//:memory_test`; pass fixture,
 library, and CUDA settings using `--test_env` with the environment below.
@@ -698,17 +701,36 @@ python packaging/build_sdist.py
 `build_sdist.py` uses Maturin to include the core and shared binding sources. It
 prunes the unrelated C++ workspace entries from the source archive's Cargo lock
 file without changing any retained dependency version. The resulting archive
-builds with `--locked`. The `runtime-release.yml` workflow handles published
-`runtime-vVERSION` releases. It checks the tag and versions, runs
-`cargo publish --dry-run`, and stages the CUDA 13 plugins into that archive
-before building one `cp311-abi3` manylinux_2_39 wheel per architecture.
+builds with `--locked`. The shared `runtime-build.yml` workflow checks the tag
+and versions, runs `cargo publish --dry-run`, and stages the CUDA 13 plugins
+into that archive before building one `cp311-abi3` manylinux_2_39 wheel per
+architecture. `runtime-release.yml` calls that builder for published
+`runtime-vVERSION` releases and attaches its validated artifacts.
 Both wheels build on GitHub-hosted runners without a GPU, so the release does
 not run the CUDA install check (`check_installation.py --cuda`); run it
 manually on x86-64 and aarch64 GPUs. Native x86-64 and aarch64 runners audit the
 stable ABI and install the same wheel on CPython 3.11–3.14. CPU DLPack tests
 must pass on all eight combinations before the release assets are uploaded.
-The exporter uses `publish.yml` for its `v*` and `release-v*` tags.
-Neither workflow uploads packages to a registry.
+The Python 3.12 legs also install the wheel's TorchScript/NativeRT extras and
+run CPU inference through its bundled plugins. Native Rust and installed C++
+consumers build on both architectures, and Bazel tests consume the exact archive
+that is attached. Assembly requires both wheels, the crate, the sdist and the
+Bazel archive; `SHA256SUMS` accompanies those five artifacts.
+The exporter uses `publish.yml` and the shared `exporter-build.yml` for its
+`v*` and `release-v*` tags. Neither release wrapper publishes to a registry.
+
+`release-rehearsal.yml` calls both shared builders before any PR touching runtime
+files merges into `main`, regardless of source branch or fork. Its path filter
+also covers shared native operator sources and runtime/release build inputs.
+Its required check is `Release rehearsal`; failed change detection or a failed,
+cancelled, skipped or missing required build fails that check. Unrelated PRs
+into `main` return success without running the expensive builders.
+The rehearsal uses temporary local runtime tags in isolated CI checkouts so
+the production provenance checks remain active; it never pushes those tags.
+Both builders have read-only repository permissions and only save workflow
+artifacts. Publication belongs exclusively to the release wrappers. The
+rehearsal does not contact Kitmaker or publish to crates.io or conda-forge;
+those external services remain separate release steps.
 
 This workflow produces the core crate, Python sdist and wheels, and the
 Bazel module source archive. Conda packages come from the conda-forge feedstock. `--auditwheel skip` is only for the local SDK

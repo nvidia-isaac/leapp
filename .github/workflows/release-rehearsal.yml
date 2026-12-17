@@ -1,0 +1,86 @@
+name: Release Rehearsal
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-rehearsal-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect release rehearsal changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      runtime: ${{ steps.changes.outputs.runtime }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: changes
+        with:
+          filters: |
+            runtime:
+              - 'packages/leapp-rt/**'
+              - 'leapp/leapp_graph/custom_operator_registry/tokenizer_operator/runtime/**'
+              - 'leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/**'
+              - 'scripts/leapp-build-runtime-backends'
+              - '.github/scripts/runtime-backends.sh'
+              - '.github/scripts/runtime-bazel.sh'
+              - '.github/scripts/runtime-tests.sh'
+              - '.github/scripts/install-runtime-tool.sh'
+              - '.github/scripts/runtime-release-tag.sh'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/runtime-release.yml'
+              - '.github/workflows/runtime-build.yml'
+              - '.github/workflows/exporter-build.yml'
+              - '.github/workflows/publish.yml'
+              - '.github/workflows/release-rehearsal.yml'
+              - 'LICENSE'
+
+  exporter:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
+    uses: ./.github/workflows/exporter-build.yml
+
+  runtime:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
+    uses: ./.github/workflows/runtime-build.yml
+    with:
+      rehearsal: true
+
+  required:
+    name: Release rehearsal
+    if: always()
+    needs: [changes, exporter, runtime]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every release build to succeed
+        env:
+          BUILD_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          results = json.loads(os.environ["BUILD_RESULTS"])
+          changes = results.get("changes", {})
+          required = changes.get("outputs", {}).get("runtime")
+          if changes.get("result") != "success" or required not in ("true", "false"):
+              raise SystemExit("Release rehearsal change detection did not succeed.")
+          if required == "true":
+              failed = {name: results.get(name, {}).get("result", "missing")
+                        for name in ("exporter", "runtime")
+                        if results.get(name, {}).get("result") != "success"}
+              if failed:
+                  raise SystemExit(f"Release rehearsal failed: {failed}")
+              print("All release artifacts built and validated; publication was skipped.")
+          else:
+              print("No runtime or release build inputs changed; release builds were skipped.")
+          PYTHON
