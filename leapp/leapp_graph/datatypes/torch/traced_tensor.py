@@ -200,11 +200,15 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         When not tracing, proxy can be None.
         """
         intermediate_name = self._name_from_proxy(proxy)
-        return TracedTensor(tensor, intermediate_name, self._context, proxy)
+        result = TracedTensor(tensor, intermediate_name, self._context, proxy)
+        result._data_dependent_shape = self._data_dependent_shape
+        return result
 
     def _new_alias(self, tensor: torch.Tensor) -> "TracedTensor":
         """Wrap an identical-layout alias over this stable FX tensor handle."""
-        return TracedTensor(tensor, self.name, self.context_obj, self.proxy)
+        result = TracedTensor(tensor, self.name, self.context_obj, self.proxy)
+        result._data_dependent_shape = self._data_dependent_shape
+        return result
 
     # =========================================================================
     # Static Methods
@@ -890,9 +894,6 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
     @classmethod
     @suppress_dynamic_shape_tracing
     def _traced_torch_function(cls, func, types, args, kwargs):
-        sizes = cls._traced_size_query(func, args, kwargs)
-        if sizes is not None:
-            return sizes
         args, kwargs = graph_sizes(args), graph_sizes(kwargs)
         result = cls._record_torch_function(func, types, args, kwargs)
         if cls._makes_data_dependent_shape(func, args, kwargs):
@@ -1118,40 +1119,6 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             return item
 
         TracedData._map_structure(result, mark)
-
-    @classmethod
-    def _traced_size_query(cls, func, args, kwargs):
-        """Answer ``shape``/``size()``/``numel()`` with traced sizes, else None."""
-        receiver = args[0] if args else kwargs.get("input")
-        if not isinstance(receiver, TracedTensor):
-            return None
-        if not receiver._data_dependent_shape or receiver.describes_replaced_graph():
-            return None
-        is_shape = getattr(func, "__self__", None) is torch._C.TensorBase.shape
-        is_numel = func in (torch._C.TensorBase.numel, torch.numel)
-        if not (is_shape or func is torch._C.TensorBase.size or is_numel):
-            return None
-        if not receiver.validate_status(args[1:], kwargs):
-            return None
-        if is_numel:
-            proxy = receiver._context.tracer.create_proxy(
-                "call_method", "numel", (receiver.proxy,), {}
-            )
-            return receiver._new_int(receiver.tensor.numel(), proxy)
-        dim = None if is_shape else (args[1] if len(args) > 1 else kwargs.get("dim"))
-        if dim is not None:
-            return receiver._traced_dim(dim)
-        return tuple(receiver._traced_dim(d) for d in range(receiver.tensor.dim()))
-
-    def _traced_dim(self, dim: int) -> TracedInt:
-        proxy = self._context.tracer.create_proxy(
-            "call_method", "size", (self.proxy, dim), {}
-        )
-        return self._new_int(self.tensor.shape[dim], proxy)
-
-    def _new_int(self, value: int, proxy: Proxy) -> TracedInt:
-        """Wrap an integer graph value read from this tensor in its node."""
-        return TracedInt(value, self._name_from_proxy(proxy), self._context, proxy)
 
     # =========================================================================
     # Attribute Access
