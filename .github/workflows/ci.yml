@@ -96,7 +96,7 @@ jobs:
             src/engines/native/backends/bridge/tensor_view.h
             src/engines/native/backends/torch/executor.{h,cc}
             src/engines/native/backends/torch/plugin.cc
-            src/engines/native/backends/tensorrt/plugin.cc
+            src/engines/native/backends/tensorrt/{plugin.cc,stream.h,stream_test.cc}
           )
           pixi run --locked clang-format --dry-run --Werror "${files[@]}"
           pixi run --locked cpplint --filter=-build/c++17 --root=src/engines/native/backends/include "${files[@]}"

@@ -145,6 +145,11 @@ cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::tensorrt
   engines::native::tests::tensorrt
 ```
 
+On a CUDA 13 GPU host, build the `tensorrt_stream_test` target in the
+TensorRT plugin build directory and run it there. It checks the private
+capture stream's green context identity, priority and nonblocking flag without
+an engine fixture. The TensorRT GPU job also runs it.
+
 The first command needs ONNX Runtime's CUDA and TensorRT providers. The native
 TensorRT tests also need the plugin installed under `LEAPP_NATIVE_BACKENDS`
 (see [Manual Build](../../docs/source/runtime/manual_build.rst)). Run the

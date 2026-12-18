@@ -19,6 +19,7 @@ find_library(TENSORRT_PLUGIN_LIBRARY nvinfer_plugin
   REQUIRED)
 add_subdirectory(../cxx native-backend-sdk)
 add_library(leapp_tensorrt_backend SHARED plugin.cc)
+target_include_directories(leapp_tensorrt_backend PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(leapp_tensorrt_backend PRIVATE
   lrt::native_backend CUDA::cudart "${TENSORRT_LIBRARY}" "${TENSORRT_PLUGIN_LIBRARY}")
 target_include_directories(leapp_tensorrt_backend SYSTEM PRIVATE "${TENSORRT_INCLUDE_DIR}")
@@ -29,3 +30,12 @@ set_target_properties(leapp_tensorrt_backend PROPERTIES
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
   BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN;$ORIGIN/lib")
 install(TARGETS leapp_tensorrt_backend LIBRARY DESTINATION tensorrt)
+
+# The identity test needs a CUDA 13 GPU host. Keep the driver dependency
+# out of plugin builds, including builds on GPU-less packaging runners.
+if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL 13 AND TARGET CUDA::cuda_driver)
+  add_executable(tensorrt_stream_test EXCLUDE_FROM_ALL stream_test.cc)
+  target_include_directories(tensorrt_stream_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+  target_link_libraries(tensorrt_stream_test PRIVATE
+    lrt::native_backend CUDA::cudart CUDA::cuda_driver)
+endif()

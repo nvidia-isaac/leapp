@@ -24,8 +24,8 @@ pub fn result_new() -> Box<ResultHandle> {
 }
 
 /// # Safety
-/// The caller retains the CUDA streams and their primary contexts through
-/// initialization and until the session and every peer are closed or dropped.
+/// The caller retains the CUDA streams, their primary contexts and any green
+/// contexts through initialization and until all sessions and peers close.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn session_open(
     bundle: &BundleHandle,

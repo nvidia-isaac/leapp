@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "leapp/native/export.h"
+#include "tensorrt/stream.h"
 
 namespace leapp_tensorrt {
 
@@ -54,13 +55,6 @@ constexpr size_t kAlignment = 256;
 
 [[noreturn]] void fail(ErrorCode code, const char* phase, std::string message) {
   throw native::BackendError({code, phase, std::move(message)});
-}
-
-void cuda(cudaError_t result, const char* what) {
-  if (result != cudaSuccess) {
-    fail(ErrorCode::kInternal, "cuda",
-         std::string(what) + ": " + cudaGetErrorString(result));
-  }
 }
 
 // TensorRT reports API failures through the logger on the calling thread. It
@@ -383,8 +377,7 @@ class Plugin final : public native::BackendPlugin {
       trt_fail("load", "create a TensorRT execution context");
     }
     if (!engine_->stream || engine_->replay) {
-      cuda(cudaStreamCreateWithFlags(&owned_stream_, cudaStreamNonBlocking),
-           "create TensorRT stream");
+      owned_stream_ = private_stream(engine_->stream);
     }
     stream_ = engine_->stream ? engine_->stream : owned_stream_;
     context_ = std::move(context);
