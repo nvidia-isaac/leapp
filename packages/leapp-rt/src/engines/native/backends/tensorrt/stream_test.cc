@@ -8,6 +8,28 @@
 #include <cuda_runtime_api.h>
 
 #include <stdexcept>
+#include <string_view>
+
+// Hide one optional driver symbol at a time without replacing the CUDA driver.
+static std::string_view missing;
+
+extern "C" decltype(cudaGetDriverEntryPointByVersion)
+    __real_cudaGetDriverEntryPointByVersion;
+
+extern "C" cudaError_t __wrap_cudaGetDriverEntryPointByVersion(
+    const char* name, void** address, unsigned version,
+    unsigned long long flags,  // NOLINT(runtime/int) CUDA ABI
+    cudaDriverEntryPointQueryResult* status) {
+  if (missing == name) {
+    *address = nullptr;
+    if (status) {
+      *status = cudaDriverEntryPointSymbolNotFound;
+    }
+    return cudaSuccess;
+  }
+  return __real_cudaGetDriverEntryPointByVersion(name, address, version, flags,
+                                                 status);
+}
 
 namespace {
 
@@ -59,6 +81,20 @@ int main() {
       cuGreenCtxStreamCreate(&caller, green, CU_STREAM_NON_BLOCKING, highest),
       "create green stream");
   check_stream(caller, green, highest);
+  missing = "cuStreamGetGreenCtx";
+  if (leapp_tensorrt::private_stream(caller)) {
+    throw std::runtime_error("capturing without knowing the green context");
+  }
+  check_stream(cudaStreamLegacy, nullptr, 0);
+  missing = "cuGreenCtxStreamCreate";
+  try {
+    leapp_tensorrt::private_stream(caller);
+    throw std::runtime_error("missing green stream creation was ignored");
+  } catch (const lrt::native::BackendError& error) {
+    if (error.status().code() != lrt::ErrorCode::kUnsupported) {
+      throw;
+    }
+  }
   cuda(cudaStreamDestroy(caller), "destroy green stream");
   driver_check(cuGreenCtxDestroy(green), "destroy green context");
 }

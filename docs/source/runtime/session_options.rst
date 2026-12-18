@@ -438,7 +438,11 @@ when replay is disabled.
   contexts. Build the engine with a profiling stream matching the target
   partition. Keep the original green context alive until the session and
   all peers close. A different context with identical resources cannot
-  replace it.
+  replace it. If the driver supports green contexts but the query API is
+  unavailable, the plugin runs eagerly on the supplied stream.
+  If a green context is detected but creating a matching stream is
+  unsupported, session creation fails. Disable replay for that node or
+  upgrade the plugin and driver.
 * **Session lifecycle:** ``new_session`` is unavailable when an ONNX node replays;
   open an independent session instead. Peers of sessions that replay only
   ``trt`` nodes capture their own graphs. ``reset`` restores feedback without

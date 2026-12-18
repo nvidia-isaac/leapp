@@ -438,7 +438,7 @@ class Plugin final : public native::BackendPlugin {
       targets.at(binding.position) = &binding.tensor.descriptor();
     }
     DeviceGuard guard(engine_->device);
-    if (engine_->replay) {
+    if (engine_->replay && owned_stream_) {
       replay(in, targets);
     } else {
       execute(in, targets, stream_);

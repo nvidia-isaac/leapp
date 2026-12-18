@@ -36,6 +36,8 @@ install(TARGETS leapp_tensorrt_backend LIBRARY DESTINATION tensorrt)
 if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL 13 AND TARGET CUDA::cuda_driver)
   add_executable(tensorrt_stream_test EXCLUDE_FROM_ALL stream_test.cc)
   target_include_directories(tensorrt_stream_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+  target_link_options(tensorrt_stream_test PRIVATE
+    "LINKER:--wrap=cudaGetDriverEntryPointByVersion")
   target_link_libraries(tensorrt_stream_test PRIVATE
     lrt::native_backend CUDA::cudart CUDA::cuda_driver)
 endif()

@@ -28,18 +28,16 @@ template <typename Function>
 Function driver_entry(const char* name, unsigned version) {
   void* address = nullptr;
 #if CUDART_VERSION >= 13000
-  cuda(cudaGetDriverEntryPointByVersion(name, &address, version,
-                                        cudaEnableDefault),
-       name);
+  auto result = cudaGetDriverEntryPointByVersion(name, &address, version,
+                                                 cudaEnableLegacyStream);
 #else
   (void)version;
-  cuda(cudaGetDriverEntryPoint(name, &address, cudaEnableDefault), name);
+  auto result = cudaGetDriverEntryPoint(name, &address, cudaEnableLegacyStream);
 #endif
-  if (!address) {
-    throw lrt::native::BackendError(
-        {lrt::ErrorCode::kUnsupported, "cuda",
-         std::string("CUDA driver does not provide ") + name});
+  if (result == cudaErrorNotSupported) {
+    return nullptr;
   }
+  cuda(result, name);
   return reinterpret_cast<Function>(address);
 }
 
@@ -51,42 +49,52 @@ inline void driver_check(CUresult result, const char* what) {
   }
 }
 
-inline CUgreenCtx green_context(cudaStream_t caller) {
-  int driver = 0;
-  cuda(cudaDriverGetVersion(&driver), "get CUDA driver version");
-  if (driver < 12040) {
-    return nullptr;
-  }
-  CUgreenCtx green = nullptr;
-  auto query = driver_entry<decltype(&cuStreamGetGreenCtx)>(
-      "cuStreamGetGreenCtx", 12040);
-  driver_check(query(caller, &green), "query TensorRT stream green context");
-  return green;
-}
 #endif
 
 // Called under the engine's DeviceGuard. A graph inherits its capture
-// stream's green context, even when launched on a different stream.
+// stream's green context. When we cannot identify that context, return null
+// to run eagerly on the caller's stream rather than guessing it is ordinary.
 inline cudaStream_t private_stream(cudaStream_t caller) {
   cudaStream_t stream = nullptr;
+  if (!caller || caller == cudaStreamLegacy) {
+    cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+         "create TensorRT stream");
+    return stream;
+  }
+
   int priority = 0;
-  if (caller && caller != cudaStreamLegacy) {
-    cuda(cudaStreamGetPriority(caller, &priority),
-         "get TensorRT stream priority");
+  cuda(cudaStreamGetPriority(caller, &priority),
+       "get TensorRT stream priority");
+  int driver = 0;
+  cuda(cudaDriverGetVersion(&driver), "get CUDA driver version");
+  if (driver >= 12040) {
 #if CUDART_VERSION >= 12040
-    if (auto green = green_context(caller); green != nullptr) {
+    // This two-argument query has a stable ABI since CUDA 12.4.
+    auto query = driver_entry<decltype(&cuStreamGetGreenCtx)>(
+        "cuStreamGetGreenCtx", 12040);
+    if (!query) {
+      return nullptr;
+    }
+    CUgreenCtx green = nullptr;
+    driver_check(query(caller, &green), "query TensorRT stream green context");
+    if (green) {
 #if CUDART_VERSION >= 13000
       auto create = driver_entry<decltype(&cuGreenCtxStreamCreate)>(
           "cuGreenCtxStreamCreate", 12050);
-      driver_check(create(&stream, green, CU_STREAM_NON_BLOCKING, priority),
-                   "create TensorRT green capture stream");
-      return stream;
-#else
+      if (create) {
+        driver_check(create(&stream, green, CU_STREAM_NON_BLOCKING, priority),
+                     "create TensorRT green capture stream");
+        return stream;
+      }
+#endif
       throw lrt::native::BackendError(
           {lrt::ErrorCode::kUnsupported, "cuda",
-           "TensorRT green context replay requires CUDA 13 or newer"});
-#endif
+           "TensorRT green context replay requires CUDA 13 or newer and "
+           "cuGreenCtxStreamCreate. Upgrade the plugin and driver or disable "
+           "cuda_graph_replay for this node."});
     }
+#else
+    return nullptr;
 #endif
   }
   cuda(cudaStreamCreateWithPriority(&stream, cudaStreamNonBlocking, priority),
