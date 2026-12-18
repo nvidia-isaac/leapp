@@ -12,13 +12,19 @@ These tests verify that:
 """
 
 import gc
+import subprocess
+import sys
+import textwrap
+import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 import weakref
 from unittest import mock
 import numpy as np
 import pytest
 import torch
 import warp as wp
+import leapp
 
 from leapp.leapp_graph.traced_node import TracedTensorNode
 from leapp.leapp_graph.datatypes import TracedTensor, TracedNpArray, TracedWpArray
@@ -607,6 +613,168 @@ class TestPatchingBehavior(unittest.TestCase):
     def tearDown(self):
         """Ensure patches are removed after each test."""
         _uninstall_patches()
+
+    def test_cross_thread_capture_rejects_and_preserves_owner_cleanup(self):
+        """Workers cannot silently lose view writes or tear down the owner's mode."""
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            leapp.start("threaded", save_path=directory)
+            try:
+                value, array = leapp.annotate.input_tensors(
+                    "node", {"value": torch.ones(2), "array": np.array([1.0, 2.0])}
+                )
+
+                def write():
+                    with torch.inference_mode():
+                        root = torch.zeros(4)
+                        view = root[1:3]
+                        view.copy_(value)
+                        return root
+
+                for name, operation in (
+                    (
+                        "input",
+                        lambda: leapp.annotate.input_tensors(
+                            "node", {"value": torch.ones(2)}
+                        ),
+                    ),
+                    (
+                        "output",
+                        lambda: leapp.annotate.output_tensors("node", {"y": value}),
+                    ),
+                    ("compute", lambda: value + 1),
+                    ("numpy_write", lambda: array.__setitem__(0, 99.0)),
+                    ("numpy_inplace", lambda: array.__iadd__(3.0)),
+                    ("view_write", write),
+                    ("stop", leapp.stop),
+                    ("compile", lambda: leapp.compile_graph(visualize=False)),
+                    ("start", lambda: leapp.start("other", save_path=directory)),
+                ):
+                    with (
+                        self.subTest(operation=name),
+                        self.assertRaisesRegex(RuntimeError, "same Python thread"),
+                    ):
+                        pool.submit(operation).result()
+                    self.assertTrue(ExportManager.is_interpret_graph_enabled())
+                    self.assertEqual(ExportManager().get_graph_name(), "threaded")
+                    np.testing.assert_array_equal(array.data, [1.0, 2.0])
+                leapp.annotate.output_tensors("node", {"y": value + 1})
+            finally:
+                leapp.stop()
+
+            def worker_session():
+                leapp.start("worker", save_path=directory)
+                try:
+                    x = leapp.annotate.input_tensors("node", {"x": torch.ones(2)})
+                    leapp.annotate.output_tensors("node", {"y": x + 1})
+                finally:
+                    leapp.stop()
+                self.assertIsNone(torch.overrides._get_current_function_mode())
+                return torch.tensor([torch.tensor(7)])
+
+            torch.testing.assert_close(
+                pool.submit(worker_session).result(), torch.tensor([7])
+            )
+        self.assertIsNone(torch.overrides._get_current_function_mode())
+
+    def test_stop_preserves_other_function_modes(self):
+        """Removing LEAPP's mode preserves observers entered before and after it."""
+
+        class Observer(torch.overrides.TorchFunctionMode):
+            def __torch_function__(self, func, types, args=(), kwargs=None):
+                return func(*args, **(kwargs or {}))
+
+        with tempfile.TemporaryDirectory() as directory, Observer() as outer:
+            leapp.start("modes", save_path=directory)
+            with Observer() as inner:
+                leapp.stop()
+                self.assertIs(torch.overrides._get_current_function_mode(), inner)
+            self.assertIs(torch.overrides._get_current_function_mode(), outer)
+        self.assertIsNone(torch.overrides._get_current_function_mode())
+
+    def test_indexing_backend_rejects_wrong_thread_teardown(self):
+        patcher = TorchPatchBackend()
+        patcher.install()
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                for operation in (patcher.install, patcher.uninstall):
+                    with self.assertRaisesRegex(RuntimeError, "same Python thread"):
+                        pool.submit(operation).result()
+                    self.assertTrue(patcher.installed)
+        finally:
+            patcher.uninstall()
+        self.assertIsNone(torch.overrides._get_current_function_mode())
+
+    def test_indexing_preserves_native_sequences_and_session_cleanup(self):
+        """A fresh process detects slot damage that restoring descriptors hides."""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                textwrap.dedent("""
+                import tempfile
+                from unittest import mock
+                import torch
+                import leapp
+                from leapp.leapp import _MANAGER
+                from leapp.leapp_graph.datatypes.torch.patching import _IndexingMode
+
+                original = torch.Tensor.__getitem__, torch.Tensor.__setitem__
+
+                def check():
+                    values = [torch.tensor(1), torch.tensor(-2)]
+                    torch.testing.assert_close(torch.tensor(values), torch.tensor([1, -2]))
+                    assert [int(value) for value in torch.arange(3)] == [0, 1, 2]
+                    assert (torch.Tensor.__getitem__, torch.Tensor.__setitem__) == original
+
+                check()
+                for interrupted in (False, True):
+                    with tempfile.TemporaryDirectory() as directory:
+                        try:
+                            leapp.start('slots', save_path=directory)
+                            try:
+                                check()
+                                if interrupted:
+                                    raise RuntimeError('capture interrupted')
+                            finally:
+                                leapp.stop()
+                        except RuntimeError as error:
+                            assert str(error) == 'capture interrupted'
+                        check()
+                        assert torch.overrides._get_current_function_mode() is None
+
+                        with mock.patch.object(_MANAGER.patcher.numpy, 'install',
+                                               side_effect=RuntimeError('install failed')):
+                            try:
+                                leapp.start('failed', save_path=directory)
+                            except RuntimeError as error:
+                                assert str(error) == 'install failed'
+                            else:
+                                raise AssertionError('installation should fail')
+                        check()
+                        assert not _MANAGER.is_interpret_graph_enabled()
+                        assert torch.overrides._get_current_function_mode() is None
+
+                        jit_enabled = bool(torch.jit._state._enabled)
+                        with mock.patch.object(_IndexingMode, '__enter__',
+                                               side_effect=RuntimeError('observer failed')):
+                            try:
+                                leapp.start('failed_observer', save_path=directory)
+                            except RuntimeError as error:
+                                assert str(error) == 'observer failed'
+                            else:
+                                raise AssertionError('observer installation should fail')
+                        check()
+                        assert bool(torch.jit._state._enabled) == jit_enabled
+                        assert torch.overrides._get_current_function_mode() is None
+            """),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_numpy_mask_assignment_is_session_scoped(self):
         """Strided NumPy masks retain graph values; inactive/native indices stay native."""

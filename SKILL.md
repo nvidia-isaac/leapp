@@ -101,6 +101,11 @@ for scale in (0.7, 1.5, 3.0):
 
 `max_cached_io=5` only sets cache capacity; **execute the annotated pipeline repeatedly on distinct inputs** to collect samples. A mock-input run or parity on the first captured input is insufficient. Preserve application weights, execution mode, state, and random seeds as appropriate. Never call `compile_graph()` before `stop()`. Restore session patches on errors; resolve active-wrapper errors before retrying in that process.
 
+Run `start()`, annotations, traced computation, and `stop()` in the same Python
+thread. Cross-thread capture raises `RuntimeError`; stop the session in its
+original thread to restore its hooks. A complete session may run in a worker
+thread, but concurrent capture sessions are unsupported.
+
 - Raw I/O uses a top-level **dict of named tensors or strings**. A single input returns its value, not a dict; multiple inputs return a tuple in dict insertion order. Always use these returned values for computation.
 - Nested dictionaries, lists, and tuples can remain nested within named values. Inspect generated flattened port names rather than guessing them or rewriting application containers.
 - `input_tensors("node", ...)` may be called at multiple sites while assembling that node's initial trace. One `output_tensors()` finalizes it. Later iterations re-enter the same stage to validate/cache I/O and detect feedback; they do not create additional graph nodes.

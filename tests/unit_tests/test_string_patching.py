@@ -5,11 +5,13 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 import json
 import re
 
 import pytest
 import torch
+import leapp
 
 from leapp import Axis, Kind, TensorSemantics, regex_sub_patch, string
 from leapp.leapp_graph.custom_operator_registry.tokenizer_operator import (
@@ -352,6 +354,52 @@ def test_tokenizer_capture_ignores_plain_calls_and_restores_hooks(
         assert observes(region, encoded["input_ids"])
         assert encoded["input_ids"].tolist() == expected
     assert type(tokenizer).__call__ is original
+
+
+def test_indexing_observer_preserves_stock_tokenizer_validation(tokenizer_factory):
+    """LEAPP's observer is accepted; application tokenizer code still rejects."""
+    tokenizer = tokenizer_factory()
+    patcher = TracingPatcher()
+    patcher.install()
+    try:
+        with capture(patcher, text="hello world") as (region, inputs, _):
+            encoded = tokenizer(inputs["text"], return_tensors="pt")
+            assert observes(region, encoded["input_ids"])
+
+        def foreign_tokenizer(receiver):
+            return {"input_ids": torch.ones(1, 1, dtype=torch.int64)}
+
+        with pytest.raises(
+            StringCaptureError, match="outside the Hugging Face fast path"
+        ):
+            call_stock(foreign_tokenizer, tokenizer, (), {})
+    finally:
+        patcher.uninstall()
+
+
+def test_worker_string_operations_reject_without_poisoning_capture(tmp_path):
+    leapp.start("threaded_strings", save_path=str(tmp_path))
+    try:
+        text, x = leapp.annotate.input_tensors(
+            "node", {"text": "Hello", "x": torch.ones(1)}
+        )
+        context = copy_context()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(lambda: "native".upper()).result() == "NATIVE"
+            for operation in (
+                lambda: text.lower(),
+                lambda: "-".join(["prefix", text]),
+                lambda: len(text),
+                lambda: text + "!",
+                lambda: context.run(text.lower),
+            ):
+                with pytest.raises(RuntimeError, match="same Python thread"):
+                    pool.submit(operation).result()
+                assert text.capture.error is None
+        assert text.lower().data == "hello"
+        leapp.annotate.output_tensors("node", {"result": x + 1})
+    finally:
+        leapp.stop()
 
 
 # Only code that runs during the call matters. Transformers 5 dropped

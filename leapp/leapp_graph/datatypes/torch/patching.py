@@ -6,10 +6,17 @@
 """Deferred patches for Torch conversions and indexing during LEAPP tracing."""
 
 import functools
+import threading
+from contextlib import ExitStack
 
 from ..primitives.traced_int import find_recording_int, graph_sizes
 
 import torch
+from torch.overrides import (
+    TorchFunctionMode,
+    _get_current_function_mode,
+    _pop_mode_temporarily,
+)
 
 from leapp.utils.dtype import dtype_to_name
 
@@ -19,6 +26,21 @@ from leapp.utils.shape_contracts import has_variable_inputs
 from leapp.utils.shape_values import suppress_dynamic_shape_tracing, trace_factory
 
 
+class _IndexingMode(TorchFunctionMode):
+    """Observe indexing without changing Tensor's CPython sequence slots."""
+
+    def __init__(self, getitem, setitem):
+        super().__init__()
+        self.owner_thread_id = threading.get_ident()
+        self.handlers = {
+            torch.Tensor.__getitem__: getitem,
+            torch.Tensor.__setitem__: setitem,
+        }
+
+    def __torch_function__(self, function, types, args=(), kwargs=None):
+        return self.handlers.get(function, function)(*args, **(kwargs or {}))
+
+
 class TorchPatchBackend:
     """Apply and restore Torch boundary patches for a tracing session."""
 
@@ -26,8 +48,6 @@ class TorchPatchBackend:
         (torch, "from_numpy"),
         (torch, "as_tensor"),
         (torch, "tensor"),
-        (torch.Tensor, "__setitem__"),
-        (torch.Tensor, "__getitem__"),
     ]
 
     # Called without a traced tensor, so ``__torch_function__`` never sees
@@ -47,6 +67,7 @@ class TorchPatchBackend:
     def __init__(self) -> None:
         self._patches = AttributePatchRegistry()
         self._installed = False
+        self._indexing = None
 
     @property
     def installed(self) -> bool:
@@ -54,16 +75,12 @@ class TorchPatchBackend:
 
     def install(self) -> None:
         if self._installed:
+            self._check_indexing_thread()
             return
         try:
             for module, name in self._FUNCTIONS:
                 original = getattr(module, name)
-                if name == "__getitem__":
-                    patched = self._create_getitem_patch(original)
-                elif name == "__setitem__":
-                    patched = self._create_setitem_patch(original)
-                else:
-                    patched = self._create_patch(original)
+                patched = self._create_patch(original)
                 self._patches.install(module, name, original, patched)
             for name in self._SHAPE_FUNCTIONS + self._VARIABLE_NODE_SHAPE_FUNCTIONS:
                 original = getattr(torch, name)
@@ -71,6 +88,12 @@ class TorchPatchBackend:
                     original, name in self._VARIABLE_NODE_SHAPE_FUNCTIONS
                 )
                 self._patches.install(torch, name, original, patched)
+            indexing = _IndexingMode(
+                self._create_getitem_patch(torch.Tensor.__getitem__),
+                self._create_setitem_patch(torch.Tensor.__setitem__),
+            )
+            indexing.__enter__()
+            self._indexing = indexing
             torch.jit._state.disable()
         except Exception:
             self._patches.restore()
@@ -80,9 +103,26 @@ class TorchPatchBackend:
     def uninstall(self) -> None:
         if not self._installed:
             return
-        self._patches.restore()
-        torch.jit._state.enable()
-        self._installed = False
+        self._check_indexing_thread()
+        try:
+            # Callers can enter their own observers after start(). Remove only
+            # ours, then restore every observer above it in its original order.
+            with ExitStack() as stack:
+                while _get_current_function_mode() is not self._indexing:
+                    stack.enter_context(_pop_mode_temporarily())
+                self._indexing.__exit__(None, None, None)
+        finally:
+            self._indexing = None
+            self._patches.restore()
+            torch.jit._state.enable()
+            self._installed = False
+
+    def _check_indexing_thread(self):
+        if self._indexing.owner_thread_id != threading.get_ident():
+            raise RuntimeError(
+                "Torch indexing capture must run in the same Python thread "
+                "as TorchPatchBackend.install()."
+            )
 
     @staticmethod
     def _create_getitem_patch(original_func):
