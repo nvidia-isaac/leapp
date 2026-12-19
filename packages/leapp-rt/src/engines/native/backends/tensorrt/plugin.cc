@@ -418,6 +418,23 @@ class Plugin final : public native::BackendPlugin {
   Status run(std::span<const native::NamedTensor> inputs,
              std::span<const native::InputRoute> routes,
              std::span<const native::OutputBinding> outputs) override {
+    return run_prepared(inputs, routes, outputs, true);
+  }
+
+  Status enqueue(std::span<const native::NamedTensor> inputs,
+                 std::span<const native::InputRoute> routes,
+                 std::span<const native::OutputBinding> outputs) override {
+    if (!engine_->stream) {
+      fail(ErrorCode::kInvalidArgument, "execute",
+           "unsynchronized execution requires a caller CUDA stream");
+    }
+    return run_prepared(inputs, routes, outputs, false);
+  }
+
+  Status run_prepared(std::span<const native::NamedTensor> inputs,
+                      std::span<const native::InputRoute> routes,
+                      std::span<const native::OutputBinding> outputs,
+                      bool synchronize) {
     std::vector<const DLTensor*> in;
     for (const auto& fixed : fixed_inputs_) {
       in.push_back(&fixed.tensor);
@@ -434,9 +451,9 @@ class Plugin final : public native::BackendPlugin {
     }
     DeviceGuard guard(engine_->device);
     if (engine_->replay && owned_stream_) {
-      replay(in, targets);
+      replay(in, targets, synchronize);
     } else {
-      execute(in, targets, stream_);
+      execute(in, targets, stream_, synchronize);
     }
     return {};
   }
@@ -488,7 +505,8 @@ class Plugin final : public native::BackendPlugin {
   }
 
   void execute(std::span<const DLTensor* const> inputs,
-               std::span<const DLTensor* const> targets, cudaStream_t stream) {
+               std::span<const DLTensor* const> targets, cudaStream_t stream,
+               bool synchronize = true) {
     release_outputs();
     try {
       bind_inputs(inputs, stream);
@@ -498,22 +516,31 @@ class Plugin final : public native::BackendPlugin {
       }
     } catch (...) {
       // A staging copy or partial enqueue can still be using borrowed buffers.
-      cudaStreamSynchronize(stream);
+      if (synchronize) {
+        cudaStreamSynchronize(stream);
+      }
       throw;
     }
-    cuda(cudaStreamSynchronize(stream), "synchronize TensorRT execution");
+    if (synchronize) {
+      cuda(cudaStreamSynchronize(stream), "synchronize TensorRT execution");
+    }
   }
 
   // The engine checks before each run that binding addresses are unchanged,
   // so the captured graph reads the current values of the same buffers.
   void replay(std::span<const DLTensor* const> inputs,
-              std::span<const DLTensor* const> targets) {
+              std::span<const DLTensor* const> targets, bool synchronize) {
     if (graph_) {
       const auto launched = cudaGraphLaunch(graph_, stream_);
-      const auto completed = cudaStreamSynchronize(stream_);
+      const auto completed =
+          synchronize ? cudaStreamSynchronize(stream_) : cudaSuccess;
       cuda(launched, "launch the TensorRT CUDA graph");
       cuda(completed, "synchronize TensorRT execution");
       return;
+    }
+    if (!synchronize) {
+      fail(ErrorCode::kInvalidArgument, "execute",
+           "warm up per-model replay with a synchronous Run first");
     }
     // The first enqueue after binding applies TensorRT's deferred shape and
     // address updates. Run it outside the capture; its results are this call's.

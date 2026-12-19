@@ -66,6 +66,12 @@ class Plugin final : public native::BackendPlugin {
     return {};
   }
 
+  lrt::Status enqueue(std::span<const native::NamedTensor>,
+                      std::span<const native::InputRoute>,
+                      std::span<const native::OutputBinding>) override {
+    return {lrt::ErrorCode::kUnsupported, "execute", "fixture enqueue"};
+  }
+
   lrt::Status run_dynamic(std::span<const native::BorrowedTensor> inputs,
                           std::span<const native::OutputBinding> outputs,
                           native::Transfers& transfers,

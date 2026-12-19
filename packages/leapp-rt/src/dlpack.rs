@@ -15,7 +15,8 @@
 //! This prevents a safe read from racing with a foreign writable consumer.
 //!
 //! BorrowedTensor retains immutable descriptor/storage borrows; OutputBuffer
-//! retains exclusive writable caller storage only until synchronous completion.
+//! borrows exclusive writable caller storage. With Session::enqueue_into the
+//! caller extends both storage guarantees through GPU completion.
 //! Neither wrapper transfers ownership. Raw constructors require the caller to
 //! guarantee pointer validity, allocation bounds, readiness, and storage lifetime.
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -145,8 +146,9 @@ pub struct BorrowedTensor<'a> {
 impl<'a> BorrowedTensor<'a> {
     /// # Safety
     /// All descriptor pointers must be valid for the declared sizes and lifetime.
-    /// Storage must be ready on every execution stream, readable on the declared
-    /// device, and unmodified for this borrow, including concurrent consumers.
+    /// Storage must be readable on the declared device and ready on every
+    /// execution stream. For enqueue_into, prior writes may be ordered on the
+    /// caller stream. No unordered writes are allowed through completion.
     pub unsafe fn new(descriptor: &'a DLTensor) -> Self {
         Self {
             descriptor: *descriptor,
@@ -157,8 +159,8 @@ impl<'a> BorrowedTensor<'a> {
         &self.descriptor
     }
 }
-/// An exclusive, caller-owned output allocation borrowed for synchronous inference.
-/// The runtime never owns or retains this storage after the call.
+/// An exclusive caller-owned output allocation. For enqueue_into, keep
+/// storage alive and exclusive until the stream finishes using it.
 pub struct OutputBuffer<'a> {
     descriptor: DLTensor,
     pub(crate) bytes: usize,
@@ -213,7 +215,7 @@ impl<'a> OutputBuffer<'a> {
         unsafe { BorrowedTensor::new(&self.descriptor) }
     }
 }
-// SAFETY: the exclusive borrow and synchronous completion also apply across threads.
+// SAFETY: the exclusive storage contract also applies across threads.
 unsafe impl Send for OutputBuffer<'_> {}
 // SAFETY: shared methods inspect only immutable metadata. Storage access requires
 // the exclusive run borrow or an explicit unsafe readiness contract.

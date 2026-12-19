@@ -60,11 +60,11 @@ struct LoadContext {
 /// Calls are exclusive but may run on different host threads (Send, not Sync).
 /// Share loaded models/weights; own bindings and execution contexts per
 /// instance. Inputs are read-only: isolate SDK mutation/retention inside the
-/// implementation. Complete all accesses to borrowed storage before returning,
-/// including errors and unwinding. Keep SDK libraries loaded through their
-/// final handle's lifetime. Destroy bindings before workspace buffers; failed
-/// preparation must be safe to destroy. The engine discards failed workspaces
-/// and never retries execution.
+/// implementation. Except for enqueue(), finish borrowed accesses before
+/// returning, including errors and unwinding. Keep SDK libraries loaded through
+/// their final handle's lifetime. Destroy bindings before workspace buffers;
+/// failed preparation must be safe to destroy. The engine discards failed
+/// workspaces and never retries execution.
 class BackendPlugin {
  public:
   /// @brief Release bindings and SDK handles before workspace buffers expire.
@@ -190,6 +190,17 @@ class BackendPlugin {
   virtual Status run_dynamic(std::span<const BorrowedTensor> inputs,
                              std::span<const OutputBinding> outputs,
                              Transfers& transfers, DynamicOutputs* result) = 0;
+
+  /// @brief Submit prepared work on the caller stream without a host wait.
+  /// As for run(), but all accesses must be ordered on the stream, including
+  /// on error. The caller retains the workspace and buffers until completion.
+  /// Never retain invocation metadata or lend temporary outputs.
+  virtual Status enqueue(std::span<const NamedTensor>,
+                         std::span<const InputRoute>,
+                         std::span<const OutputBinding>) {
+    return {ErrorCode::kUnsupported, "execute",
+            "backend requires synchronous execution"};
+  }
 };
 
 /// @brief Load a model once; peers share resources via

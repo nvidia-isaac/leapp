@@ -471,6 +471,7 @@ Initialization validates that the stream belongs to the selected device.
 
 Null and ``cudaStreamLegacy`` select the legacy default stream.
 ``cudaStreamPerThread`` is unsupported because sessions may move between threads.
-Inputs must already be ready and runs complete before return. Peers inherit
+By default inputs must be ready and runs complete before return. See
+:ref:`runtime-enqueue` for the native TensorRT exception. Peers inherit
 supplied streams and their ordering, which can limit overlap; backends may use
 auxiliary streams with synchronization.

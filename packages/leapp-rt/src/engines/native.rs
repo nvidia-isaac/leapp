@@ -467,7 +467,7 @@ struct Workspace {
     replay_calls: Vec<usize>,
     dynamic_slots: Vec<usize>,
     output_bindings: Vec<(usize, DLTensor)>,
-    // Completed output overrides borrowed only until this invocation finishes.
+    // Output overrides retained during dispatch, ordered on the caller stream for enqueue.
     forwarded_bindings: HashMap<usize, DLTensor>,
     // Keep invocation allocations alive until forwarded backend views are released,
     // including downstream failures and partially collected public results.
@@ -480,8 +480,8 @@ struct Workspace {
 // the caller's storage. All other workspace fields are independently Send.
 unsafe impl Send for Workspace {}
 
-// Dispatch uses a preselected function, with no mode flag in the loop.
-type Execute = fn(&mut Workspace, usize, &[(&str, BorrowedTensor<'_>)]) -> anyhow::Result<()>;
+// Routing is preselected. The caller chooses synchronization per invocation.
+type Execute = fn(&mut Workspace, usize, &[(&str, BorrowedTensor<'_>)], bool) -> anyhow::Result<()>;
 
 // Destination handling for completed overrides, resolved at session setup.
 enum OutputRoute {
@@ -533,6 +533,41 @@ impl Engine for NativeEngine {
         placement: &OutputPlacement,
         outputs: &mut HashMap<&str, OutputBuffer<'_>>,
     ) -> Result<IndexMap<String, SharedTensor>, RuntimeError> {
+        self.execute(inputs, placement, outputs, true)
+    }
+
+    unsafe fn enqueue(
+        &self,
+        inputs: &[(&str, BorrowedTensor<'_>)],
+        outputs: &mut HashMap<&str, OutputBuffer<'_>>,
+    ) -> Result<(), RuntimeError> {
+        self.execute(inputs, &OutputPlacement::default(), outputs, false)
+            .map(drop)
+    }
+
+    fn copy(
+        &self,
+        input: BorrowedTensor<'_>,
+        target: MemoryLocation,
+    ) -> Result<SharedTensor, RuntimeError> {
+        let mut workspace = self.workspace.lock().map_err(|_| {
+            RuntimeError::new("copy", anyhow::anyhow!("native workspace lock poisoned"))
+        })?;
+        workspace
+            .transfers
+            .copy(input, target)
+            .map_err(|e| backends::error("copy", e))
+    }
+}
+
+impl NativeEngine {
+    fn execute(
+        &self,
+        inputs: &[(&str, BorrowedTensor<'_>)],
+        placement: &OutputPlacement,
+        outputs: &mut HashMap<&str, OutputBuffer<'_>>,
+        synchronize: bool,
+    ) -> Result<IndexMap<String, SharedTensor>, RuntimeError> {
         let mut workspace = self.workspace.lock().map_err(|_| {
             RuntimeError::new(
                 "execute",
@@ -558,8 +593,9 @@ impl Engine for NativeEngine {
             .map_err(|_| {
                 RuntimeError::new("execute", anyhow::anyhow!("native model lock poisoned"))
             })?;
-        let result = workspace.run(inputs, placement, outputs);
-        // Release invocation descriptors; replay retains only effective addresses.
+        let result = workspace.run(inputs, placement, outputs, synchronize);
+        // Enqueue retains only data addresses. No temporary outputs are
+        // permitted on that path, and the caller keeps the workspace alive.
         workspace.output_bindings.clear();
         workspace.forwarded_bindings.clear();
         for model in &mut workspace.models {
@@ -574,20 +610,6 @@ impl Engine for NativeEngine {
         }
 
         result.map_err(|e| backends::error("execute", e))
-    }
-
-    fn copy(
-        &self,
-        input: BorrowedTensor<'_>,
-        target: MemoryLocation,
-    ) -> Result<SharedTensor, RuntimeError> {
-        let mut workspace = self.workspace.lock().map_err(|_| {
-            RuntimeError::new("copy", anyhow::anyhow!("native workspace lock poisoned"))
-        })?;
-        workspace
-            .transfers
-            .copy(input, target)
-            .map_err(|e| backends::error("copy", e))
     }
 }
 
@@ -640,6 +662,7 @@ impl Workspace {
         &mut self,
         index: usize,
         inputs: &[(&str, BorrowedTensor<'_>)],
+        synchronize: bool,
     ) -> anyhow::Result<()> {
         let outputs = self
             .output_bindings
@@ -652,7 +675,7 @@ impl Workspace {
             Self::run_prepared_staged
         };
         self.calls[index].execute = execute;
-        execute(self, index, inputs)
+        execute(self, index, inputs, synchronize)
     }
 
     /// Refresh private consumer slots only for calls selected during preparation.
@@ -660,6 +683,7 @@ impl Workspace {
         &mut self,
         index: usize,
         inputs: &[(&str, BorrowedTensor<'_>)],
+        synchronize: bool,
     ) -> anyhow::Result<()> {
         for &(source, slot) in &self.calls[index].staged_inputs {
             if source == slot && !self.forwarded_bindings.contains_key(&source) {
@@ -675,6 +699,7 @@ impl Workspace {
                 // even when its producer's normal output location differs.
                 continue;
             }
+            ensure!(synchronize, "staging requires synchronization");
             let target = &mut self.slots[slot];
             let fixed = target.fixed.as_ref().unwrap();
             if tensor.data == fixed.view().descriptor().data && tensor.byte_offset == 0 {
@@ -687,13 +712,14 @@ impl Workspace {
                 target.assign_validated(BorrowedTensor::new(&tensor), len, &mut self.transfers)?;
             }
         }
-        self.run_prepared(index, inputs)
+        self.run_prepared(index, inputs, synchronize)
     }
 
     fn run_prepared(
         &mut self,
         index: usize,
         inputs: &[(&str, BorrowedTensor<'_>)],
+        synchronize: bool,
     ) -> anyhow::Result<()> {
         let call = &self.calls[index];
         // Most fixed calls retain their existing wrappers. Extend invocation
@@ -713,9 +739,14 @@ impl Workspace {
             .peekable();
         let model = &mut self.models[self.plan.calls[index].model];
         if forwarded.peek().is_none() {
-            // SAFETY: invocation owners and validated destinations remain alive.
+            // SAFETY: session and caller retain storage until stream completion.
             unsafe {
-                model.run(inputs, &call.external_inputs, &self.output_bindings)?;
+                model.run(
+                    inputs,
+                    &call.external_inputs,
+                    &self.output_bindings,
+                    synchronize,
+                )?;
             }
         } else {
             let mut values = inputs.to_vec();
@@ -734,9 +765,9 @@ impl Workspace {
                 // SAFETY: producer owners and metadata live through this graph.
                 values.push(("", unsafe { BorrowedTensor::new(tensor) }));
             }
-            // SAFETY: completed forwarded views have the prepared port layouts.
+            // SAFETY: forwarded views have prepared layouts and are ordered on the same stream.
             unsafe {
-                model.run(&values, &routes, &self.output_bindings)?;
+                model.run(&values, &routes, &self.output_bindings, synchronize)?;
             }
         }
         // None means run wrote the prepared destination.
@@ -768,7 +799,9 @@ impl Workspace {
         &mut self,
         index: usize,
         inputs: &[(&str, BorrowedTensor<'_>)],
+        synchronize: bool,
     ) -> anyhow::Result<()> {
+        ensure!(synchronize, "dynamic execution requires synchronization");
         let call = &self.plan.calls[index];
         let staged = call
             .inputs
@@ -843,7 +876,12 @@ impl Workspace {
         inputs: &[(&str, BorrowedTensor<'_>)],
         placement: &OutputPlacement,
         buffers: &mut HashMap<&str, OutputBuffer<'_>>,
+        synchronize: bool,
     ) -> anyhow::Result<IndexMap<String, SharedTensor>> {
+        ensure!(
+            synchronize || self.staged_inputs.is_empty(),
+            "input staging requires synchronization"
+        );
         // Refresh existing slots for fixed feedback and backends that disable
         // borrowing. Session keeps committed values, so a failed invocation is
         // restored from those values before the next attempt, including reset.
@@ -897,14 +935,14 @@ impl Workspace {
                     }
                 }
             }
-            (self.calls[index].execute)(self, index, inputs).with_context(|| {
+            (self.calls[index].execute)(self, index, inputs, synchronize).with_context(|| {
                 if self.calls[index].replay.is_some() {
                     // A failed capture may retain partial provider state. Never retry it.
                     self.calls[index].replay_failed = true;
                 }
                 format!("execute node {}", self.plan.calls[index].name)
             })?;
-            // Forward completed overrides to downstream consumers.
+            // Forward overrides to downstream consumers in execution order.
             for binding in &self.output_bindings {
                 match self.calls[index].output_routes[binding.0] {
                     OutputRoute::Terminal => {}
