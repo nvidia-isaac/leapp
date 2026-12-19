@@ -191,7 +191,8 @@ struct Access {
   }
 };
 
-Error load(LoadBackend loader, const LoadArgs* args, void** output) noexcept {
+template <typename Loader>
+Error load_impl(Loader loader, const LoadArgs* args, void** output) noexcept {
   return invoke([&] {
     const auto in = ports(args->inputs, args->input_count);
     const auto out = ports(args->outputs, args->output_count);
@@ -222,6 +223,19 @@ Error load(LoadBackend loader, const LoadArgs* args, void** output) noexcept {
     *output = plugin.release();
     return Status{};
   });
+}
+
+Error load(LoadBackend loader, const LoadArgs* args, void** output) noexcept {
+  return load_impl(loader, args, output);
+}
+
+Error load_bytes(LoadBytes loader, const LoadArgs* args, const uint8_t* bytes,
+                 size_t size, void** output) noexcept {
+  return load_impl(
+      [&](const LoadContext& context, std::unique_ptr<BackendPlugin>* plugin) {
+        return loader(context, {bytes, size}, plugin);
+      },
+      args, output);
 }
 
 Api make_api(decltype(Api::load) loader) noexcept {

@@ -290,6 +290,7 @@ impl Model {
             options,
             replay,
             cache_directory,
+            ..
         } = *context;
         let mut onnx = NodeOptions::parse(options.unwrap_or(&HashMap::new()))?;
         // The TensorRT provider applies only to CUDA execution.

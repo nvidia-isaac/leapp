@@ -11,8 +11,14 @@ Bundle inspection can be used on its own, without creating a session.
 
 Opening still validates graph ports and connections, referenced artifacts,
 optional SHA-256 hashes, and initial-value files, which can involve reading those
-files. Keep model and initial-value files available until session construction
-finishes; the bundle does not retain their bytes for later execution.
+files. Keep model files, external weights and initial-value files available
+and unchanged until session construction finishes. The bundle does not retain
+their bytes for later execution.
+
+The native TensorRT backend also checks the declared digest of the bytes it
+passes to TensorRT when the plugin supports loading from memory. ONNX Runtime
+loads by path so it can resolve external weights relative to the model. The
+model digest covers only the primary file.
 
 The runtime first looks for model files relative to the YAML file. If a file
 is missing there, it tries the model path as written, resolving relative paths

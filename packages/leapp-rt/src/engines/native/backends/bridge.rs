@@ -44,6 +44,7 @@ impl Model {
     fn load_library(context: &LoadContext<'_>, library: ffi::Library) -> Result<Self> {
         let LoadContext {
             spec,
+            artifact_source,
             location,
             stream,
             options,
@@ -95,7 +96,14 @@ impl Model {
         // SAFETY: metadata is borrowed for this call. Drop releases a partially
         // published instance before its still-loaded library.
         unsafe {
-            (value.library.api.load.unwrap())(&args, &mut value.instance).check()?;
+            match (artifact_source, value.library.load_bytes) {
+                (super::ArtifactSource::Bytes, Some(load)) => {
+                    let bytes = super::artifact::read(&spec.parameters)?;
+                    load(&args, bytes.ptr.as_ptr(), bytes.len, &mut value.instance).check()?;
+                }
+                // Older plugins only support the original path loader.
+                _ => (value.library.api.load.unwrap())(&args, &mut value.instance).check()?,
+            }
         }
         ffi::nonnull(value.instance)?;
         ensure!(!value.is_prepared(), "loaded backend must start unprepared");

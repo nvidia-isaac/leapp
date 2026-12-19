@@ -18,6 +18,7 @@
 //! TorchScript and NativeRT share torch/plugin.cc; adjacent executor files own
 //! their SDK execution resources.
 
+mod artifact;
 mod bridge;
 pub(in crate::engines) mod onnx;
 
@@ -181,10 +182,11 @@ pub(super) trait BackendPlugin: Send {
     }
 }
 
-/// Arguments for loading one node, borrowed for the load call. The C++
-/// `LoadContext` mirrors this struct.
+/// Arguments borrowed for one load. The host selects the entry point from
+/// `artifact_source`. The C++ `LoadContext` mirrors the other fields.
 pub(super) struct LoadContext<'a> {
     pub spec: &'a NodeSpec,
+    artifact_source: ArtifactSource,
     pub location: MemoryLocation,
     /// Caller-owned CUDA stream, or `None` for internal streams.
     pub stream: Option<crate::CudaStream>,
@@ -214,8 +216,17 @@ struct NodeOptions {
     inherits: fn(&str, &HashMap<String, String>) -> bool,
 }
 
+/// Only self-contained models can be loaded from borrowed bytes. Path loaders
+/// retain the model directory for resolving external weights.
+#[derive(Clone, Copy)]
+enum ArtifactSource {
+    Path,
+    Bytes,
+}
+
 struct Backend {
     name: &'static str,
+    artifact_source: fn(&NodeSpec) -> ArtifactSource,
     validate: fn(&NodeSpec, MemoryLocation) -> Result<()>,
     /// `None` registers a backend that accepts no node options and takes no
     /// `SessionOptions::options` keys.
@@ -229,6 +240,8 @@ struct Backend {
 const BACKENDS: &[Backend] = &[
     Backend {
         name: "onnx",
+        // External initializer paths live inside the ONNX model, not the YAML.
+        artifact_source: |_| ArtifactSource::Path,
         validate: |_, _| Ok(()),
         options: Some(NodeOptions {
             validate: onnx::validate_options,
@@ -239,6 +252,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         name: "jit",
+        artifact_source: |_| ArtifactSource::Path,
         validate: |_, _| Ok(()),
         options: None,
         replay: false,
@@ -246,6 +260,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         name: "pt2",
+        artifact_source: |_| ArtifactSource::Path,
         validate: |_, _| Ok(()),
         options: None,
         replay: false,
@@ -253,6 +268,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         name: "trt",
+        artifact_source: |_| ArtifactSource::Bytes,
         validate: |_, location| {
             anyhow::ensure!(
                 matches!(location, MemoryLocation::Cuda { .. }),
@@ -384,6 +400,7 @@ pub(super) fn load(
     (backend.validate)(spec, location)?;
     (backend.load)(&LoadContext {
         spec,
+        artifact_source: (backend.artifact_source)(spec),
         location,
         stream,
         options,

@@ -201,7 +201,12 @@ api! {
 /// packages/leapp-rt/AGENTS.md before bumping either.
 const ABI_VERSION: u32 = 1;
 
+// Optional entry point alongside the unchanged v1 API table.
+type LoadBytes =
+    unsafe extern "C" fn(*const LoadArgs, *const u8, usize, *mut *mut c_void) -> Failure;
+
 pub(super) struct Library {
+    pub load_bytes: Option<LoadBytes>,
     pub api: Api,
     _library: libloading::Library,
 }
@@ -231,8 +236,11 @@ impl Library {
                 );
                 let api = *descriptor.cast::<Api>();
                 api.validate()?;
+                let symbol = format!("leapp_native_{backend}_load_bytes_v1\0");
+                let load_bytes = library.get::<LoadBytes>(symbol.as_bytes()).ok().map(|f| *f);
                 Ok(Self {
                     api,
+                    load_bytes,
                     _library: library,
                 })
             }
