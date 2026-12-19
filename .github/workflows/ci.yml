@@ -478,6 +478,7 @@ jobs:
             torch-index: cu128
             cuda-version: "12.8.1"
             warp-extra: warp-cu12
+            ort-gpu: "onnxruntime-gpu[cuda,cudnn]>=1.20.0,<1.27"
             executorch-extra: ""
             tensorrt-package: ""
           # Python 3.15 is blocked by ONNX Runtime wheel availability.
@@ -487,6 +488,7 @@ jobs:
             torch-index: cu132
             cuda-version: "13.2.1"
             warp-extra: warp-cu13
+            ort-gpu: "onnxruntime-gpu[cuda,cudnn]>=1.27.0"
             executorch-extra: ",executorch"
             # Builds TensorRT engines in the ExecuTorch tests.
             tensorrt-package: "torch_tensorrt[executorch]==2.15.0"
@@ -529,13 +531,25 @@ jobs:
           python -m pip install "${{ matrix.tensorrt-package }}"
           "torch==${{ matrix.torch-version }}"
 
-      - name: Select CUDA ONNX Runtime
-        # The base CPU dependency and Warp's GPU extra share the onnxruntime module.
-        # Install the resolved GPU wheel last so pip's order cannot hide CUDA support.
+      - name: Validate Warp export and replay with the default CPU ONNX Runtime
         run: |
-          ort_gpu_version=$(python -c "from importlib.metadata import version; print(version('onnxruntime-gpu'))")
+          python - <<'PY'
+          from importlib.metadata import packages_distributions
+          import onnxruntime as ort
+          assert packages_distributions()["onnxruntime"] == ["onnxruntime"]
+          assert "CPUExecutionProvider" in ort.get_available_providers()
+          PY
+          export LEAPP_OPERATOR_BUILD_DIR="$GITHUB_WORKSPACE/build/cpu-ort-operators"
+          leapp-build-operators warp
+          python -m pytest \
+            tests/functional_tests/test_warp_tracing.py::TestWarpOp::test_warp_write_to_plain_torch_alias_is_traced \
+            'tests/functional_tests/test_dynamic_shapes.py::test_exported_models_accept_different_input_shapes[cuda-onnx-dynamo]'
+
+      - name: Switch to CUDA ONNX Runtime for the full suite
+        # The two wheels share files. Rebuild the operators below against the new headers.
+        run: |
           python -m pip uninstall -y onnxruntime
-          python -m pip install --force-reinstall --no-deps "onnxruntime-gpu==$ort_gpu_version"
+          python -m pip install "${{ matrix.ort-gpu }}" "torch==${{ matrix.torch-version }}"
           python -c "import onnxruntime as ort; print(ort.__version__, ort.get_available_providers()); assert 'CUDAExecutionProvider' in ort.get_available_providers()"
 
       - name: Install Rust

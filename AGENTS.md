@@ -260,6 +260,11 @@ When upgrading Ruff, update the dependency and `required-version` in
 `pyproject.toml`, the install pin in `.github/workflows/ci.yml`, and `uv.lock`
 together.
 
+The exporter and both Warp extras install CPU `onnxruntime`. CI checks Warp
+replay with this installation, then replaces the CPU wheel with
+`onnxruntime-gpu` for CUDA provider tests. Keep the wheels separate and
+build the operators against the corresponding headers in each step.
+
 ### Native operator builds
 
 Pip distributions ship the native sources under each

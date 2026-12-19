@@ -246,9 +246,6 @@ def test_exported_models_accept_different_input_shapes(
     transposed, since ExecuTorch reads inputs in the exported layout.
     """
 
-    if device == "cuda" and backend.startswith("onnx"):
-        assert "CUDAExecutionProvider" in ort.get_available_providers()
-
     def reshape_tokens(x):
         return (x * 2).reshape(2, x.shape[1] // 2, 2)
 
@@ -284,7 +281,9 @@ def test_exported_models_accept_different_input_shapes(
     if backend.startswith("onnx"):
         providers = manager.nodes["pairs"].model._session.get_providers()
         expected_provider = (
-            "CUDAExecutionProvider" if device == "cuda" else "CPUExecutionProvider"
+            "CUDAExecutionProvider"
+            if "CUDAExecutionProvider" in ort.get_available_providers()
+            else "CPUExecutionProvider"
         )
         assert providers[0] == expected_provider
 
