@@ -13,7 +13,6 @@ import torch
 from leapp.utils.logging import _get_logger
 from .._attribute_patching import AttributePatchRegistry
 from ..traced_data import TracedData
-from .aten_adapter import _failed_numpy_capture
 from .traced_np_array import TracedNpArray, _torch_dtype_for
 
 
@@ -37,13 +36,7 @@ def _nested_array(original, data, args, kwargs):
             f"NumPy {original.__name__}: unsupported constructor dtype {result.dtype}"
         )
         _get_logger().error(message)
-        proxy = tracer.create_proxy(
-            "call_function",
-            _failed_numpy_capture,
-            (message, *(x.proxy for x in active)),
-            {},
-        )
-        proxy.node.meta["leapp_capture_error"] = message
+        proxy = source.create_failed_proxy(message, *(x.proxy for x in active))
     else:
 
         def stack(value):
@@ -55,7 +48,7 @@ def _nested_array(original, data, args, kwargs):
             if isinstance(value, TracedData) and value.is_tracing:
                 return tracer.create_proxy(
                     "call_method", "to", (value.proxy,), {"dtype": dtype}
-                ), value.data.ndim
+                ), value.native.ndim
             value = TracedData.unwrap_traced_data(value)
             constant = torch.from_numpy(np.array(value, dtype=result.dtype, copy=True))
             return constant, constant.ndim

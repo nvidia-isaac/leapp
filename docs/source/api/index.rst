@@ -480,6 +480,8 @@ Annotations
   (``"exported-program"``), or ``"executorch"`` (``"pte"``). Variants include
   ``"jit-script"``, ``"jit-trace"``, ``"onnx-dynamo"``, and
   ``"onnx-torchscript"``. See :doc:`/guides/export`.
+  The TorchScript backends (``"jit"``, ``"jit-script"`` and ``"jit-trace"``)
+  are deprecated.
 * ``backend_params`` supplies backend-specific options.
 * Prunes unused inputs, returns unwrapped output values, and ends tracing for
   that node's current capture.

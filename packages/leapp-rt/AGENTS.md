@@ -84,6 +84,9 @@ runtime build files, run `bazel test //... --test_output=errors` here and
 `bash .github/scripts/runtime-bazel.sh` from the repository root (requires
 Bazel and Buildifier). The latter runs the `tests/bazel` downstream smoke tests
 against a source archive, including a plugin built with its own STL ABI.
+Consumers link `@leapp_rt//:runtime`; `@leapp_rt//:runtime_shared_library`
+must expose exactly `libleapp_rt.so` for packaging, which the smoke tests check
+by staging it with Skylib's `copy_file`.
 Keep the `cxx.rs` Bazel module version aligned with the Cargo `cxx` pin.
 
 After changing Cargo dependencies, regenerate and review the Bazel lockfiles:
@@ -141,6 +144,11 @@ cargo test --locked --lib -- --ignored --test-threads=1 engines::triton::tests::
 cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::tensorrt \
   engines::native::tests::tensorrt
 ```
+
+On a CUDA 13 GPU host, build the `tensorrt_stream_test` target in the
+TensorRT plugin build directory and run it there. It checks the private
+capture stream's green context identity, priority and nonblocking flag without
+an engine fixture. The TensorRT GPU job also runs it.
 
 The first command needs ONNX Runtime's CUDA and TensorRT providers. The native
 TensorRT tests also need the plugin installed under `LEAPP_NATIVE_BACKENDS`
@@ -256,6 +264,11 @@ allowed and capture their own graphs. Native caller-owned
 outputs can bind directly; Triton copies ensemble results into supplied buffers
 and still requires intermediate output storage. Peers have independent feedback
 and workspaces but can share mutable model state; guard Torch and Warp execution.
+
+For self-contained TensorRT bundles with a SHA-256 digest on every plan,
+check the bytes at session open. Test both native plugin interfaces and
+Triton. Verify each plan before deserialization, including on independent
+reopens. Keep inspection-time checks for mixed bundles and possible sidecars.
 
 Set loader overrides before process startup. `TRITON_ROOT` and `CUDA_ROOT`
 select explicit installations; otherwise lookup uses the system loader followed
@@ -377,6 +390,12 @@ implement its `BackendPlugin` trait; C++ implementations derive from
 The header and module comments describe required methods, registration, ABI,
 ownership, and threading. Use `torch/plugin.cc` and its adjacent executor files
 as the shared TorchScript/NativeRT implementation example.
+
+Select `ArtifactSource::Path` for formats that resolve external files. For a
+self-contained model, the registry can request `ArtifactSource::Bytes`. C++
+plugins opt in with `LEAPP_NATIVE_BACKEND_BYTES(name, loader)` alongside the
+required path loader. Consume the borrowed bytes synchronously. The optional
+symbol leaves the v1 table unchanged and older plugins use the path loader.
 
 Every `BackendPlugin` method and loader argument has a C++ counterpart in
 `BackendPlugin` or `LoadContext`; change both in one commit with `detail/abi.h`,
@@ -639,8 +658,7 @@ sources or generated bridge headers. Python tests cover the shared lifecycle too
 
 ## Runtime distribution and backend environments
 
-Consumer installation is in Sphinx, written as if the release is already
-public. The first release is being prepared, but nothing has been uploaded yet:
+Consumer installation is in Sphinx.
 
 - **PyPI and crates.io:** `leapp-rt` is reserved on both. Release wheels, the
   sdist and the crate come from `runtime-release.yml` (below).
@@ -665,15 +683,12 @@ public. The first release is being prepared, but nothing has been uploaded yet:
   leave `packages/leapp-rt`, so the registry `source.json` must use the
   `leapp_rt-bazel-VERSION.tar.gz` release asset, not the GitHub tag archive with
   `strip_prefix`. `runtime-bazel.sh` tests the same archive.
-- **Backend wheels:** built by `package-wheels` in this repository. They
-  contain only the plugins LEAPP compiles and never copy third-party binaries:
-  the extras require PyPI's `onnxruntime`/`onnxruntime-gpu`, `torch`,
+- **Backend wheels:** release wheels include the plugins LEAPP compiles.
+  For local builds, `package-wheels` builds standalone plugin wheels.
+  The extras require PyPI's `onnxruntime`/`onnxruntime-gpu`, `torch`,
   `nvidia-cuda-runtime` and NVIDIA's `tensorrt-cu13-libs`. The Linux x86-64
   ORT GPU wheels tested here include the TensorRT provider and require
   TensorRT 10 libraries for it. The engine extra supplies TensorRT 11.
-
-Until the uploads happen, test with local artifacts: the local channel and
-wheelhouse below, or the feedstock's `output/` channel.
 
 Supported targets are CUDA 13 on `linux-64` and `linux-aarch64` (ARM servers
 and Jetson with JetPack 7), plus CPU-only ONNX. The native ORT provider helper
@@ -701,16 +716,18 @@ prunes the unrelated C++ workspace entries from the source archive's Cargo lock
 file without changing any retained dependency version. The resulting archive
 builds with `--locked`. The `runtime-release.yml` workflow handles published
 `runtime-vVERSION` releases. It checks the tag and versions, runs
-`cargo publish --dry-run`, and builds one `cp311-abi3` manylinux_2_28 wheel per
-architecture from that archive. Native x86-64 and aarch64 runners audit the
+`cargo publish --dry-run`, and stages the CUDA 13 plugins into that archive
+before building one `cp311-abi3` manylinux_2_39 wheel per architecture.
+Both wheels build on GitHub-hosted runners without a GPU, so the release does
+not run the CUDA install check (`check_installation.py --cuda`); run it
+manually on x86-64 and aarch64 GPUs. Native x86-64 and aarch64 runners audit the
 stable ABI and install the same wheel on CPython 3.11–3.14. CPU DLPack tests
 must pass on all eight combinations before the release assets are uploaded.
 The exporter uses `publish.yml` for its `v*` and `release-v*` tags.
 Neither workflow uploads packages to a registry.
 
 This workflow produces the core crate, Python sdist and wheels, and the
-Bazel module source archive. Backend wheels come from `package-wheels`, and
-conda packages come from the conda-forge feedstock. `--auditwheel skip` is only for the local SDK
+Bazel module source archive. Conda packages come from the conda-forge feedstock. `--auditwheel skip` is only for the local SDK
 producer's Conda packages.
 
 `check_release.py` checks versions and the core crate's contents. The crate keeps
@@ -738,13 +755,13 @@ the workspace's locked crates and vendored schema/header; they do not imply
 that every listed dependency is linked into every wheel.
 
 CI and each release-wheel job run `auditwheel show` and check the wheel archive
-and ELF imports. Only the LEAPP extension and system-library imports are allowed;
-backend SDK binaries fail the check. The complete reports are retained as
-`runtime-wheel-audit*` workflow artifacts. To audit a local wheel:
+and ELF imports. The core extension can import only system libraries.
+Release wheels also include the expected LEAPP plugins. The complete reports are retained as
+`runtime-wheel-audit*` workflow artifacts. To audit a release wheel:
 
 ```sh
 python -m pip install auditwheel==6.8.2
-python packaging/check_release.py --wheel target/wheels/*.whl
+python packaging/check_release.py --bundled --wheel target/wheels/*.whl
 ```
 
 The runtime version is independent of the exporter version. Keep the runtime's
@@ -853,8 +870,11 @@ beside the engines, because the extra accepts any newer TensorRT 11. The RUNPATH
 those directories; packaging fails on a library no PyPI package provides. glibc,
 `libstdc++` and `libgcc_s` come from the system. The builder checks their
 required symbol versions against auditwheel's architecture-specific policy.
-Both Torch wheels include PyTorch and LLVM-derived C++ header notices.
-NativeRT also requires its adapter, implementation library and notices for
+LEAPP-built wheels, bundled plugins and Conda packages declare `Apache-2.0`;
+third-party code compiled into them is covered by shipped notice files, not by
+the license expression. Packages that redistribute vendor libraries declare
+`LicenseRef-Vendor-Notices`. Both Torch wheels include PyTorch and LLVM-derived
+C++ header notices. NativeRT also requires its adapter, implementation library and notices for
 nlohmann/json, fmt and concurrentqueue from the matching source or SDK. ONNX has
 no wheel: its extras require `onnxruntime` or `onnxruntime-gpu` directly.
 
@@ -881,6 +901,12 @@ skips missing files from Python 3.12), sizes and the library hash. It accepts
 an intact package, and with both installed only an intact CUDA build; otherwise
 it names the problem and the pip commands that keep one. It also reports a
 CPU-only `torch` for Torch bundles when a Torch plugin is installed.
+Release wheels bundle every plugin regardless of extras, so each plugin
+manifest records the requirements `wheels.provider()` emitted, and discovery
+checks the installed versions before loading a plugin, naming the extra to
+install. Until one plugin's requirements are met, discovery leaves
+`LEAPP_NATIVE_BACKENDS` unset so the core keeps its `$CONDA_PREFIX` and
+`/opt/leapp-rt/backends` defaults.
 
 pypi.org hosts only a build stub for `tensorrt-cu13-libs` that fetches the wheel
 from `https://pypi.nvidia.com`, so `--only-binary` installs need that index.
@@ -890,8 +916,9 @@ The core wheel includes the manual ONNX TensorRT helper. Triton and Warp use Pix
 pixi run build-runtime --output target/pip-sdk --glibc 2.39 \
   --backends torchscript nativert --cuda --sdk-origin "$SDK_ORIGIN"
 pixi run package-wheels --input target/pip-sdk
-python -m pip install --find-links=target/pip-sdk/backend-wheels \
-  'leapp-rt[torchscript,nativert]'
+python -m pip wheel --no-deps --wheel-dir target/wheels ./bindings/python
+python -m pip install target/wheels/leapp_rt-*.whl \
+  target/pip-sdk/backend-wheels/leapp_rt_{torchscript,nativert}_cuda13-*.whl
 ```
 
 Supply `TORCH_ROOT` and matching `PYTORCH_SOURCE` as required by the producer,
@@ -906,26 +933,24 @@ archive hash, with several separated by `;`. CI computes it in
 Backend wheels normally require the clean matching `runtime-vVERSION` source.
 For a development build from another revision, add `--allow-unreleased` to
 `package-wheels`, build the core wheel from the same checkout, and install that
-wheel with its extras:
+wheel with the standalone plugin:
 
 ```sh
-python -m pip install --find-links=target/pip-sdk/backend-wheels \
-  './target/wheels/leapp_rt-0.1.0-cp311-abi3-linux_x86_64.whl[torchscript]'
+python -m pip install target/wheels/leapp_rt-*.whl \
+  target/pip-sdk/backend-wheels/leapp_rt_torchscript_cuda13-*.whl
 ```
 
 Use the wheel filename for your architecture. `--allow-unreleased` does not
 publish. All plugin wheels must come from one producer build; SDK changes need
 a new backend release, not mixed builds under one distribution version.
 
-Extras use CUDA 13 and pin LEAPP's plugin wheels to the core version.
-`wheels.py` names them after the SDK's CUDA major version, so build them with a
-CUDA 13 SDK; the extras only reference `*-cuda13` wheels. They share
-`_leapp_rt_backends`. Neither Pixi activation nor `LD_LIBRARY_PATH` is needed.
+The extras use CUDA 13. Standalone plugin wheels pin the core version and
+share `_leapp_rt_backends`. Release wheels use `_leapp_rt_bundled_backends`.
+Neither Pixi activation nor `LD_LIBRARY_PATH` is needed.
 
 The platform tag is `manylinux_<glibc>_<arch>`. It describes the Linux ABI.
 Jetson support also depends on the vendor SDK. The published TensorRT 11.5
-wheel targets servers, and Jetson builds use the JetPack-supported SDK. Core wheels
-retain their existing manylinux baseline and contain no backend libraries.
+wheel targets servers, and Jetson builds use the JetPack-supported SDK.
 
 ### Build a local channel
 

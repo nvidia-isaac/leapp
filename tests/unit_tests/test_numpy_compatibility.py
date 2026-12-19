@@ -292,7 +292,7 @@ def test_nested_numpy_constructor(constructor, case, numpy_constructor_patch):
     ctx = TracedTensorNode("nested_constructor")
     tx, ty = ctx.create_input(x.copy(), "x"), ctx.create_input(y.copy(), "y")
     result = operation(tx, ty)
-    np.testing.assert_array_equal(result.data, operation(x, y))
+    np.testing.assert_array_equal(result.native, operation(x, y))
     assert result.dtype == operation(x, y).dtype
     result += 1
     ctx.compile_trace({"x": tx, "y": ty, "constructed": result})

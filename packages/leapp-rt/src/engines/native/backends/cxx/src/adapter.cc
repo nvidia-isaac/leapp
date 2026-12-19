@@ -191,7 +191,8 @@ struct Access {
   }
 };
 
-Error load(LoadBackend loader, const LoadArgs* args, void** output) noexcept {
+template <typename Loader>
+Error load_impl(Loader loader, const LoadArgs* args, void** output) noexcept {
   return invoke([&] {
     const auto in = ports(args->inputs, args->input_count);
     const auto out = ports(args->outputs, args->output_count);
@@ -221,6 +222,36 @@ Error load(LoadBackend loader, const LoadArgs* args, void** output) noexcept {
     }
     *output = plugin.release();
     return Status{};
+  });
+}
+
+Error load(LoadBackend loader, const LoadArgs* args, void** output) noexcept {
+  return load_impl(loader, args, output);
+}
+
+Error load_bytes(LoadBytes loader, const LoadArgs* args, const uint8_t* bytes,
+                 size_t size, void** output) noexcept {
+  return load_impl(
+      [&](const LoadContext& context, std::unique_ptr<BackendPlugin>* plugin) {
+        return loader(context, {bytes, size}, plugin);
+      },
+      args, output);
+}
+
+template <auto Method>
+Error run(void* value, const NamedTensor* in, size_t in_count,
+          const InputRoute* routes, size_t route_count,
+          const OutputBinding* out, size_t out_count) noexcept {
+  return invoke([&] {
+    std::vector<::lrt::native::NamedTensor> input;
+    input.reserve(in_count);
+    for (size_t i = 0; i < in_count; ++i) {
+      input.push_back(
+          {{in[i].name, in[i].name_size}, BorrowedTensor(in[i].tensor)});
+    }
+    const auto output = bindings(out, out_count);
+    return (static_cast<BackendPlugin*>(value)->*Method)(
+        input, {routes, route_count}, output);
   });
 }
 
@@ -278,21 +309,7 @@ Api make_api(decltype(Api::load) loader) noexcept {
           return status;
         });
       },
-      [](void* value, const NamedTensor* in, size_t in_count,
-         const InputRoute* routes, size_t route_count, const OutputBinding* out,
-         size_t out_count) noexcept {
-        return invoke([&] {
-          std::vector<::lrt::native::NamedTensor> input;
-          input.reserve(in_count);
-          for (size_t i = 0; i < in_count; ++i) {
-            input.push_back(
-                {{in[i].name, in[i].name_size}, BorrowedTensor(in[i].tensor)});
-          }
-          const auto output = bindings(out, out_count);
-          return static_cast<BackendPlugin*>(value)->run(
-              input, {routes, route_count}, output);
-        });
-      },
+      run<&BackendPlugin::run>,
       [](void* value, const DLTensor* in, size_t in_count,
          const OutputBinding* out, size_t out_count, const Host* host,
          void** output) noexcept {
@@ -345,7 +362,8 @@ Api make_api(decltype(Api::load) loader) noexcept {
           *output = *device;
         }
         return device.has_value();
-      }};
+      },
+      run<&BackendPlugin::enqueue>};
 }
 
 }  // namespace detail

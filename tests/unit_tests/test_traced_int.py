@@ -43,10 +43,10 @@ class TestTracedIntType(unittest.TestCase):
         self.assertIs(n.context_obj, ctx)
         self.assertTrue(n.is_tracing)
 
-    def test_data_and_tensor_views(self):
+    def test_native_and_tensor_views(self):
         _, n = _traced_count()
-        self.assertIs(type(n.data), int)
-        self.assertEqual(n.data, 2)
+        self.assertIs(type(n.native), int)
+        self.assertEqual(n.native, 2)
         self.assertEqual(n.tensor.dtype, torch.int64)
         self.assertEqual(n.tensor.item(), 2)
         self.assertEqual(n.get_dtype_name(), "int64")

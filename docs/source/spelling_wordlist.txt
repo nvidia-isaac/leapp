@@ -291,6 +291,7 @@ functionalizes
 TopK
 Bazel
 Bzlmod
+Skylib
 booleans
 deleter
 dereferenced
@@ -322,3 +323,7 @@ functionalization
 writeback
 warmup
 tokenization
+executables
+unsynchronized
+instantiation
+preflight

@@ -216,7 +216,7 @@ class TestAnnotateMethod(LEAPPFunctionalTestBase):
         expected = torch.tensor([3, 4, 5]) * 2 + 10
         self.assertTrue(
             torch.equal(
-                outputA.data if hasattr(outputA, "data") else outputA, expected
+                outputA.native if hasattr(outputA, "native") else outputA, expected
             ),
             f"got {outputA} but expected {expected}",
         )

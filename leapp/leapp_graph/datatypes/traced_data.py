@@ -21,6 +21,11 @@ import torch
 import numpy as np
 
 
+def _failed_capture(message, *inputs):
+    """Dependency marker; required failures are rejected before graph export."""
+    raise NotImplementedError(message)
+
+
 class TracedData(ABC):
     """Abstract base class for traced data types.
 
@@ -155,8 +160,11 @@ class TracedData(ABC):
 
     @property
     @abstractmethod
-    def data(self) -> Any:
-        """Get the underlying data."""
+    def native(self) -> Any:
+        """Return the underlying native value without LEAPP tracing.
+
+        Tensor and array values share storage with this carrier.
+        """
         pass
 
     def get_dtype_name(self) -> str:
@@ -165,7 +173,15 @@ class TracedData(ABC):
         Delegates to the backend dtype-codec registry, so each backend's
         mapping lives with that backend rather than in leapp core.
         """
-        return dtype_to_name(self.data.dtype)
+        return dtype_to_name(self.native.dtype)
+
+    def create_failed_proxy(self, message, *inputs) -> Proxy:
+        """Retain a capture failure until the output dependency walk."""
+        proxy = self._context.tracer.create_proxy(
+            "call_function", _failed_capture, (message, *inputs), {}
+        )
+        proxy.node.meta["leapp_capture_error"] = message
+        return proxy
 
     # =========================================================================
     # Abstract Methods - Must be implemented by child classes
@@ -244,7 +260,7 @@ class TracedData(ABC):
         """
         return TracedData._map_structure(
             obj,
-            lambda item: item.data if isinstance(item, TracedData) else item,
+            lambda item: item.native if isinstance(item, TracedData) else item,
         )
 
     @staticmethod
@@ -453,7 +469,7 @@ class TracedData(ABC):
                 f"  3. Break the trace: call output_tensors() before the conditional,\n"
                 f"     then start a new input_tensors() after it"
             )
-        return bool(self.data)
+        return bool(self.native)
 
     def __str__(self) -> str:
         """String representation."""

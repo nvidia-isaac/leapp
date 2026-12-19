@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import tempfile
+import tomllib
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from auditwheel.architecture import Architecture
@@ -28,10 +29,11 @@ import lief
 from packaging.requirements import Requirement
 
 from build import ROOT, digest
-from payloads import DRIVER, SYSTEM, component_license, elf, relocate, torch_notices
+from payloads import DRIVER, SYSTEM, elf, relocate, torch_notices
 from sdk import inspect_sdk, verify_binary
 
 NAMESPACE = "_leapp_rt_backends"
+BUNDLED_NAMESPACE = "_leapp_rt_bundled_backends"
 # Backends with a LEAPP plugin. ONNX needs none: the core loads ONNX Runtime
 # from the onnxruntime or onnxruntime-gpu package that its extras install.
 PLUGINS = {
@@ -86,7 +88,7 @@ def payload(stage, backend):
     return files
 
 
-def link(source, target, own, versions, backend, policies, glibc):
+def link(source, target, own, versions, backend, policies, glibc, namespace):
     """Requirements, provider libraries and RUNPATH for one LEAPP binary."""
     binary = lief.ELF.parse(str(source))
     if binary is None:
@@ -105,7 +107,7 @@ def link(source, target, own, versions, backend, policies, glibc):
             f"{source.name}: C++ runtime symbols {names} exceed the manylinux {glibc} baseline"
         )
     # Directories are relative to site-packages, where pip installs every wheel.
-    origin = f"{NAMESPACE}/{target.parent}"
+    origin = f"{namespace}/{target.parent}"
     requirements = set()
     external = {}
     directories = [origin]
@@ -113,7 +115,7 @@ def link(source, target, own, versions, backend, policies, glibc):
         if SYSTEM.match(library) or DRIVER.match(library) or CXX_RUNTIME.match(library):
             continue
         if library in own:
-            found = (None, f"{NAMESPACE}/{own[library].parent}")
+            found = (None, f"{namespace}/{own[library].parent}")
         else:
             found = provider(library, versions, backend)
         if found is None:
@@ -136,8 +138,8 @@ def link(source, target, own, versions, backend, policies, glibc):
     return requirements, external, runpath
 
 
-def build_wheels(work, output, allow_unreleased=False):
-    """Write one wheel per backend plugin, requiring PyPI's third-party packages."""
+def build_wheels(work, output, allow_unreleased=False, wheel_source=None):
+    """Package the plugins independently or stage them for the release wheel."""
     info = json.loads((work / "build.json").read_text())
     sdk = json.loads((work / "sdk.json").read_text())
     if (
@@ -186,6 +188,9 @@ def build_wheels(work, output, allow_unreleased=False):
         ),
     }
     build = f"h{hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]}_0"
+    if wheel_source is not None:
+        stage_for_maturin(wheel_source, info, build, payloads, sdk, versions)
+        return
     # The wheel tag describes the host ABI. Vendor SDK support is platform-specific.
     architecture = {"linux-64": "x86_64", "linux-aarch64": "aarch64"}[info["platform"]]
     tag = f"py3-none-manylinux_{info['glibc'].replace('.', '_')}_{architecture}"
@@ -213,13 +218,10 @@ def build_wheels(work, output, allow_unreleased=False):
     return report
 
 
-def write_wheel(backend, output, info, build, files, sdk, versions, tag):
-    """Write one backend's wheel into output; return its name and report entry."""
+def stage_plugin(backend, root, info, build, files, sdk, versions):
+    """Relocate a backend and generate its discovery manifest."""
     cuda = versions.get("cuda", "").split(".")[0]
     name = f"leapp-rt-{backend}-cuda{cuda}"
-    normalized = name.replace("-", "_")
-    dist = f"{normalized}-{info['version']}.dist-info"
-    wheel = output / f"{normalized}-{info['version']}-{tag}.whl"
     own = {source.name: target for source, target in files}
     arch = {"linux-64": Architecture.x86_64, "linux-aarch64": Architecture.aarch64}[
         info["platform"]
@@ -234,9 +236,105 @@ def write_wheel(backend, output, info, build, files, sdk, versions, tag):
             ROOT / "bindings/python/THIRD-PARTY-NOTICES.txt"
         )
     requirements = set()
-    rows = []
     installed = {}
     external = {}
+    for source, target in files:
+        staged = root / target
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, staged)
+        verify_binary(staged, info["platform"], info["glibc"])
+        needed, providers, runpath = link(
+            staged, target, own, versions, backend, policies, info["glibc"], root.name
+        )
+        external.update(providers)
+        requirements.update(needed)
+        relocate(staged, ":".join(runpath))
+        installed[str(target)] = digest(staged)
+    manifest = root / "metadata" / f"{name}.json"
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text(
+        json.dumps(
+            {
+                **info,
+                "l4t": None,
+                "build": build,
+                "package": name,
+                "files": installed,
+                "external_libraries": external,
+                # Checked when a session opens: bundled plugins are installed
+                # whether or not their extra is.
+                "requirements": sorted(requirements),
+            },
+            indent=2,
+        )
+    )
+    return name, requirements, notices
+
+
+def stage_for_maturin(source, info, build, payloads, sdk, versions):
+    """Populate the extracted source's wheel-data and license files."""
+    pyproject = source / "pyproject.toml"
+    text = pyproject.read_text()
+    project = tomllib.loads(text)["project"]
+    namespace = source / "wheel-data/platlib" / BUNDLED_NAMESPACE
+    licenses = source / "backend-licenses"
+    if (
+        project["version"] != info["version"]
+        or set(payloads) != PLUGINS.keys()
+        or info["glibc"] != "2.39"
+        or versions.get("cuda", "").split(".")[0] != "13"
+    ):
+        raise RuntimeError(
+            "The release wheel requires a matching CUDA 13 plugin set for glibc 2.39"
+        )
+    if namespace.exists() or licenses.exists():
+        raise RuntimeError("Start with a fresh wheel source directory")
+
+    with tempfile.TemporaryDirectory(dir=source) as directory:
+        staging = Path(directory)
+        for backend, files in payloads.items():
+            _, requirements, notices = stage_plugin(
+                backend, staging / BUNDLED_NAMESPACE, info, build, files, sdk, versions
+            )
+            for extra in (backend, f"{backend}-cuda13"):
+                declared = project["optional-dependencies"].get(extra, [])
+                missing = {Requirement(req) for req in requirements} - {
+                    Requirement(req) for req in declared
+                }
+                if missing:
+                    raise RuntimeError(
+                        f"{extra} is missing plugin requirements: {sorted(map(str, missing))}"
+                    )
+            # The wheel keeps LEAPP's Apache-2.0 declaration; the notices for
+            # third-party code compiled into each plugin ship as license files.
+            for name, notice in notices.items():
+                path = staging / licenses.name / backend / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(notice, path)
+
+        files = [*project["license-files"], "backend-licenses/**/*"]
+        text, count = re.subn(
+            r"^license-files = .+$",
+            f"license-files = {json.dumps(files)}",
+            text,
+            flags=re.M,
+        )
+        if count != 1:
+            raise RuntimeError(f"Expected one license-files declaration in {pyproject}")
+        namespace.parent.mkdir(parents=True, exist_ok=True)
+        (staging / BUNDLED_NAMESPACE).rename(namespace)
+        (staging / licenses.name).rename(licenses)
+        pyproject.write_text(text)
+
+
+def write_wheel(backend, output, info, build, files, sdk, versions, tag):
+    """Write one backend's wheel into output; return its name and report entry."""
+    cuda = versions.get("cuda", "").split(".")[0]
+    name = f"leapp-rt-{backend}-cuda{cuda}"
+    normalized = name.replace("-", "_")
+    dist = f"{normalized}-{info['version']}.dist-info"
+    wheel = output / f"{normalized}-{info['version']}-{tag}.whl"
+    rows = []
     metadata = EmailMessage()
     with (
         tempfile.TemporaryDirectory(prefix="leapp-backend-wheel-") as temporary,
@@ -249,20 +347,13 @@ def write_wheel(backend, output, info, build, files, sdk, versions, tag):
             encoded = base64.urlsafe_b64encode(checksum).decode().rstrip("=")
             rows.append((path, "sha256=" + encoded, len(data)))
 
-        for source, target in files:
-            staged = Path(temporary) / source.name
-            shutil.copy2(source.resolve(strict=True), staged)
-            if elf(staged):
-                verify_binary(staged, info["platform"], info["glibc"])
-                needed, providers, runpath = link(
-                    staged, target, own, versions, backend, policies, info["glibc"]
-                )
-                external.update(providers)
-                requirements |= needed
-                relocate(staged, ":".join(runpath))
-            data = staged.read_bytes()
-            add(f"{NAMESPACE}/{target}", data)
-            installed[str(target)] = hashlib.sha256(data).hexdigest()
+        root = Path(temporary) / NAMESPACE
+        _, requirements, notices = stage_plugin(
+            backend, root, info, build, files, sdk, versions
+        )
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                add(path.relative_to(root.parent).as_posix(), path.read_bytes())
         for license_name, notice in notices.items():
             # Relative to the dist-info licenses/ directory (PEP 639).
             metadata["License-File"] = license_name
@@ -275,29 +366,15 @@ def write_wheel(backend, output, info, build, files, sdk, versions, tag):
             ("Summary", f"LEAPP runtime {backend} backend plugin"),
             ("Description-Content-Type", "text/plain"),
             ("Requires-Python", ">=3.11"),
-            ("License-Expression", component_license(f"leapp-backend-{backend}")),
+            ("License-Expression", "Apache-2.0"),
         ]:
             metadata[key] = value
         for requirement in requirements:
             metadata["Requires-Dist"] = requirement
         metadata.set_payload(
             f"The {backend} backend plugin for LEAPP runtime {info['version']}.\n"
-            "Install through the matching leapp-rt extra. Contains only LEAPP's "
+            "Install with the matching leapp-rt core. Contains only LEAPP's "
             "own binaries; third-party libraries come from the required packages.\n"
-        )
-        add(
-            f"{NAMESPACE}/metadata/{name}.json",
-            json.dumps(
-                {
-                    **info,
-                    "l4t": None,
-                    "build": build,
-                    "package": name,
-                    "files": installed,
-                    "external_libraries": external,
-                },
-                indent=2,
-            ).encode(),
         )
         add(f"{dist}/METADATA", metadata.as_bytes())
         add(
@@ -321,7 +398,11 @@ def write_wheel(backend, output, info, build, files, sdk, versions, tag):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=ROOT / "target/packaging")
-    parser.add_argument("--output", type=Path)
+    destination = parser.add_mutually_exclusive_group()
+    destination.add_argument("--output", type=Path)
+    destination.add_argument(
+        "--wheel-source", type=Path, help="Stage into an extracted sdist"
+    )
     parser.add_argument(
         "--allow-unreleased",
         action="store_true",
@@ -332,6 +413,7 @@ def main():
         args.input.resolve(),
         (args.output or args.input / "backend-wheels").resolve(),
         args.allow_unreleased,
+        args.wheel_source,
     )
 
 
