@@ -18,6 +18,31 @@ from leapp.leapp_graph.custom_operator_registry import warp_operator
 from leapp.utils.logging import _get_logger
 
 
+# These torch/F names have different signatures, defaults or return types.
+# Keep the ATen calling convention via the TorchScript-compatible overload packet.
+_KEEP_ATEN_PACKET = {
+    # Pooling returns both values and indices. Unpooling takes the output size.
+    "adaptive_max_pool2d",
+    "adaptive_max_pool3d",
+    "fractional_max_pool2d",
+    "fractional_max_pool3d",
+    "max_unpool2d",
+    "max_unpool3d",
+    # Losses use integer reductions and may first broadcast a list of tensors.
+    "broadcast_tensors",
+    "binary_cross_entropy",
+    "binary_cross_entropy_with_logits",
+    "huber_loss",
+    "l1_loss",
+    "mse_loss",
+    "multilabel_margin_loss",
+    "smooth_l1_loss",
+    "soft_margin_loss",
+    # Tensor.unfold slides along one dimension, unlike F.unfold.
+    "unfold",
+}
+
+
 def scriptable_sym_ite(condition: bool, if_true: int, if_false: int) -> int:
     """Keep symbolic slice arithmetic exportable and TorchScript-compatible."""
     if torch.jit.is_scripting():
@@ -209,7 +234,11 @@ def _rewrite_to_copy(node: fx.Node):
 
 
 def _rewrite_interpolation(node: fx.Node, mode: str, has_align_corners=False):
-    kwargs = {"size": node.args[1], "mode": mode}
+    if node.args[1] is None:
+        # The call gave ``scale_factor``; the scale factors are the last argument.
+        kwargs = {"scale_factor": tuple(node.args[-1]), "mode": mode}
+    else:
+        kwargs = {"size": node.args[1], "mode": mode}
     if has_align_corners:
         kwargs["align_corners"] = node.args[2]
     node.args = (node.args[0],)
@@ -314,6 +343,10 @@ def rewrite_aten_ops(graph: fx.Graph):
             else:
                 _rewrite_as_function(node, target.overloadpacket)
             rewritten.append(op_name)
+            continue
+
+        if op_name in _KEEP_ATEN_PACKET:
+            _rewrite_as_function(node, target.overloadpacket)
             continue
 
         replacement = getattr(torch, op_name, None)
