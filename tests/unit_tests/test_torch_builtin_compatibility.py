@@ -952,6 +952,76 @@ class TestFunctional(unittest.TestCase):
         self._run_trace_and_compile(chunk_and_sum, (4, 8), "test_chunk")
 
 
+def _check_functionalized_replay(func, shape):
+    def apply(x):
+        # An in-place write forces the ATen rewrite path even for pure functions.
+        return func(x.clone().add_(0.5))
+
+    ctx = TracedTensorNode(name="functionalized", node_index=0)
+    x = ctx.create_input(torch.randn(shape), name="x")
+    ctx.compile_trace({"output": apply(x)})
+    scripted = torch.jit.script(ctx.m)
+    for _ in range(2):
+        sample = torch.randn(shape)
+        expected = apply(sample)
+        torch.testing.assert_close(ctx.m(sample), expected)
+        torch.testing.assert_close(scripted(sample), expected)
+
+
+@pytest.mark.parametrize("dims", [2, 3])
+def test_functionalized_max_pool_outputs(dims):
+    # ATen returns (values, indices) even when the caller only wants values.
+    shape = (2, 3) + (8,) * dims
+    adaptive = getattr(F, f"adaptive_max_pool{dims}d")
+    fractional = getattr(F, f"fractional_max_pool{dims}d")
+    samples = torch.rand(2, 3, dims)
+    _check_functionalized_replay(partial(adaptive, output_size=3), shape)
+    _check_functionalized_replay(
+        partial(fractional, kernel_size=2, output_size=3, _random_samples=samples),
+        shape,
+    )
+
+
+@pytest.mark.parametrize("dims", [1, 2, 3])
+def test_functionalized_max_unpool_size(dims):
+    pool = getattr(F, f"max_pool{dims}d")
+    unpool = getattr(F, f"max_unpool{dims}d")
+
+    def round_trip(x):
+        values, indices = pool(x, 2, return_indices=True)
+        return unpool(values, indices, 2)
+
+    _check_functionalized_replay(round_trip, (2, 3) + (8,) * dims)
+
+
+@pytest.mark.parametrize(
+    "loss,reduction",
+    [
+        (F.binary_cross_entropy_with_logits, "mean"),
+        (F.binary_cross_entropy, "sum"),
+        (F.soft_margin_loss, "none"),
+        (F.mse_loss, "sum"),
+        (F.multilabel_margin_loss, "sum"),
+        (F.l1_loss, "none"),
+        (F.smooth_l1_loss, "sum"),
+        (F.huber_loss, "none"),
+    ],
+)
+def test_functionalized_loss_reduction(loss, reduction):
+    target = (
+        torch.tensor([[0, 2, -1, -1], [1, 2, 3, -1]])
+        if loss is F.multilabel_margin_loss
+        else torch.rand(2, 4)
+    )
+    _check_functionalized_replay(
+        lambda x: loss(x.sigmoid(), target, reduction=reduction), target.shape
+    )
+
+
+def test_functionalized_tensor_unfold():
+    _check_functionalized_replay(lambda x: x.unfold(1, 3, 1), (2, 8))
+
+
 # =============================================================================
 # Recommended functions to test (in order of priority)
 # =============================================================================
