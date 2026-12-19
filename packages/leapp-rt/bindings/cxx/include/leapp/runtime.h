@@ -52,8 +52,8 @@ struct SessionOptions {
   // Node names whose backend replays a captured CUDA graph with fixed CUDA
   // buffers. See documentation for requirements.
   std::vector<std::string> cuda_graph_replay;
-  // Borrowed native streams by CUDA device ID. Keep each stream and its primary
-  // context alive until this session and all its peers are closed or destroyed.
+  // Borrowed native streams by CUDA device ID. Keep each stream, its primary
+  // context and any green context alive until the session and all peers close.
   std::unordered_map<uint32_t, CUstream_st*> cuda_streams;
 };
 
