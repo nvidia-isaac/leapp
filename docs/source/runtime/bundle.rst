@@ -16,7 +16,7 @@ opening a session. Inspecting such a bundle can succeed even if a plan is
 corrupt. The supported plan parameters are ``backend``, ``model_path``,
 ``sha256sum``, and optionally ``md5sum``. Mixed backends, missing SHA-256
 digests or any other parameters keep the inspection-time checks for all
-declared SHA-256 digests.
+declared primary model SHA-256 digests.
 
 Each independent native session verifies the exact bytes of each hashed
 plan before passing them to a TensorRT plugin that loads from memory.
@@ -29,6 +29,15 @@ Keep model files, external weights and initial-value files available and
 unchanged while the backend needs them. The bundle does not retain their
 bytes. ONNX Runtime loads by path to resolve external weights relative to
 the model. The model digest covers only the primary file.
+
+For self-contained ExecuTorch programs, the native loader rechecks the
+declared digest of the ``.pte`` bytes at session open. The plugin keeps one
+copy shared by all peers. Older plugins load by path.
+
+For ExecuTorch nodes with external weights, opening a session resolves
+``data_path`` relative to the ``.pte`` file and verifies the ``.ptd`` file against
+``data_sha256sum``. Supply both fields together. Keep both artifacts unchanged
+while sessions or their peers use them.
 
 The runtime first looks for model files relative to the YAML file. If a file
 is missing there, it tries the model path as written, resolving relative paths

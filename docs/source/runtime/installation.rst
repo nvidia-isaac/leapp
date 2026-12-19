@@ -190,6 +190,9 @@ pip extras. Deployment needs compatible shared libraries and, for GPU work,
 an NVIDIA driver supporting CUDA 13 (JetPack 7 on Jetson), rather than the
 exporter environment or build tools.
 
+For ExecuTorch (``pte``), :ref:`build the optional plugin <runtime-build-executorch-plugin>`
+from source. The pip extras and Pixi packages below do not include it.
+
 Use **one** of these sources, matching the method chosen above:
 
 .. tab-set::
@@ -313,11 +316,11 @@ Use **one** of these sources, matching the method chosen above:
 
    .. tab-item:: SDKs and CMake
 
-      Use ``leapp-build-runtime-backends`` to build TorchScript and PT2 plugins
+      Use ``leapp-build-runtime-backends`` to build TorchScript, PT2 and ExecuTorch plugins
       without Pixi, and CMake for the TensorRT engine plugin. Follow
       :doc:`build_individual_components` for the build commands. To package
       backends from your own SDKs, follow :doc:`build_with_scripts`. Plugin builds require
-      CMake 3.24+ and C++20. The PT2 plugin also builds the built-in tokenizer,
+      CMake 3.24+ (3.28+ for ExecuTorch) and C++20. The PT2 plugin also builds the built-in tokenizer,
       so it needs Rust 1.88+ with Cargo and access to crates.io, or a
       pre-fetched Cargo cache. SDK headers and sources are build dependencies;
       deployment needs the resulting libraries and their shared dependencies.
@@ -348,6 +351,9 @@ Use **one** of these sources, matching the method chosen above:
          * - ExportedProgram (``pt2``)
            - ``nativert/libleapp_nativert_backend.so``
            - Matching LibTorch and NativeRT
+         * - ExecuTorch (``pte``, ``executorch``)
+           - ``executorch/libleapp_executorch_backend.so``
+           - ExecuTorch runtime, optimized kernels, XNNPACK and optionally CUDA
          * - TensorRT engine (``trt``)
            - ``tensorrt/libleapp_tensorrt_backend.so``
            - CUDA runtime, TensorRT's ``libnvinfer`` and ``libnvinfer_plugin``

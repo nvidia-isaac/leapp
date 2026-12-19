@@ -20,6 +20,7 @@
 
 mod artifact;
 mod bridge;
+mod executorch;
 pub(in crate::engines) mod onnx;
 
 use super::Transfers;
@@ -269,6 +270,20 @@ const BACKENDS: &[Backend] = &[
         options: None,
         replay: false,
         load: |context| bridge::load(context, "nativert", "libleapp_nativert_backend.so"),
+    },
+    Backend {
+        name: "pte",
+        artifact_source: |spec| {
+            if spec.original_parameters.contains_key("data_path") {
+                ArtifactSource::Path
+            } else {
+                ArtifactSource::Bytes
+            }
+        },
+        validate: |_, _| Ok(()),
+        options: None,
+        replay: false,
+        load: executorch::load,
     },
     Backend {
         name: "trt",
