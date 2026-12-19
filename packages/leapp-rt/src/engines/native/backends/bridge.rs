@@ -101,8 +101,15 @@ impl Model {
                     let bytes = super::artifact::read(&spec.parameters)?;
                     load(&args, bytes.ptr.as_ptr(), bytes.len, &mut value.instance).check()?;
                 }
-                // Older plugins only support the original path loader.
-                _ => (value.library.api.load.unwrap())(&args, &mut value.instance).check()?,
+                _ => {
+                    // Older TensorRT plugins only support the original path loader.
+                    if matches!(artifact_source, super::ArtifactSource::Bytes) {
+                        spec.parameters.verify_path_checksum().with_context(|| {
+                            format!("artifact {}", spec.parameters.model_path.display())
+                        })?;
+                    }
+                    (value.library.api.load.unwrap())(&args, &mut value.instance).check()?;
+                }
             }
         }
         ffi::nonnull(value.instance)?;

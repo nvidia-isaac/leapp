@@ -38,6 +38,42 @@ fn tensorrt_options() -> SessionOptions {
 
 #[test]
 #[ignore = "requires the native TensorRT backend, GPU, and generated engines"]
+fn tensorrt_rechecks_later_plans_on_each_session_open() {
+    use sha2::{Digest, Sha256};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut data = tensorrt_fixture("policy");
+    for model in data["models"].as_object_mut().unwrap().values_mut() {
+        let params = &mut model["parameters"];
+        let bytes = fs::read(params["model_path"].as_str().unwrap()).unwrap();
+        params["sha256sum"] = json!(format!("{:X}", Sha256::digest(bytes)));
+    }
+    let second = &mut data["models"]["preprocess"]["parameters"]["model_path"];
+    let original = fs::read(second.as_str().unwrap()).unwrap();
+    let plan = directory.path().join("preprocess.plan");
+    fs::write(&plan, &original).unwrap();
+    *second = json!(plan);
+    let path = directory.path().join("policy.yaml");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let bundle = Bundle::open(&path).unwrap();
+    assert_eq!(bundle.model_names(), ["policy", "preprocess"]);
+    let session = Session::open(&bundle, tensorrt_options()).unwrap();
+
+    // The first engine has already loaded when verification of the second fails.
+    for changed in [&original[..original.len() - 1], &vec![0; 5 * 1024 * 1024]] {
+        fs::write(&plan, changed).unwrap();
+        let error = Session::open(&bundle, tensorrt_options()).err().unwrap();
+        assert!(error.to_string().contains("node preprocess"), "{error}");
+        assert!(error.to_string().contains("SHA256 mismatch"), "{error}");
+    }
+    // Peers share the previously verified engines. Independent opens can retry.
+    session.new_session().unwrap();
+    fs::write(&plan, original).unwrap();
+    Session::open(&bundle, tensorrt_options()).unwrap();
+}
+
+#[test]
+#[ignore = "requires the native TensorRT backend, GPU, and generated engines"]
 fn tensorrt_engines_run_prepared_peers_streams_and_replay() {
     let bundle = Bundle::open(tensorrt_root().join("policy.yaml")).unwrap();
     let owner = crate::engines::memory::cuda::HandoffStream::new(0).unwrap();

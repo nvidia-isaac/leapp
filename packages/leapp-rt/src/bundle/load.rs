@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{schema::BundleDescription, validate, BundleData};
+use super::{
+    schema::{BundleDescription, NodeParameters},
+    validate, BundleData,
+};
 use crate::{error::in_phase, BundleError, MetadataValue, PortRef};
 use anyhow::{ensure, Context, Result};
 use indexmap::IndexMap;
@@ -34,6 +37,18 @@ pub(crate) fn read_bundle(path: &Path) -> Result<BundleData, BundleError> {
         super::shapes::compile(&mut description)?;
         validate::validate_structure(&description)
     })?;
+    // The native TensorRT loader hashes the exact bytes it deserializes.
+    // Keep eager checks for mixed bundles and options that may name sidecars.
+    let verify_on_load = description.models.values().all(|node| {
+        backend_name(&node.parameters.backend) == "trt"
+            && node.parameters.sha256sum.is_some()
+            && node.original_parameters.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "backend" | "model_path" | "sha256sum" | "md5sum"
+                )
+            })
+    });
     let mut checks = Vec::new();
     let resolved = description.models.iter_mut().try_for_each(|(name, node)| {
         in_phase(path, "artifact", || {
@@ -62,11 +77,10 @@ pub(crate) fn read_bundle(path: &Path) -> Result<BundleData, BundleError> {
                 "node {name} artifact {}: artifact is not a regular file",
                 model.display()
             );
-            if let Some(expected) = &parameters.sha256sum {
+            if !verify_on_load && parameters.sha256sum.is_some() {
                 checks.push(Checksum {
                     name,
-                    path: model,
-                    expected,
+                    parameters,
                     size: metadata.len(),
                 });
             }
@@ -126,20 +140,32 @@ pub(crate) fn backend_name(name: &str) -> &str {
 
 struct Checksum<'a> {
     name: &'a str,
-    path: &'a Path,
-    expected: &'a str,
+    parameters: &'a NodeParameters,
     size: u64,
+}
+
+impl NodeParameters {
+    // Path-only consumers must check the file before handing it to the backend.
+    pub(crate) fn verify_path_checksum(&self) -> Result<()> {
+        let Some(expected) = &self.sha256sum else {
+            return Ok(());
+        };
+        let mut artifact = fs::File::open(&self.model_path)?;
+        let mut hash = Sha256::new();
+        io::copy(&mut artifact, &mut hash)?;
+        check_sha256(hash, expected)
+    }
 }
 
 impl Checksum<'_> {
     fn verify(&self) -> Result<()> {
-        let check = || {
-            let mut artifact = fs::File::open(self.path)?;
-            let mut hash = Sha256::new();
-            io::copy(&mut artifact, &mut hash)?;
-            check_sha256(hash, self.expected)
-        };
-        check().with_context(|| format!("node {} artifact {}", self.name, self.path.display()))
+        self.parameters.verify_path_checksum().with_context(|| {
+            format!(
+                "node {} artifact {}",
+                self.name,
+                self.parameters.model_path.display()
+            )
+        })
     }
 }
 

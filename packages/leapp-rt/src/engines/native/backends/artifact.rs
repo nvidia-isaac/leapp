@@ -32,8 +32,7 @@ pub(super) fn read(model: &NodeParameters) -> Result<Buffer> {
 }
 
 fn read_into(file: &mut impl Read, bytes: &mut [u8], expected: Option<&str>) -> Result<()> {
-    // Bundle inspection verified the path earlier. Recheck the actual bytes
-    // passed to the plugin in case the file has since changed.
+    // Verify the exact bytes passed to the plugin on every independent load.
     match expected {
         None => file.read_exact(bytes)?,
         Some(expected) if bytes.len() <= 4 * CHUNK => {

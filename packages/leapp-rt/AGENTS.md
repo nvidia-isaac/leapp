@@ -265,6 +265,11 @@ outputs can bind directly; Triton copies ensemble results into supplied buffers
 and still requires intermediate output storage. Peers have independent feedback
 and workspaces but can share mutable model state; guard Torch and Warp execution.
 
+For self-contained TensorRT bundles with a SHA-256 digest on every plan,
+check the bytes at session open. Test both native plugin interfaces and
+Triton. Verify each plan before deserialization, including on independent
+reopens. Keep inspection-time checks for mixed bundles and possible sidecars.
+
 Set loader overrides before process startup. `TRITON_ROOT` and `CUDA_ROOT`
 select explicit installations; otherwise lookup uses the system loader followed
 by `/opt/tritonserver` and `/usr/local/cuda`. `LEAPP_TRITON_BACKENDS` defaults to
