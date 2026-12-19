@@ -101,8 +101,15 @@ impl Model {
                     let bytes = super::artifact::read(&spec.parameters)?;
                     load(&args, bytes.ptr.as_ptr(), bytes.len, &mut value.instance).check()?;
                 }
-                // Older plugins only support the original path loader.
-                _ => (value.library.api.load.unwrap())(&args, &mut value.instance).check()?,
+                _ => {
+                    // Older TensorRT plugins only support the original path loader.
+                    if matches!(artifact_source, super::ArtifactSource::Bytes) {
+                        spec.parameters.verify_path_checksum().with_context(|| {
+                            format!("artifact {}", spec.parameters.model_path.display())
+                        })?;
+                    }
+                    (value.library.api.load.unwrap())(&args, &mut value.instance).check()?;
+                }
             }
         }
         ffi::nonnull(value.instance)?;
@@ -224,6 +231,7 @@ impl BackendPlugin for Model {
         inputs: &[(&str, BorrowedTensor<'_>)],
         routes: &[InputRoute],
         outputs: &[(usize, DLTensor)],
+        synchronize: bool,
     ) -> Result<()> {
         let inputs: Vec<_> = inputs
             .iter()
@@ -234,10 +242,19 @@ impl BackendPlugin for Model {
             })
             .collect();
         let outputs = output_bindings(outputs);
-        // SAFETY: validated owners live through synchronous completion. The plugin
-        // restores fixed bindings on success, errors and unwinding.
+        let run = if synchronize {
+            self.library.api.run.unwrap()
+        } else {
+            self.library.enqueue.with_context(|| {
+                crate::error::Unsupported(
+                    "backend lacks enqueue support; rebuild the plugin".into(),
+                )
+            })?
+        };
+        // SAFETY: descriptors survive this call. The caller retains storage
+        // through completion, including after partial submission.
         unsafe {
-            (self.library.api.run.unwrap())(
+            run(
                 self.instance,
                 inputs.as_ptr(),
                 inputs.len(),

@@ -109,6 +109,8 @@ struct Api {
   bool (*forwarded_output)(const void*, size_t, DLTensor*) noexcept;
   void (*release_outputs)(void* instance) noexcept;
   bool (*output_location)(const void*, size_t, DLDevice*) noexcept;
+  // Optional v1 tail. Hosts check header.size before reading it.
+  decltype(run) enqueue;
 };
 
 }  // namespace lrt::native::detail

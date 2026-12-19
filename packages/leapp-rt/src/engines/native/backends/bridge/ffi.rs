@@ -169,6 +169,22 @@ macro_rules! api {
     };
 }
 
+type Run = unsafe extern "C" fn(
+    *mut c_void,
+    *const NamedTensor,
+    usize,
+    *const InputRoute,
+    usize,
+    *const OutputBinding,
+    usize,
+) -> Failure;
+
+#[repr(C)]
+struct ApiWithEnqueue {
+    base: Api,
+    enqueue: Option<Run>,
+}
+
 api! {
     load: unsafe extern "C" fn(*const LoadArgs, *mut *mut c_void) -> Failure,
     destroy: unsafe extern "C" fn(*mut c_void),
@@ -181,10 +197,7 @@ api! {
     prepare: unsafe extern "C" fn(
         *mut c_void, *const DLTensor, usize, *const DLTensor, usize,
     ) -> Failure,
-    run: unsafe extern "C" fn(
-        *mut c_void, *const NamedTensor, usize, *const InputRoute, usize,
-        *const OutputBinding, usize,
-    ) -> Failure,
+    run: Run,
     run_dynamic: unsafe extern "C" fn(
         *mut c_void, *const DLTensor, usize, *const OutputBinding, usize,
         *const Host, *mut *mut c_void,
@@ -208,6 +221,7 @@ type LoadBytes =
 pub(super) struct Library {
     pub load_bytes: Option<LoadBytes>,
     pub api: Api,
+    pub enqueue: Option<Run>,
     _library: libloading::Library,
 }
 
@@ -238,9 +252,16 @@ impl Library {
                 api.validate()?;
                 let symbol = format!("leapp_native_{backend}_load_bytes_v1\0");
                 let load_bytes = library.get::<LoadBytes>(symbol.as_bytes()).ok().map(|f| *f);
+                // The original v1 table ends after output_location.
+                let enqueue = if header.size as usize >= std::mem::size_of::<ApiWithEnqueue>() {
+                    (*descriptor.cast::<ApiWithEnqueue>()).enqueue
+                } else {
+                    None
+                };
                 Ok(Self {
                     api,
                     load_bytes,
+                    enqueue,
                     _library: library,
                 })
             }

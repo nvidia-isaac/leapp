@@ -238,6 +238,23 @@ Error load_bytes(LoadBytes loader, const LoadArgs* args, const uint8_t* bytes,
       args, output);
 }
 
+template <auto Method>
+Error run(void* value, const NamedTensor* in, size_t in_count,
+          const InputRoute* routes, size_t route_count,
+          const OutputBinding* out, size_t out_count) noexcept {
+  return invoke([&] {
+    std::vector<::lrt::native::NamedTensor> input;
+    input.reserve(in_count);
+    for (size_t i = 0; i < in_count; ++i) {
+      input.push_back(
+          {{in[i].name, in[i].name_size}, BorrowedTensor(in[i].tensor)});
+    }
+    const auto output = bindings(out, out_count);
+    return (static_cast<BackendPlugin*>(value)->*Method)(
+        input, {routes, route_count}, output);
+  });
+}
+
 Api make_api(decltype(Api::load) loader) noexcept {
   return {
       {kAbiVersion, sizeof(Api)},
@@ -292,21 +309,7 @@ Api make_api(decltype(Api::load) loader) noexcept {
           return status;
         });
       },
-      [](void* value, const NamedTensor* in, size_t in_count,
-         const InputRoute* routes, size_t route_count, const OutputBinding* out,
-         size_t out_count) noexcept {
-        return invoke([&] {
-          std::vector<::lrt::native::NamedTensor> input;
-          input.reserve(in_count);
-          for (size_t i = 0; i < in_count; ++i) {
-            input.push_back(
-                {{in[i].name, in[i].name_size}, BorrowedTensor(in[i].tensor)});
-          }
-          const auto output = bindings(out, out_count);
-          return static_cast<BackendPlugin*>(value)->run(
-              input, {routes, route_count}, output);
-        });
-      },
+      run<&BackendPlugin::run>,
       [](void* value, const DLTensor* in, size_t in_count,
          const OutputBinding* out, size_t out_count, const Host* host,
          void** output) noexcept {
@@ -359,7 +362,8 @@ Api make_api(decltype(Api::load) loader) noexcept {
           *output = *device;
         }
         return device.has_value();
-      }};
+      },
+      run<&BackendPlugin::enqueue>};
 }
 
 }  // namespace detail

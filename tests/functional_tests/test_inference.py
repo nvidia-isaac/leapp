@@ -125,28 +125,34 @@ class TestInferenceManagerRobustness(LEAPPFunctionalTestBase):
         )
 
     def test_reset_zeros_runtime_buffers_then_repopulates_feedback(self):
-        """reset() zeroes runtime caches and then restores feedback initial values."""
+        """Reset restores feedback without changing exported constants or caller tensors."""
         initial_counter = torch.tensor([42.0, 43.0, 44.0])
         obs = torch.tensor([1.0, 2.0, 3.0])
+        gain = torch.full_like(obs, 800.0)
 
         leapp.start(name=self.TEST_GRAPH_NAME)
-        obs_traced = annotate.input_tensors("policy", {"observation": obs})
-        counter = annotate.state_tensors("policy", {"counter": initial_counter})
-        new_counter = counter + obs_traced
-        annotate.update_state("policy", {"counter": new_counter})
-        annotate.output_tensors(
-            "policy", {"action": obs_traced * 2.0}, export_with="jit"
-        )
+        for sample in (obs, obs + 1):
+            obs_traced = annotate.input_tensors("policy", {"observation": sample})
+            counter = annotate.state_tensors("policy", {"counter": initial_counter})
+            annotate.update_state("policy", {"counter": counter + obs_traced})
+            annotate.output_tensors(
+                "policy",
+                {"action": obs_traced * 2.0, "echo": obs_traced},
+                static_outputs={"gain": gain},
+                export_with="pt2",
+            )
         leapp.stop()
         leapp.compile_graph(visualize=False)
 
         yaml_path = os.path.join(self.TEST_GRAPH_NAME, f"{self.TEST_GRAPH_NAME}.yaml")
         manager = InferenceManager(yaml_path)
 
-        manager.run_policy(
-            {"policy/observation": obs.to(manager.nodes["policy"].device)}
-        )
+        runtime_obs = obs.to(manager.nodes["policy"].device).clone()
+        outputs = manager.run_policy({"policy/observation": runtime_obs})
         manager.reset()
+
+        torch.testing.assert_close(outputs["policy/gain"].cpu(), gain)
+        torch.testing.assert_close(runtime_obs.cpu(), obs)
 
         self.assertTrue(
             torch.allclose(
@@ -166,6 +172,12 @@ class TestInferenceManagerRobustness(LEAPPFunctionalTestBase):
                 torch.zeros_like(obs),
             )
         )
+        for _ in range(2):
+            outputs = manager.run_policy({"policy/observation": runtime_obs})
+            torch.testing.assert_close(outputs["policy/action"].cpu(), obs * 2)
+            torch.testing.assert_close(outputs["policy/gain"].cpu(), gain)
+            torch.testing.assert_close(outputs["policy/echo"].cpu(), obs)
+            manager.reset()
 
     def test_feedback_malformed_safetensors_key_raises(self):
         """A safetensors key with more than one slash raises an error on load."""
