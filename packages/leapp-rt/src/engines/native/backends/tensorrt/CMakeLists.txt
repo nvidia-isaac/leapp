@@ -26,6 +26,10 @@ target_include_directories(leapp_tensorrt_backend SYSTEM PRIVATE "${TENSORRT_INC
 target_compile_features(leapp_tensorrt_backend PRIVATE cxx_std_20)
 target_compile_options(leapp_tensorrt_backend PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_options(leapp_tensorrt_backend PRIVATE "LINKER:--no-undefined")
+# Temporary workaround for a reload crash in TensorRT 10.3.0.26 and 11.5.0.63.
+# If libnvinfer stays loaded, unloading libnvinfer_plugin leaves dangling plugin
+# creators. Remove this flag once supported versions can safely reopen a session.
+target_link_options(leapp_tensorrt_backend PRIVATE "LINKER:-z,nodelete")
 set_target_properties(leapp_tensorrt_backend PROPERTIES
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
   BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN;$ORIGIN/lib")
