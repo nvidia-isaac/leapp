@@ -389,6 +389,14 @@ User-facing integration recipes belong here, not in this file.
 - NumPy capture checks graph structure and mutation safety. Leave numerical
   comparisons to final exported-node validation; do not add per-call eager
   parity checks to the adapter.
+- Use `TracedData.native` to unwrap a carrier to its native value without
+  tracing. Tensor and array values share storage. Keep `.data` available for
+  the underlying library's semantics; do not override it for unwrapping.
+  Torch `.data` reads lower to `detach`. Storage rebinding through `.data =`
+  binds the receiver to the donor's proxy, preserving its old storage aliases.
+  Uncapturable donor aliases execute eagerly and receive a failed-capture proxy;
+  reject required failures during output dependency traversal, not assignment.
+  Rebind its proxy directly rather than recording a write to the old storage.
 - Prefer extending `TracedData` once (`_map_structure`, index lowering,
   port preserve/clear) over copying logic into tensor, NumPy, and Warp
   classes. Warp value semantics live on `TracedWpArray`; `WarpPatchBackend`

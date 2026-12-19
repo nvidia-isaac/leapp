@@ -38,11 +38,11 @@ impl CudaStream {
     ///
     /// # Safety
     /// `stream` must be a valid CUDA stream handle or a CUDA default-stream
-    /// sentinel. It must belong to the device's primary context, and its owner
-    /// must retain it whenever any copy of this handle may be used, and until
-    /// every session using it (including peers) is closed or dropped. Keep it
-    /// alive through failed initialization as well. External
-    /// submissions must respect the runtime's borrowed-buffer ownership rules.
+    /// sentinel. It must be associated with the device's primary context.
+    /// Retain the stream and any associated green context while any copy of
+    /// this handle may be used and until every session using it (including
+    /// peers) is closed or dropped, including during failed initialization.
+    /// External submissions must respect borrowed-buffer ownership rules.
     pub unsafe fn from_raw(stream: *mut c_void) -> Self {
         Self {
             // Use an explicit legacy handle even when a consumer was built with

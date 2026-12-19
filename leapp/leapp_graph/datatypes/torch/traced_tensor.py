@@ -180,8 +180,8 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         return self.as_subclass(torch.Tensor)
 
     @property
-    def data(self) -> torch.Tensor:
-        """Get the underlying data."""
+    def native(self) -> torch.Tensor:
+        """Return a plain tensor alias without LEAPP tracing."""
         return self.tensor
 
     @property
@@ -400,7 +400,7 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             lambda item: (
                 item.tensor
                 if isinstance(item, TracedTensor)
-                else (item.data if isinstance(item, TracedInt) else item)
+                else (item.native if isinstance(item, TracedInt) else item)
             ),
         )
 
@@ -504,6 +504,102 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         target.__class__ = cls
         bind_proxy(target, name, context, proxy)
         return target
+
+    @classmethod
+    def _assign_data(cls, target, value):
+        """Rebind eager storage, deferring any unsupported source dependency."""
+        active = [
+            item
+            for item in (target, value)
+            if isinstance(item, TracedTensor) and item.is_tracing
+        ]
+        source = active[0] if active else None
+        if source is not None:
+            source.validate_status((target, value))
+        inputs = [item.proxy for item in active]
+        native_value = TracedData.unwrap_traced_data(value)
+        old_declaration = None
+        if source is not None and isinstance(target, TracedTensor):
+            key = layout_key(target)
+            if source.context_obj._layout_index.get(key) is target:
+                old_declaration = (key, target._new_alias(target.native))
+        proxy = None
+        error = None
+        data_dependent_shape = getattr(value, "_data_dependent_shape", False)
+        if source is not None and isinstance(native_value, torch.Tensor):
+            if isinstance(value, TracedTensor) and value.is_tracing:
+                proxy = value.proxy
+            elif native_value.dtype not in _TORCH_DTYPE_TO_NAME:
+                error = f"unsupported donor dtype {native_value.dtype}"
+            elif type(value) is torch.Tensor or isinstance(value, TracedTensor):
+                try:
+                    parent = native_value._base
+                    if isinstance(parent, TracedTensor) and parent.is_tracing:
+                        if parent.context_obj is not source.context_obj:
+                            raise RuntimeError("donor aliases a different active node")
+                        native_parent = parent.native
+                        if (
+                            native_value.untyped_storage()._cdata
+                            == native_parent.untyped_storage()._cdata
+                            and native_value.storage_offset()
+                            == native_parent.storage_offset()
+                            and native_value.shape == native_parent.shape
+                            and native_value.stride() == native_parent.stride()
+                            and native_value.dtype == native_parent.dtype
+                        ):
+                            proxy = parent.proxy
+                    if proxy is None:
+                        proxy = cls._plain_view_proxy(native_value, source)
+                    if proxy is None:
+                        proxy = cls._plain_destination_proxy(native_value, source)
+                    data_dependent_shape = proxy is not None
+                    if proxy is None:
+                        if isinstance(parent, TracedTensor) and parent.is_tracing:
+                            raise RuntimeError("donor has an uncaptured traced view")
+                        proxy = source._register_setitem_tensor(
+                            native_value, "_data_source"
+                        )
+                except (RuntimeError, KeyError, ValueError, NotImplementedError) as exc:
+                    error = str(exc)
+            else:
+                error = f"cannot capture storage aliases of {type(value).__name__}"
+        # Rebinding an as_subclass alias would leave the receiver unchanged.
+        # Let native validation run before logging or recording any failure.
+        with torch._C.DisableTorchFunction():
+            torch.Tensor.data.__set__(target, native_value)
+        if old_declaration is not None:
+            key, alias = old_declaration
+            source.context_obj._layout_index[key] = alias
+        if source is None:
+            if isinstance(target, TracedTensor):
+                target.output_port = None
+            return None
+
+        if error is not None:
+            message = (
+                f"Torch Tensor.data assignment in node '{source.context}': {error}"
+            )
+            _get_logger().error(
+                f"{message}. Continuing eager execution; export requires the "
+                "post-assignment value to be independent of the declared outputs."
+            )
+            proxy = source.create_failed_proxy(message, *inputs)
+        elif type(value) is torch.Tensor:
+            # Later uses of a raw donor must see writes through the rebound
+            # receiver instead of freezing the donor's post-write sample.
+            cls._promote_plain_tensor(value, "data_source", source.context_obj, proxy)
+            value._data_dependent_shape = data_dependent_shape
+        elif isinstance(value, TracedTensor) and not value.is_tracing:
+            bind_proxy(value, value.name, source.context_obj, proxy)
+        name = target.name if isinstance(target, TracedTensor) else "data_assignment"
+        if isinstance(target, TracedTensor):
+            # Storage rebinding changes this object, not its old storage aliases.
+            # The proxy setter records copy_, which would mutate those aliases.
+            bind_proxy(target, name, source.context_obj, proxy)
+        else:
+            cls._promote_plain_tensor(target, name, source.context_obj, proxy)
+        target._data_dependent_shape = data_dependent_shape
+        return None
 
     def clear_tracing_state(self) -> torch.Tensor:
         """Undo :meth:`_promote_plain_tensor`, returning a plain ``torch.Tensor``.
@@ -910,6 +1006,16 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         if kwargs is None:
             kwargs = {}
 
+        # The inherited data descriptor dispatches bound __get__/__set__
+        # wrappers, which cannot be recorded directly in an FX graph.
+        is_data_assignment = (
+            getattr(func, "__self__", None) is torch.Tensor.data
+            and func.__name__ == "__set__"
+        )
+        if getattr(func, "__self__", None) is torch.Tensor.data:
+            if func.__name__ == "__get__":
+                func = torch.detach
+
         stale = False
 
         def shed_replaced_graph(value):
@@ -920,7 +1026,7 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             return value
 
         TracedData._map_structure((args, kwargs), shed_replaced_graph)
-        if stale:
+        if stale and not is_data_assignment:
             return func(*args, **kwargs)
 
         # TODO: revise numpy code when implementing numpy side of tracing
@@ -935,6 +1041,9 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         # insertion is too late, and view-only ops emit no CUDA callback.
         if traced_tensor is not None:
             cls._close_warp_segment()
+
+        if is_data_assignment:
+            return cls._assign_data(*args, **kwargs)
 
         # A carrier is an alias, which Torch refuses to detach in place, and the
         # autograd state detach_ edits is never read while tracing.

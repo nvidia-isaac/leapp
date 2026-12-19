@@ -1374,7 +1374,7 @@ class TestWarpNativeDispatch(WarpTestCase, LEAPPFunctionalTestBase):
         early.launch = natives[0]
         sys.modules[early.__name__] = early
         self.addCleanup(sys.modules.pop, early.__name__, None)
-        raw_data = TracedWpArray.data
+        raw_data = TracedWpArray.native
         native_reads = []
         scratch_buffers = []  # Keep allocations alive until their region closes.
 
@@ -1414,7 +1414,7 @@ class TestWarpNativeDispatch(WarpTestCase, LEAPPFunctionalTestBase):
             return wp.to_torch(wp.map(_square, averaged))
 
         with mock.patch.object(
-            TracedWpArray, "data", property(data_outside_native_calls)
+            TracedWpArray, "native", property(data_outside_native_calls)
         ):
             node = self._run_single_node_operation(operation)
         self.assertEqual(native_reads, [])

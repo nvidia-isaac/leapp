@@ -4,6 +4,7 @@
 //! Immutable bundle inspection, with parsing and validation in child modules.
 
 mod load;
+pub(crate) use load::check_sha256;
 pub(crate) mod schema;
 pub(crate) mod shapes;
 mod validate;
@@ -38,6 +39,7 @@ pub struct Bundle(pub(crate) Arc<BundleData>);
 
 impl Bundle {
     /// Parse and validate a YAML bundle, resolving artifacts beside its path.
+    /// Self-contained, fully hashed TensorRT bundles verify plan contents at session open.
     ///
     /// The path is made absolute and lexically normalized before reading YAML
     /// and resolving relative artifact paths. Symlinks are not canonicalized.

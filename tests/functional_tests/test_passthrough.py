@@ -124,7 +124,7 @@ class TestPersistentCarrier(LEAPPFunctionalTestBase):
         self.assertTrue(consumer_input.is_tracing)
         self.assertEqual(consumer_input.context, "numpy_consumer")
         self.assertEqual(source_output.context, "numpy_source")
-        self.assertTrue(np.shares_memory(consumer_input.data, source_output.data))
+        self.assertTrue(np.shares_memory(consumer_input.native, source_output.native))
 
         annotate.output_tensors("numpy_consumer", {"z": consumer_input + 1.0})
         leapp.stop()

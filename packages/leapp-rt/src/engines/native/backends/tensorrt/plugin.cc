@@ -26,7 +26,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -37,6 +36,7 @@
 #include <vector>
 
 #include "leapp/native/export.h"
+#include "tensorrt/stream.h"
 
 namespace leapp_tensorrt {
 
@@ -54,13 +54,6 @@ constexpr size_t kAlignment = 256;
 
 [[noreturn]] void fail(ErrorCode code, const char* phase, std::string message) {
   throw native::BackendError({code, phase, std::move(message)});
-}
-
-void cuda(cudaError_t result, const char* what) {
-  if (result != cudaSuccess) {
-    fail(ErrorCode::kInternal, "cuda",
-         std::string(what) + ": " + cudaGetErrorString(result));
-  }
 }
 
 // TensorRT reports API failures through the logger on the calling thread. It
@@ -303,7 +296,8 @@ std::vector<Port> describe(const nvinfer1::ICudaEngine& engine,
   return ports;
 }
 
-std::shared_ptr<const Engine> load_engine(const native::LoadContext& context) {
+std::shared_ptr<const Engine> load_engine(const native::LoadContext& context,
+                                          std::span<const uint8_t> blob) {
   if (context.device < 0) {
     fail(ErrorCode::kUnsupported, "load",
          "TensorRT engines require CUDA execution");
@@ -314,11 +308,6 @@ std::shared_ptr<const Engine> load_engine(const native::LoadContext& context) {
   engine->replay = context.cuda_graph_replay;
   DeviceGuard guard(context.device);
   const std::string path(context.model_path);
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    fail(ErrorCode::kNotFound, "load", "open TensorRT engine " + path);
-  }
-  const std::vector<char> blob((std::istreambuf_iterator<char>(file)), {});
   static std::once_flag register_plugins;
   std::call_once(register_plugins, [] {
     if (!initLibNvInferPlugins(&Logger::instance(), "")) {
@@ -383,8 +372,7 @@ class Plugin final : public native::BackendPlugin {
       trt_fail("load", "create a TensorRT execution context");
     }
     if (!engine_->stream || engine_->replay) {
-      cuda(cudaStreamCreateWithFlags(&owned_stream_, cudaStreamNonBlocking),
-           "create TensorRT stream");
+      owned_stream_ = private_stream(engine_->stream);
     }
     stream_ = engine_->stream ? engine_->stream : owned_stream_;
     context_ = std::move(context);
@@ -430,6 +418,23 @@ class Plugin final : public native::BackendPlugin {
   Status run(std::span<const native::NamedTensor> inputs,
              std::span<const native::InputRoute> routes,
              std::span<const native::OutputBinding> outputs) override {
+    return run_prepared(inputs, routes, outputs, true);
+  }
+
+  Status enqueue(std::span<const native::NamedTensor> inputs,
+                 std::span<const native::InputRoute> routes,
+                 std::span<const native::OutputBinding> outputs) override {
+    if (!engine_->stream) {
+      fail(ErrorCode::kInvalidArgument, "execute",
+           "unsynchronized execution requires a caller CUDA stream");
+    }
+    return run_prepared(inputs, routes, outputs, false);
+  }
+
+  Status run_prepared(std::span<const native::NamedTensor> inputs,
+                      std::span<const native::InputRoute> routes,
+                      std::span<const native::OutputBinding> outputs,
+                      bool synchronize) {
     std::vector<const DLTensor*> in;
     for (const auto& fixed : fixed_inputs_) {
       in.push_back(&fixed.tensor);
@@ -445,10 +450,10 @@ class Plugin final : public native::BackendPlugin {
       targets.at(binding.position) = &binding.tensor.descriptor();
     }
     DeviceGuard guard(engine_->device);
-    if (engine_->replay) {
-      replay(in, targets);
+    if (engine_->replay && owned_stream_) {
+      replay(in, targets, synchronize);
     } else {
-      execute(in, targets, stream_);
+      execute(in, targets, stream_, synchronize);
     }
     return {};
   }
@@ -500,7 +505,8 @@ class Plugin final : public native::BackendPlugin {
   }
 
   void execute(std::span<const DLTensor* const> inputs,
-               std::span<const DLTensor* const> targets, cudaStream_t stream) {
+               std::span<const DLTensor* const> targets, cudaStream_t stream,
+               bool synchronize = true) {
     release_outputs();
     try {
       bind_inputs(inputs, stream);
@@ -510,22 +516,31 @@ class Plugin final : public native::BackendPlugin {
       }
     } catch (...) {
       // A staging copy or partial enqueue can still be using borrowed buffers.
-      cudaStreamSynchronize(stream);
+      if (synchronize) {
+        cudaStreamSynchronize(stream);
+      }
       throw;
     }
-    cuda(cudaStreamSynchronize(stream), "synchronize TensorRT execution");
+    if (synchronize) {
+      cuda(cudaStreamSynchronize(stream), "synchronize TensorRT execution");
+    }
   }
 
   // The engine checks before each run that binding addresses are unchanged,
   // so the captured graph reads the current values of the same buffers.
   void replay(std::span<const DLTensor* const> inputs,
-              std::span<const DLTensor* const> targets) {
+              std::span<const DLTensor* const> targets, bool synchronize) {
     if (graph_) {
       const auto launched = cudaGraphLaunch(graph_, stream_);
-      const auto completed = cudaStreamSynchronize(stream_);
+      const auto completed =
+          synchronize ? cudaStreamSynchronize(stream_) : cudaSuccess;
       cuda(launched, "launch the TensorRT CUDA graph");
       cuda(completed, "synchronize TensorRT execution");
       return;
+    }
+    if (!synchronize) {
+      fail(ErrorCode::kInvalidArgument, "execute",
+           "warm up per-model replay with a synchronous Run first");
     }
     // The first enqueue after binding applies TensorRT's deferred shape and
     // address updates. Run it outside the capture; its results are this call's.
@@ -667,10 +682,32 @@ class Plugin final : public native::BackendPlugin {
   cudaGraphExec_t graph_ = nullptr;
 };
 
+Status load_bytes(const native::LoadContext& context,
+                  std::span<const uint8_t> bytes,
+                  std::unique_ptr<native::BackendPlugin>* output) {
+  *output = std::make_unique<Plugin>(load_engine(context, bytes));
+  return {};
+}
+
+// Hosts without the optional byte loader still pass the engine path.
 Status load(const native::LoadContext& context,
             std::unique_ptr<native::BackendPlugin>* output) {
-  *output = std::make_unique<Plugin>(load_engine(context));
-  return {};
+  const std::string path(context.model_path);
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  if (!file) {
+    fail(ErrorCode::kNotFound, "load", "open TensorRT engine " + path);
+  }
+  const std::streamoff size = file.tellg();
+  if (size <= 0 || !std::in_range<size_t>(size) ||
+      !std::in_range<std::streamsize>(size) || !file.seekg(0)) {
+    fail(ErrorCode::kInvalidArgument, "load", "size TensorRT engine " + path);
+  }
+  auto bytes = std::make_unique_for_overwrite<uint8_t[]>(size);
+  if (!file.read(reinterpret_cast<char*>(bytes.get()), size) ||
+      file.peek() != std::char_traits<char>::eof() || file.bad()) {
+    fail(ErrorCode::kInvalidArgument, "load", "read TensorRT engine " + path);
+  }
+  return load_bytes(context, {bytes.get(), static_cast<size_t>(size)}, output);
 }
 
 }  // namespace
@@ -678,3 +715,4 @@ Status load(const native::LoadContext& context,
 }  // namespace leapp_tensorrt
 
 LEAPP_NATIVE_BACKEND(tensorrt, leapp_tensorrt::load)
+LEAPP_NATIVE_BACKEND_BYTES(tensorrt, leapp_tensorrt::load_bytes)

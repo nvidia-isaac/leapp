@@ -59,13 +59,11 @@ GROUPS = {
 }
 
 
-# Both Torch adapters instantiate C++ templates from PyTorch and its
-# LLVM-derived ArrayRef/SmallVector headers.
-TORCH_LICENSE = (
-    "Apache-2.0 AND BSD-3-Clause AND NCSA AND (Apache-2.0 WITH LLVM-exception)"
-)
-# Notice sets follow the source compiled into each binary. The Warp Torch
-# operators use PyTorch headers, and Triton's shared adapter code uses JSON.
+# LEAPP's own binaries declare Apache-2.0. Third-party code compiled into them
+# is covered by notice files, which follow the source compiled into each
+# binary: both Torch adapters instantiate templates from PyTorch and its
+# LLVM-derived ArrayRef/SmallVector headers, the Warp Torch operators use
+# PyTorch headers, and Triton's shared adapter code uses JSON.
 TORCH_HEADERS = ("LICENSE", "third_party/llvm-openmp/LICENSE.txt")
 JSON_NOTICE = "third_party/nlohmann/LICENSE.MIT"
 NATIVERT_HEADERS = (
@@ -75,32 +73,18 @@ NATIVERT_HEADERS = (
     "third_party/concurrentqueue/moodycamel/LICENSE.md",
 )
 TORCH_NOTICES = {
-    "torch": (TORCH_LICENSE, TORCH_HEADERS),
-    "triton-torchscript": (TORCH_LICENSE + " AND MIT", TORCH_HEADERS),
-    "nativert": (
-        TORCH_LICENSE + " AND MIT AND (BSD-2-Clause OR BSL-1.0)",
-        NATIVERT_HEADERS,
-    ),
-    # The backend also links the Rust tokenizer, including Oniguruma's C code.
-    "nativert-backend": (
-        TORCH_LICENSE + " AND MIT AND BSD-2-Clause AND (BSD-2-Clause OR BSL-1.0)",
-        NATIVERT_HEADERS,
-    ),
+    "torch": TORCH_HEADERS,
+    "triton-torchscript": TORCH_HEADERS,
+    "nativert": NATIVERT_HEADERS,
 }
 TORCH_COMPONENTS = {
     "leapp-backend-torchscript": "torch",
     "leapp-triton-torchscript": "triton-torchscript",
-    "leapp-backend-nativert": "nativert-backend",
+    "leapp-backend-nativert": "nativert",
     "leapp-triton-nativert": "nativert",
     "leapp-libs-nativert": "nativert",
     "leapp-warp-triton-nativert": "torch",
 }
-
-
-def component_license(component, default="Apache-2.0"):
-    if component in TORCH_COMPONENTS:
-        return TORCH_NOTICES[TORCH_COMPONENTS[component]][0]
-    return default
 
 
 def torch_notices(sdk, torch_version, component):
@@ -123,7 +107,7 @@ def torch_notices(sdk, torch_version, component):
             )
     roots.extend((torch, torch / "share/licenses/libtorch"))
     notices = []
-    for relative in TORCH_NOTICES[TORCH_COMPONENTS[component]][1]:
+    for relative in TORCH_NOTICES[TORCH_COMPONENTS[component]]:
         for root in roots:
             notice = root / relative
             if notice.is_file() and notice.stat().st_size:
