@@ -386,6 +386,12 @@ The header and module comments describe required methods, registration, ABI,
 ownership, and threading. Use `torch/plugin.cc` and its adjacent executor files
 as the shared TorchScript/NativeRT implementation example.
 
+Select `ArtifactSource::Path` for formats that resolve external files. For a
+self-contained model, the registry can request `ArtifactSource::Bytes`. C++
+plugins opt in with `LEAPP_NATIVE_BACKEND_BYTES(name, loader)` alongside the
+required path loader. Consume the borrowed bytes synchronously. The optional
+symbol leaves the v1 table unchanged and older plugins use the path loader.
+
 Every `BackendPlugin` method and loader argument has a C++ counterpart in
 `BackendPlugin` or `LoadContext`; change both in one commit with `detail/abi.h`,
 `bridge/ffi.rs`, `bridge.rs`, `cxx/src/adapter.cc` and the C++ fixture tests.

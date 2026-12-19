@@ -379,6 +379,28 @@ fn sha256_is_optional_but_verified_when_present() {
 }
 
 #[test]
+fn large_model_checksums_fail_eagerly_in_bundle_order() {
+    use sha2::{Digest, Sha256};
+
+    let mut f = Fixture::new();
+    for (name, backend, byte) in [("z_observation", "onnx", 1), ("a_policy", "trt", 2)] {
+        let bytes = vec![byte; 4 * 1024 * 1024];
+        fs::write(f.directory.path().join(name), &bytes).unwrap();
+        let params = &mut f.value["models"][name]["parameters"];
+        params["backend"] = Value::String(backend.into());
+        params["model_path"] = Value::String(name.into());
+        params["sha256sum"] = Value::String(format!("{:X}", Sha256::digest(bytes)));
+    }
+    f.open();
+    for name in ["a_policy", "z_observation"] {
+        f.value["models"][name]["parameters"]["sha256sum"] = Value::String("wrong".into());
+        f.fail("artifact", &format!("node {name} artifact"));
+    }
+    fs::remove_file(f.directory.path().join("a_policy")).unwrap();
+    f.fail("artifact", "SHA256 mismatch");
+}
+
+#[test]
 fn preserves_md5_metadata_and_accepts_uppercase_sha256() {
     let mut f = Fixture::new();
     for node in f.value["models"].as_mapping_mut().unwrap().values_mut() {

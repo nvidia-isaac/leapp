@@ -26,7 +26,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -297,7 +296,8 @@ std::vector<Port> describe(const nvinfer1::ICudaEngine& engine,
   return ports;
 }
 
-std::shared_ptr<const Engine> load_engine(const native::LoadContext& context) {
+std::shared_ptr<const Engine> load_engine(const native::LoadContext& context,
+                                          std::span<const uint8_t> blob) {
   if (context.device < 0) {
     fail(ErrorCode::kUnsupported, "load",
          "TensorRT engines require CUDA execution");
@@ -308,11 +308,6 @@ std::shared_ptr<const Engine> load_engine(const native::LoadContext& context) {
   engine->replay = context.cuda_graph_replay;
   DeviceGuard guard(context.device);
   const std::string path(context.model_path);
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    fail(ErrorCode::kNotFound, "load", "open TensorRT engine " + path);
-  }
-  const std::vector<char> blob((std::istreambuf_iterator<char>(file)), {});
   static std::once_flag register_plugins;
   std::call_once(register_plugins, [] {
     if (!initLibNvInferPlugins(&Logger::instance(), "")) {
@@ -660,10 +655,32 @@ class Plugin final : public native::BackendPlugin {
   cudaGraphExec_t graph_ = nullptr;
 };
 
+Status load_bytes(const native::LoadContext& context,
+                  std::span<const uint8_t> bytes,
+                  std::unique_ptr<native::BackendPlugin>* output) {
+  *output = std::make_unique<Plugin>(load_engine(context, bytes));
+  return {};
+}
+
+// Hosts without the optional byte loader still pass the engine path.
 Status load(const native::LoadContext& context,
             std::unique_ptr<native::BackendPlugin>* output) {
-  *output = std::make_unique<Plugin>(load_engine(context));
-  return {};
+  const std::string path(context.model_path);
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  if (!file) {
+    fail(ErrorCode::kNotFound, "load", "open TensorRT engine " + path);
+  }
+  const std::streamoff size = file.tellg();
+  if (size <= 0 || !std::in_range<size_t>(size) ||
+      !std::in_range<std::streamsize>(size) || !file.seekg(0)) {
+    fail(ErrorCode::kInvalidArgument, "load", "size TensorRT engine " + path);
+  }
+  auto bytes = std::make_unique_for_overwrite<uint8_t[]>(size);
+  if (!file.read(reinterpret_cast<char*>(bytes.get()), size) ||
+      file.peek() != std::char_traits<char>::eof() || file.bad()) {
+    fail(ErrorCode::kInvalidArgument, "load", "read TensorRT engine " + path);
+  }
+  return load_bytes(context, {bytes.get(), static_cast<size_t>(size)}, output);
 }
 
 }  // namespace
@@ -671,3 +688,4 @@ Status load(const native::LoadContext& context,
 }  // namespace leapp_tensorrt
 
 LEAPP_NATIVE_BACKEND(tensorrt, leapp_tensorrt::load)
+LEAPP_NATIVE_BACKEND_BYTES(tensorrt, leapp_tensorrt::load_bytes)
