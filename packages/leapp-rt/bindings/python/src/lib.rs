@@ -41,12 +41,17 @@ fn diagnostic(py: Python<'_>, error: PyErr, code: ErrorCode, phase: &str) -> PyE
     result.err().unwrap_or(error)
 }
 
-fn runtime_error(error: impl std::fmt::Display) -> PyErr {
-    RuntimeError::new_err(error.to_string())
+fn runtime_error(
+    py: Python<'_>,
+    error: impl std::fmt::Display,
+    code: ErrorCode,
+    phase: &str,
+) -> PyErr {
+    diagnostic(py, RuntimeError::new_err(error.to_string()), code, phase)
 }
 
 fn execution_error(py: Python<'_>, error: lrt::RuntimeError) -> PyErr {
-    diagnostic(py, runtime_error(&error), error.code(), error.phase())
+    runtime_error(py, &error, error.code(), error.phase())
 }
 
 fn location(text: &str) -> PyResult<MemoryLocation> {
