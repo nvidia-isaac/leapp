@@ -148,9 +148,12 @@ fn cxx_prepared_routes_and_peer_state_cross_the_bridge() {
                     boundary: 0,
                 }],
                 &[(0, binding)],
+                true,
             )
             .unwrap();
-        model.run(&[], &[], &[]).unwrap();
+        let error = model.run(&[], &[], &[], false).unwrap_err();
+        assert!(error.to_string().contains("fixture enqueue"));
+        model.run(&[], &[], &[], true).unwrap();
     }
     drop(model);
     std::hint::black_box(&mut target);

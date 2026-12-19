@@ -46,7 +46,7 @@ pub(super) struct InputRoute {
 /// on different host threads (`Send`, not `Sync`). Peers share loaded models and
 /// weights. Backends own their bindings, SDK handles and shared model lifetime.
 /// Inputs are read-only: isolate SDK input mutation/retention inside the backend.
-/// Complete all work accessing borrowed storage before returning, including
+/// Unless explicitly enqueued, complete work on borrowed storage before returning, including
 /// errors and unwinding. Drop bindings before buffers and retain libraries until
 /// their final SDK handle is destroyed. Preparation failures must also be safe
 /// to drop; the engine discards that workspace rather than silently falling back.
@@ -121,7 +121,9 @@ pub(super) trait BackendPlugin: Send {
     /// Each route maps an argument position to its index in the supplied inputs.
     /// Unrouted arguments retain their prepared workspace bindings. The engine
     /// has already established input compatibility, placement and alignment.
-    /// Complete all work and restore bindings before returning, including errors.
+    /// With synchronize=true, complete all work before returning, including errors.
+    /// With false, order all accesses on the caller stream or return Unsupported.
+    /// Only retain data addresses, never invocation descriptors or metadata.
     /// Only forwarded_output may retain completed views until release_outputs.
     /// Opt-in replay may retain
     /// addresses, checked by the engine before each run. Errors propagate without retry.
@@ -129,12 +131,14 @@ pub(super) trait BackendPlugin: Send {
     /// entry point, with no borrowing/staging selection during dispatch.
     /// # Safety
     /// Output bindings are writable, disjoint, compatible, and alive through graph
-    /// completion and release_outputs.
+    /// completion and release_outputs. For synchronize=false the caller retains
+    /// exclusive access to session and buffers until the GPU finishes.
     unsafe fn run(
         &mut self,
         _inputs: &[(&str, BorrowedTensor<'_>)],
         _routes: &[InputRoute],
         _outputs: &[(usize, DLTensor)],
+        _synchronize: bool,
     ) -> Result<()> {
         Err(crate::error::Unsupported("backend has no prepared execution path".into()).into())
     }

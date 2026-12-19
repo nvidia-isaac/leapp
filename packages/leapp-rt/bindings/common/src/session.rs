@@ -114,11 +114,15 @@ impl SessionHandle {
         inputs: &HashMap<&str, BorrowedTensor<'_>>,
         outputs: &mut HashMap<&str, OutputBuffer<'_>>,
     ) -> Result<RunResult, Error> {
-        self.session
-            .lock()
-            .map_err(|_| Error::Lock)?
-            .run_into(inputs, outputs)
-            .map_err(Error::Runtime)
+        self.with_session(|session| session.run_into(inputs, outputs))
+    }
+    /// Serialize a binding operation with run, reset, peer creation and close.
+    pub fn with_session<T>(
+        &self,
+        operation: impl FnOnce(&mut Session) -> Result<T, RuntimeError>,
+    ) -> Result<T, Error> {
+        let mut session = self.session.lock().map_err(|_| Error::Lock)?;
+        operation(&mut session).map_err(Error::Runtime)
     }
     /// Run once on synthetic inputs under the run lock, keeping the prior feedback.
     pub fn warmup(&self) -> Result<(), Error> {

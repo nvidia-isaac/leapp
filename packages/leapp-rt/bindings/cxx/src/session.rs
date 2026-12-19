@@ -182,11 +182,13 @@ pub unsafe fn session_set_feedback(
 
 /// # Safety
 /// Inputs must reference live, ready, immutable storage at their declared locations.
-/// Output descriptors must retain live, writable storage and metadata until return.
+/// Retain metadata until return and storage through GPU completion. For
+/// synchronize=false the caller accepts Session::enqueue_into's safety contract.
 pub unsafe fn session_run(
     session: &SessionHandle,
     inputs: &[ffi::Input],
     buffers: &[ffi::Input],
+    synchronize: bool,
     output: &mut ResultHandle,
 ) -> ffi::StatusData {
     let Some(session) = &session.0 else {
@@ -200,7 +202,7 @@ pub unsafe fn session_run(
                 return Err(crate::invalid("null DLPack input"));
             }
             // SAFETY: Session::Run requires valid descriptors, metadata, and ready
-            // immutable storage until this synchronous call completes.
+            // storage through completion on the configured stream.
             let view = unsafe { lrt::dlpack::BorrowedTensor::new(&*ptr) };
             let name = std::str::from_utf8(&input.name)
                 .map_err(|_| crate::invalid("input name is not UTF-8"))?;
@@ -241,7 +243,13 @@ pub unsafe fn session_run(
             return crate::invalid("duplicate output name");
         }
     }
-    crate::binding_status(session.run_into(&views, &mut outputs).map(|r| {
+    // SAFETY: C++ callers opting out retain the session and all buffers.
+    let result = if synchronize {
+        session.run_into(&views, &mut outputs)
+    } else {
+        session.with_session(|session| unsafe { session.enqueue_into(&views, &mut outputs) })
+    };
+    crate::binding_status(result.map(|r| {
         output.0 = Some(r);
     }))
 }

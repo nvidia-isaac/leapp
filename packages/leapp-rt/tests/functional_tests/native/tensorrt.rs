@@ -76,6 +76,7 @@ fn tensorrt_engines_run_prepared_peers_streams_and_replay() {
             // Ordinary calls bind each destination per call; replay keeps one.
             let targets = [slot(&mut transfers, 99.), slot(&mut transfers, 99.)];
             let start = &start;
+            let stream_owner = &owner;
             move || {
                 start.wait();
                 for step in 0..4 {
@@ -96,14 +97,20 @@ fn tensorrt_engines_run_prepared_peers_streams_and_replay() {
                     ]);
                     let target = &targets[if replay { 0 } else { step % 2 }];
                     let descriptor = *target.view().unwrap().descriptor();
-                    session
-                        .run_into(
-                            &inputs,
-                            &mut HashMap::from([("policy/action", unsafe {
-                                OutputBuffer::new(&descriptor).unwrap()
-                            })]),
-                        )
-                        .unwrap();
+                    let mut outputs = HashMap::from([("policy/action", unsafe {
+                        OutputBuffer::new(&descriptor).unwrap()
+                    })]);
+                    if step == 1
+                        && stream.is_some_and(|s| s.as_raw() as usize == stream_owner.address())
+                    {
+                        // SAFETY: keep both peers' workspaces and buffers alive
+                        // and wait for this stream before reading or reusing them.
+                        let result = unsafe { session.enqueue_into(&inputs, &mut outputs) };
+                        stream_owner.synchronize().unwrap();
+                        result.unwrap();
+                    } else {
+                        session.run_into(&inputs, &mut outputs).unwrap();
+                    }
                     assert_eq!(values(target, &mut transfers), expected);
                     if !replay {
                         // Unsupplied outputs are lent without copies.
