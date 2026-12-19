@@ -55,6 +55,15 @@ def crate_notices(package):
                     .replace("\r\n", "\n")
                     .replace("\r", "\n")
                 )
+        if name == "sha2-asm":
+            # The Linux ARM64 source has a separate MIT attribution.
+            source = "src/sha256_aarch64.S"
+            header, end, _ = (
+                archive.extractfile(prefix + source).read().decode().partition("*/")
+            )
+            if not end or "MIT License" not in header:
+                raise RuntimeError(f"Missing assembly notice: {filename}")
+            notices[source] = header + end
     if not metadata.get("license") or not notices:
         raise RuntimeError(f"Missing license expression or notices: {filename}")
     return metadata["license"], dict(sorted(notices.items()))

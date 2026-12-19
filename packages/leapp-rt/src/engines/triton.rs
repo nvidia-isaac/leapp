@@ -9,7 +9,7 @@ mod native;
 use super::native::backends::onnx;
 use crate::dlpack::{BorrowedTensor, SharedTensor};
 use crate::OutputPlacement;
-use anyhow::ensure;
+use anyhow::{ensure, Context};
 use native::error::{Error, ErrorKind, Result};
 use std::path::PathBuf;
 
@@ -74,6 +74,20 @@ pub(super) fn open(
     graph: &crate::session::graph::Graph<'_>,
     options: &crate::SessionOptions,
 ) -> std::result::Result<std::sync::Arc<dyn crate::engines::Engine>, crate::RuntimeError> {
+    // Triton loads plans by path through its generated model repository.
+    for (name, node) in &bundle.0.description.models {
+        if node.parameters.backend == "trt" {
+            node.parameters
+                .verify_path_checksum()
+                .with_context(|| {
+                    format!(
+                        "node {name} artifact {}",
+                        node.parameters.model_path.display()
+                    )
+                })
+                .map_err(|e| crate::RuntimeError::new("load", e))?;
+        }
+    }
     native::load()?;
     options.output_placement.validate()?;
     let installation = Options::default();

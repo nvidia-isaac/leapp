@@ -182,7 +182,7 @@ class TorchPatchBackend:
 
             if is_traced:
                 name, context = data.name, data.context_obj
-                raw_data = data.data
+                raw_data = data.native
             else:
                 raw_data = data
 

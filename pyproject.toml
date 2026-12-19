@@ -51,6 +51,7 @@ dependencies = [
     "torch>=2.7.0",
     "PyYAML>=6.0",
     "onnx>=1.19.0",
+    "onnxruntime>=1.20.0",
     "onnxscript>=0.7.1",
     "safetensors>=0.5.0",
     # Visualization layout/render deps.
@@ -59,7 +60,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-onnx = ["onnxruntime>=1.20.0"]
 dev = [
     "pytest",
     "ruff==0.17.1",
@@ -76,12 +76,10 @@ test = [
 warp-cu12 = [
     "warp-lang>=1.20",
     "cupti-python>=12.8,<13; sys_platform == 'linux'",
-    "onnxruntime-gpu[cuda,cudnn]>=1.20.0,<1.27",
 ]
 warp-cu13 = [
     "warp-lang>=1.20",
     "cupti-python>=13,<14; sys_platform == 'linux'",
-    "onnxruntime-gpu[cuda,cudnn]>=1.27.0",
 ]
 
 [tool.ruff]
@@ -101,9 +99,7 @@ exclude = ["examples/**"]
 
 [tool.uv]
 conflicts = [
-    # The CPU and GPU wheels install the same onnxruntime module.
     [
-        { extra = "onnx" },
         { extra = "warp-cu12" },
         { extra = "warp-cu13" },
     ],

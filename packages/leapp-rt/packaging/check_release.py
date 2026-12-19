@@ -131,8 +131,8 @@ def check_crate(path, version):
     )
 
 
-def check_wheel(path, report_dir, root=ROOT):
-    """Require dependency notices and one extension with only system ELF imports."""
+def check_wheel(path, report_dir, root=ROOT, *, bundled=False):
+    """Check the wheel payload and the core extension's system-only imports."""
     with ZipFile(path) as archive:
         libraries = []
         for member in archive.infolist():
@@ -144,9 +144,18 @@ def check_wheel(path, report_dir, root=ROOT):
                 r"\.(so(?:\..*)?|a|dll|pyd)$", member.filename
             ):
                 libraries.append(member.filename)
-        if len(libraries) != 1 or not re.fullmatch(
-            r"lrt/_native\.[^/]+\.so", libraries[0]
-        ):
+        core = [p for p in libraries if re.fullmatch(r"lrt/_native\.[^/]+\.so", p)]
+        expected = set()
+        if bundled:
+            dist = "-".join(path.name.split("-", 2)[:2])
+            namespace = f"{dist}.data/platlib/_leapp_rt_bundled_backends"
+            expected = {
+                f"{namespace}/backends/torchscript/libleapp_torchscript.so",
+                f"{namespace}/backends/nativert/libleapp_nativert_backend.so",
+                f"{namespace}/backends/tensorrt/libleapp_tensorrt_backend.so",
+                f"{namespace}/lib/libleapp_nativert.so",
+            }
+        if len(core) != 1 or sorted(libraries) != sorted([*core, *expected]):
             raise RuntimeError(f"Unexpected wheel binaries: {libraries}")
         for name in ("LICENSE-LEAPP", "THIRD-PARTY-NOTICES.txt"):
             members = [
@@ -177,7 +186,7 @@ def check_wheel(path, report_dir, root=ROOT):
             )
         with tempfile.TemporaryDirectory(prefix="leapp-wheel-") as directory:
             library = Path(directory) / "native.so"
-            library.write_bytes(archive.read(libraries[0]))
+            library.write_bytes(archive.read(core[0]))
             dynamic = subprocess.check_output(
                 ["readelf", "-d", str(library)], text=True
             )
@@ -210,7 +219,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="Expected runtime-vVERSION release tag")
     parser.add_argument("--crate", type=Path, help="Core .crate archive to inspect")
-    parser.add_argument("--wheel", type=Path, nargs="+", help="Core wheels to audit")
+    parser.add_argument("--wheel", type=Path, nargs="+", help="Runtime wheels to audit")
+    parser.add_argument(
+        "--bundled", action="store_true", help="Require bundled plugins"
+    )
     parser.add_argument("--report-dir", type=Path, default=ROOT / "target/wheel-audits")
     args = parser.parse_args()
     version = check_versions(tag=args.tag)
@@ -218,7 +230,7 @@ def main():
     if args.crate:
         check_crate(args.crate, version)
     for wheel in args.wheel or []:
-        check_wheel(wheel, args.report_dir)
+        check_wheel(wheel, args.report_dir, bundled=args.bundled)
 
 
 if __name__ == "__main__":

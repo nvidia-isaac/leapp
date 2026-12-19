@@ -136,8 +136,8 @@ class TracedNpArray(TracedData, np.ndarray, metaclass=_TracedNpArrayMeta):
         return torch.from_numpy(array)
 
     @property
-    def data(self) -> np.ndarray:
-        """Get the underlying datatype."""
+    def native(self) -> np.ndarray:
+        """Return a plain ndarray view without LEAPP tracing."""
         return self.view(np.ndarray)
 
     # =========================================================================

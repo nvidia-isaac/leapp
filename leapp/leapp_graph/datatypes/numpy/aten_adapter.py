@@ -58,11 +58,6 @@ class _NumpyMutationError(NotImplementedError):
     """An unsupported mutation cannot be treated as an unused pure branch."""
 
 
-def _failed_numpy_capture(message, *inputs):
-    """Dependency marker; live markers are rejected before graph export."""
-    raise NotImplementedError(message)
-
-
 def capture_numpy_call(source, func, args, kwargs):
     """Log recoverable translation errors and retain their output dependencies."""
     label = f"NumPy {getattr(func, '__module__', 'numpy')}.{func.__name__} in node {source.context}"
@@ -132,10 +127,7 @@ def capture_numpy_call(source, func, args, kwargs):
         )
 
         def wrap(value):
-            proxy = source._context.tracer.create_proxy(
-                "call_function", _failed_numpy_capture, (message, *inputs), {}
-            )
-            proxy.node.meta["leapp_capture_error"] = message
+            proxy = source.create_failed_proxy(message, *inputs)
             return source._new(np.asarray(value), proxy)
 
         return TracedData._map_structure(expected, wrap)
@@ -206,7 +198,9 @@ def _capture_numpy_call(source, func, args, kwargs, implementation, label):
         )
 
     try:
-        examples = tuple(torch.from_numpy(np.array(x.data, copy=True)) for x in inputs)
+        examples = tuple(
+            torch.from_numpy(np.array(x.native, copy=True)) for x in inputs
+        )
         # With variable axes, record sizes symbolically so a size the lowering
         # reads (e.g. sort's topk k) follows the runtime size. Without duck
         # shaping, equal example sizes are not assumed equal at runtime.

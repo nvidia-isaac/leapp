@@ -379,6 +379,67 @@ fn sha256_is_optional_but_verified_when_present() {
 }
 
 #[test]
+fn only_self_contained_hashed_tensorrt_bundles_wait_for_session_open() {
+    let mut f = Fixture::new();
+    let first = &mut f.value["models"]["z_observation"]["parameters"];
+    first["backend"] = value("tensorrt");
+    first.as_mapping_mut().unwrap().remove("warp_segments");
+    first.as_mapping_mut().unwrap().remove("custom_options");
+    f.value["models"]["a_policy"]["parameters"]["backend"] = value("trt");
+    fs::write(f.directory.path().join("model.bin"), b"xyz").unwrap();
+
+    let bundle = f.open();
+    assert_eq!(
+        bundle.pipeline_inputs()[0].name(),
+        "z_observation/joint_pos"
+    );
+    // Reject corrupt plans before attempting to start the Triton server.
+    let options = lrt::SessionOptions {
+        engine: lrt::EngineKind::Triton,
+        ..Default::default()
+    };
+    let error = lrt::Session::open(&bundle, options).err().unwrap();
+    assert!(error.to_string().contains("node z_observation"), "{error}");
+    assert!(error.to_string().contains("SHA256 mismatch"), "{error}");
+
+    for (key, replacement) in [
+        ("backend", "onnx"),
+        ("sha256sum", "null"),
+        ("external_data", "weights.bin"),
+    ] {
+        let params = &mut f.value["models"]["a_policy"]["parameters"];
+        let old = params.clone();
+        params[key] = value(replacement);
+        f.fail("artifact", "SHA256 mismatch");
+        f.value["models"]["a_policy"]["parameters"] = old;
+    }
+    fs::remove_file(f.directory.path().join("model.bin")).unwrap();
+    f.fail("artifact", "model.bin");
+}
+
+#[test]
+fn large_model_checksums_fail_eagerly_in_bundle_order() {
+    use sha2::{Digest, Sha256};
+
+    let mut f = Fixture::new();
+    for (name, backend, byte) in [("z_observation", "onnx", 1), ("a_policy", "trt", 2)] {
+        let bytes = vec![byte; 4 * 1024 * 1024];
+        fs::write(f.directory.path().join(name), &bytes).unwrap();
+        let params = &mut f.value["models"][name]["parameters"];
+        params["backend"] = Value::String(backend.into());
+        params["model_path"] = Value::String(name.into());
+        params["sha256sum"] = Value::String(format!("{:X}", Sha256::digest(bytes)));
+    }
+    f.open();
+    for name in ["a_policy", "z_observation"] {
+        f.value["models"][name]["parameters"]["sha256sum"] = Value::String("wrong".into());
+        f.fail("artifact", &format!("node {name} artifact"));
+    }
+    fs::remove_file(f.directory.path().join("a_policy")).unwrap();
+    f.fail("artifact", "SHA256 mismatch");
+}
+
+#[test]
 fn preserves_md5_metadata_and_accepts_uppercase_sha256() {
     let mut f = Fixture::new();
     for node in f.value["models"].as_mapping_mut().unwrap().values_mut() {

@@ -23,23 +23,10 @@ from typing import Tuple, Any
 import numpy as np
 import torch
 import onnx
+import onnxruntime as ort
 
 from leapp.utils.logging import _get_logger
 from leapp.leapp_graph.custom_operator_registry import setup_onnx_runtimes
-
-
-def _require_onnxruntime():
-    try:
-        import onnxruntime
-    except ModuleNotFoundError as exc:
-        if exc.name != "onnxruntime":
-            raise
-        raise ImportError(
-            "ONNX replay requires ONNX Runtime. Install 'leapp[onnx]' for CPU "
-            "or a compatible onnxruntime-gpu wheel for CUDA. The warp-cu12 and "
-            "warp-cu13 extras include the GPU wheel."
-        ) from exc
-    return onnxruntime
 
 
 def _functional_copy_symbolic(graph, destination, source, non_blocking):
@@ -220,9 +207,10 @@ class SimplifiedONNXProgram:
             except Exception:
                 pass  # Silently ignore cleanup errors
 
-    @staticmethod
-    def _get_providers(available_providers):
+    def _get_providers(self):
         """Get execution providers, always preferring CUDA when available."""
+        available_providers = ort.get_available_providers()
+
         if "CUDAExecutionProvider" in available_providers:
             return ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
@@ -314,8 +302,7 @@ class SimplifiedONNXProgram:
         """Create the inference session if not already created."""
         if self._session is None:
             model_path = os.path.join(self._source_dir, self._source_filename)
-            ort = _require_onnxruntime()
-            providers = self._get_providers(ort.get_available_providers())
+            providers = self._get_providers()
             sess_options = ort.SessionOptions()
             setup_onnx_runtimes(
                 sess_options, onnx.load(model_path, load_external_data=False)
@@ -496,7 +483,6 @@ class ExportBackend(abc.ABC):
             )
         model = SimplifiedONNXProgram(model_path)
         self.compiled_model = model
-        ort = _require_onnxruntime()
         has_ort_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
         self.runtime_device = (
             "cuda" if (torch.cuda.is_available() and has_ort_cuda) else "cpu"

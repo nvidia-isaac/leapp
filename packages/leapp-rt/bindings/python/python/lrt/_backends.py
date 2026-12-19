@@ -3,8 +3,7 @@
 
 """Discover pip-installed backends when a session first opens.
 
-LEAPP's backend wheels contain only its plugins. ONNX Runtime, PyTorch, CUDA and
-TensorRT come from their own PyPI packages.
+ONNX Runtime, PyTorch, CUDA and TensorRT come from their own Python packages.
 """
 
 import base64
@@ -21,9 +20,11 @@ from importlib.metadata import (
 )
 from importlib.util import find_spec
 import json
+import operator
 import os
 from pathlib import Path
 import platform
+import re
 import sys
 
 CUDA = "13"
@@ -187,15 +188,19 @@ def _plugins():
 
     Mismatched LEAPP plugin wheels fail every session: they are one installation.
     """
-    spec = find_spec("_leapp_rt_backends")
-    if spec is None:
-        return None, {}, {}
-    roots = list(spec.submodule_search_locations or [])
-    if len(roots) != 1:
-        raise RuntimeError(
-            "Optional LEAPP backend wheels must share one installation prefix"
-        )
-    root = Path(roots[0])
+    # Resolve bundled plugins beside this copy of lrt. A virtual environment
+    # can expose both its wheel and a system installation on sys.path.
+    root = Path(__file__).resolve().parents[1] / "_leapp_rt_bundled_backends"
+    if not root.is_dir():
+        spec = find_spec("_leapp_rt_backends")
+        if spec is None:
+            return None, {}, {}
+        roots = list(spec.submodule_search_locations or [])
+        if len(roots) != 1:
+            raise RuntimeError(
+                "Optional LEAPP backend wheels must share one installation prefix"
+            )
+        root = Path(roots[0])
     manifests = [
         json.loads(path.read_text())
         for path in sorted((root / "metadata").glob("*.json"))
@@ -224,26 +229,34 @@ def _plugins():
                 f"Backend {item['package']} requires glibc {item['glibc']}"
             )
     problems, preload = {}, {}
+    # Release wheels bundle every plugin, so check the packages its extra
+    # installs: LibTorch and TensorRT plugins must load the release they were
+    # built against. Older manifests rely on their wheel's Requires-Dist.
+    for item in manifests:
+        if unmet := _unmet(item.get("requirements", ())):
+            backend = item["package"].split("-")[2]
+            problems[backend] = _install_hint(backend, ", ".join(unmet))
+    unusable = set(problems)
     torch_backends = {item["package"].split("-")[2] for item in manifests} & {
         "torchscript",
         "nativert",
-    }
+    } - unusable
     if torch_backends:
         torch = find_spec("torch")
         locations = list(torch.submodule_search_locations or []) if torch else []
         if not any((Path(p) / "lib/libtorch_cuda.so").is_file() for p in locations):
             installed = _version("torch")
-            torch_problem = (
-                "LEAPP's TorchScript and NativeRT backends need a CUDA build of torch, "
-                + (
-                    f"but torch {installed} is CPU-only. Install PyPI's build, which "
-                    "uses CUDA 13: pip install --force-reinstall "
-                    f"--index-url https://pypi.org/simple 'torch=={installed.split('+')[0]}'"
+            for backend in torch_backends:
+                problems[backend] = (
+                    "LEAPP's TorchScript and NativeRT backends need a CUDA build of "
+                    f"torch, but torch {installed} is CPU-only. Install PyPI's build, "
+                    "which uses CUDA 13: pip install --force-reinstall --index-url "
+                    f"https://pypi.org/simple 'torch=={installed.split('+')[0]}'"
                     if installed
-                    else "but torch is not installed"
+                    else _install_hint(
+                        backend, "a CUDA build of torch, which is not installed"
+                    )
                 )
-            )
-            problems.update(dict.fromkeys(torch_backends, torch_problem))
     for item in manifests:
         backend = item["package"].split("-")[2]
         if backend in problems:
@@ -253,7 +266,64 @@ def _plugins():
             preload[backend] = paths
         except RuntimeError as error:
             problems[backend] = str(error)
+    # With no extra installed, keep the core's own defaults ($CONDA_PREFIX,
+    # /opt/leapp-rt/backends), including its ONNX Runtime fallback, as a
+    # core-only installation did before plugins were bundled.
+    if unusable >= {item["package"].split("-")[2] for item in manifests}:
+        return None, problems, preload
     return root / "backends", problems, preload
+
+
+def _unmet(requirements):
+    unmet = []
+    for requirement in requirements:
+        name, specifier = re.fullmatch(r"([A-Za-z0-9._-]+)(.*)", requirement).groups()
+        installed = _version(name)
+        if installed is None:
+            unmet.append(f"{requirement} (not installed)")
+        elif not _satisfies(installed, specifier):
+            unmet.append(f"{requirement} (installed {installed})")
+    return unmet
+
+
+COMPARE = {
+    "==": operator.eq,
+    "!=": operator.ne,
+    ">=": operator.ge,
+    "<=": operator.le,
+    ">": operator.gt,
+    "<": operator.lt,
+}
+
+
+def _satisfies(installed, specifier):
+    """Compare releases against the ranges wheels.provider() writes.
+
+    Local labels such as +cu130 are ignored, as pip does for these ranges.
+    """
+    have = _release(installed)
+    for clause in filter(None, (part.strip() for part in specifier.split(","))):
+        op, value = re.fullmatch(r"(==|!=|>=|<=|>|<)\s*(\S+)", clause).groups()
+        want = _release(value)
+        width = max(len(have), len(want))
+        have, want = (r + (0,) * (width - len(r)) for r in (have, want))
+        if not COMPARE[op](have, want):
+            return False
+    return True
+
+
+def _release(text):
+    return tuple(map(int, re.match(r"\d+(?:\.\d+)*", text).group().split(".")))
+
+
+def _install_hint(backend, problem):
+    index = (
+        "--extra-index-url https://pypi.nvidia.com " if backend == "tensorrt" else ""
+    )
+    return (
+        f"LEAPP's {backend} backend needs {problem}. Install its packages with: "
+        f"pip install {index}'leapp-rt[{backend}]'"
+    )
 
 
 def _external_preloads(site, libraries):

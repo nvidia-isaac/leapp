@@ -16,6 +16,7 @@ import pytest
 import torch
 import warnings
 
+from leapp import Axis, TensorSemantics
 from leapp.leapp_graph.traced_node import TracedTensorNode
 from leapp.leapp_graph.datatypes import TracedTensor
 
@@ -739,6 +740,32 @@ class TestTracedTensor(unittest.TestCase):
         self.assertTrue(x_float.is_floating_point())
         self.assertEqual(x_int.dtype, torch.int32)
         self.assertFalse(x_int.is_floating_point())
+
+        self.assertIs(type(x_float.native), torch.Tensor)
+        self.assertEqual(x_float.native.data_ptr(), x_float.data_ptr())
+
+    def test_data_read_preserves_runtime_dependency(self):
+        """PyTorch's data alias retains LEAPP tracing on changed-input replay."""
+        for variable in (False, True):
+            with self.subTest(variable=variable):
+                ctx = TracedTensorNode(name="data_alias", node_index=0)
+                sample = torch.tensor([2.0, 3.0])
+                semantics = (
+                    TensorSemantics("x", sample, axes=[Axis(size=(8,))])
+                    if variable
+                    else None
+                )
+                x = ctx.create_input(sample, name="x", semantics=semantics)
+                alias = x.data
+                self.assertIsInstance(alias, TracedTensor)
+                self.assertFalse(alias.requires_grad)
+                self.assertEqual(alias.native.data_ptr(), x.native.data_ptr())
+                result = x + alias * 2
+                ctx.compile_trace({"result": result})
+
+                fresh = torch.tensor([5.0, 7.0, 11.0] if variable else [5.0, 7.0])
+                for values in (sample, fresh):
+                    torch.testing.assert_close(ctx.m(values), values * 3)
 
     def test_reshape_accepts_list_shape(self):
         """Match Tensor.reshape semantics used by libraries such as einops."""

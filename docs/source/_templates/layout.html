@@ -29,4 +29,36 @@ SPDX-License-Identifier: Apache-2.0
 }
 </script>
 {% endif %}
+{% if pagename == 'guides/export' %}
+<script>
+// Preserve bookmarks to sections moved out of the export overview.
+(() => {
+  const redirects = new Map([
+    ["backend-names-and-aliases", "#export-choose-backend"],
+    ["variable-input-sizes", "#export-variable-sizes"],
+    ["torchscript-export", "export/torchscript.html#torchscript-export"],
+    ["exportedprogram-export", "export/exported_program.html#exportedprogram-export"],
+    ["exportedprogram-backend-parameters", "export/exported_program.html#exportedprogram-backend-parameters"],
+    ["executorch-export", "export/executorch.html#executorch-export"],
+    ["install-and-select-a-delegate", "export/executorch.html#install-and-select-a-delegate"],
+    ["executorch-backend-parameters", "export/executorch.html#executorch-backend-parameters"],
+    ["tensorrt-compiler-settings", "export/executorch.html#tensorrt-compiler-settings"],
+    ["tensorrt-state-and-output-restrictions", "export/executorch.html#tensorrt-state-and-output-restrictions"],
+    ["gpu-export-and-deployment", "export/executorch.html#gpu-export-and-deployment"],
+    ["device-memory-and-output-placement", "export/executorch.html#device-memory-and-output-placement"],
+    ["temporary-files-and-caches", "export/executorch.html#temporary-files-and-caches"],
+    ["precision-and-unsupported-operations", "export/executorch.html#precision-and-unsupported-operations"],
+    ["onnx-export", "export/onnx.html#onnx-export"],
+    ["onnx-backend-parameters", "export/onnx.html#onnx-backend-parameters"],
+    ["validation-guidance", "debugging.html#confirm-the-export"],
+  ]);
+  const redirect = () => {
+    const target = redirects.get(window.location.hash.slice(1));
+    if (target) window.location.replace(target);
+  };
+  window.addEventListener("hashchange", redirect);
+  redirect();
+})();
+</script>
+{% endif %}
 {% endblock %}

@@ -142,6 +142,7 @@ pub fn pack_string<'py>(
 impl PyBundle {
     #[staticmethod]
     /// Parse and validate a bundle without loading its model backends.
+    /// Self-contained, fully hashed TensorRT bundles verify plans at session open.
     fn open(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
         let inner = py.detach(|| Bundle::open(&path)).map_err(|e| {
             let error = super::diagnostic(

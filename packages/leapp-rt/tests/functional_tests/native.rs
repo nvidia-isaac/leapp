@@ -503,6 +503,31 @@ fn write_bundle(data: &Value, directory: &std::path::Path) -> Bundle {
 }
 
 #[test]
+fn hashed_onnx_models_resolve_external_data_beside_the_model() {
+    use sha2::{Digest, Sha256};
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut data = policy_copy(directory.path());
+    for model in data["models"].as_object_mut().unwrap().values_mut() {
+        let params = &mut model["parameters"];
+        let bytes = fs::read(params["model_path"].as_str().unwrap()).unwrap();
+        params["sha256sum"] = json!(format!("{:x}", Sha256::digest(bytes)));
+    }
+    let bundle = write_bundle(&data, directory.path());
+    let weights = directory.path().join("policy/weights.bin");
+    let hidden = directory.path().join("weights.bin");
+    fs::rename(&weights, &hidden).unwrap();
+    let options = SessionOptions {
+        engine: crate::EngineKind::Native,
+        device: ExecutionDevice::Cpu,
+        ..Default::default()
+    };
+    assert!(Session::open(&bundle, options.clone()).is_err());
+    fs::rename(hidden, weights).unwrap();
+    Session::open(&bundle, options).unwrap();
+}
+
+#[test]
 fn new_sessions_and_reset_do_not_reopen_models_or_external_weights() {
     for device in devices() {
         let directory = tempfile::tempdir().unwrap();

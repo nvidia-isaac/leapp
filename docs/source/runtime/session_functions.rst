@@ -2,8 +2,9 @@ Session
 ========
 
 A session loads the bundle's models and owns its feedback and default-input
-state. Open it once and run it repeatedly. Calls are synchronous: inference,
-required transfers, and output writes finish before return.
+state. Open it once and run it repeatedly. By default, inference, required
+transfers and output writes finish before return. C++ and Rust callers can
+opt into :ref:`runtime-enqueue` for native TensorRT.
 
 Lifecycle
 ---------
@@ -87,7 +88,7 @@ connections and feedback; supply only public input ports.
 * **Python CUDA synchronization:** Producers hand work to a runtime-owned stream
   per device. After batch import, each participating stream is synchronized
   once. Leases stay alive through all waits, including failure cleanup.
-* **C++ and Rust raw DLPack:** Complete producer work before the call, including
+* **C++ and Rust raw DLPack:** For synchronous runs, finish producer work before the call, including
   work on nondefault CUDA streams. The caller guarantees sufficient storage;
   the descriptor cannot establish allocation bounds.
 
@@ -260,6 +261,44 @@ These snippets use the open session and input tensors from
          // The mutable borrow has ended; read the supplied array directly.
          println!("{targets:?}");
 
+
+.. _runtime-enqueue:
+
+Stream-ordered TensorRT execution
+---------------------------------
+
+For a prepared native TensorRT pipeline, C++ can omit all per-model waits
+for one call. Rust exposes the same operation as the unsafe method
+``session.enqueue_into(&inputs, &mut outputs)``. Python runs synchronously.
+
+.. code-block:: cpp
+
+   // Set options.cuda_streams[device] = stream before opening the session.
+   lrt::RunResult result;
+   auto status = session.Run(inputs, &result, outputs, {.synchronize = false});
+   // Even a failed submission may have queued work.
+   auto completion = cudaStreamSynchronize(stream);
+   // Check both status and completion before reading the outputs.
+
+Use fixed, nonempty CUDA tensors on one device, a caller-owned stream and
+a destination for every public output. Keep feedback, staging and dynamic
+models out of this path. The runtime does not preflight the full pipeline.
+A successful submission returns an empty result. Order producers and consumers
+on that stream or use CUDA events for dependencies on other streams.
+
+Keep all buffers, the session, stream and context alive until completion.
+Do not reuse or close the session while work is pending. The caller must
+check asynchronous errors and also drain partial work on submission failure.
+For per-model replay, run once synchronously with the final bindings first.
+
+For **external CUDA graph capture**, leave ``cuda_graph_replay`` empty.
+Warm up with an ordinary run using the final buffers. Call the same
+unsynchronized operation between capture begin and end on the configured
+stream. Omit the wait in the example during capture, including on failure.
+End a failed capture and discard the partial graph before cleanup.
+The application owns capture, instantiation and replay. Keep the session
+reserved and the allocations at fixed addresses until every launch finishes
+and all graphs and executables have been destroyed.
 
 Warmup, reset, and new sessions
 -------------------------------
