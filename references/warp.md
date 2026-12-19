@@ -19,7 +19,7 @@ leapp-build-operators warp --status
 
 For an actual LEAPP source checkout managed by uv, `uv sync --extra test --extra warp-cu12` (or `warp-cu13`) is the alternative. Do not assume a downstream project defines these extras.
 
-The CUDA extras select compatible `cupti-python` and `onnxruntime-gpu` packages with CUDA/cuDNN runtime dependencies. Do not independently install a mismatched CUPTI major. The base CPU `onnxruntime` dependency can coexist; what matters is the GPU provider. Check `nvcc --version`, `python -m pip check`, and `onnxruntime.get_available_providers()` in the export environment; Warp ONNX replay needs `CUDAExecutionProvider`.
+The CUDA extras select compatible `cupti-python` and keep LEAPP's CPU `onnxruntime`. Check `nvcc --version` and keep the CUPTI major aligned with the toolkit. The ONNX adapter stages CPU tensors through CUDA device 0 to execute Warp kernels. For GPU execution of the surrounding ONNX graph, follow the [ONNX installation guide](https://nvidia-isaac.github.io/leapp/guides/export/onnx.html#onnx-runtime-export-installation). Install only one ONNX Runtime wheel per environment because both wheels write to the same files.
 
 The build command builds **both ONNX and PT2 native adapters**, checking rather than installing dependencies. Default discovery uses the user cache:
 
@@ -114,7 +114,7 @@ A Warp operation must not consume active arrays owned by different nodes. Finish
 | Missing second APIC capture pass | Execute the same annotated path twice in one session. Dry-run still needs a second discovery-path replay even though APIC capture is skipped. |
 | More regions / segment diverged | Compare host call sequence and boundaries between passes; reset relevant application state without changing intended semantics. |
 | Unsupported export backend | Use ONNX Dynamo or PT2; legacy ONNX is not a Warp fallback. |
-| Missing CUDA provider / CPU validation fails | Check GPU runtime/provider and device placement; CPU fallback cannot run Warp. |
+| CPU ONNX Runtime fails to replay Warp | Check CUDA device 0, the native adapter and the Warp version. The default CPU provider can run the adapter. |
 | Cross-context / owner-token error | Keep one node per active operation; leave explicit regions before another node starts. |
 | Replay mismatch | Inspect inputs, mutations, region boundaries, and logs; compare fresh inputs with the original before changing tolerances. |
 | Replayed sample 0 differs | The export keeps undeclared state between calls, usually an array allocated outside the node that is reset and then accumulated into. Declare it with `annotate.register_buffer()` or allocate it inside the node. |

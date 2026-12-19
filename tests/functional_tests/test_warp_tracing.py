@@ -107,6 +107,8 @@ class TestWarpOp(WarpTestCase, LEAPPFunctionalTestBase):
         self.verify_all_models_exist("node_a")
 
         # GPU I/O must keep the Warp node on CUDA without ORT host-copy nodes.
+        if "CUDAExecutionProvider" not in ort.get_available_providers():
+            return
         for stream in (torch.cuda.default_stream(), torch.cuda.Stream()):
             with self.subTest(stream=stream.cuda_stream):
                 options = ort.SessionOptions()

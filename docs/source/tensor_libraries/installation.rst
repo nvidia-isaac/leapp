@@ -27,9 +27,11 @@ Install the extra that matches the CUDA toolkit on the machine:
    pip install "leapp[warp-cu12]"   # CUDA 12
    pip install "leapp[warp-cu13]"   # CUDA 13
 
-These extras also install ``onnxruntime-gpu`` with the matching CUDA and
-cuDNN runtime libraries, including the CUDA execution provider used to
-validate exported ONNX models.
+Both extras keep LEAPP's default CPU ONNX Runtime. During validation and
+replay, the Warp adapter copies data to CUDA device 0, runs the kernels
+there, and copies the results back to the host. A CUDA GPU is still required.
+For GPU execution of the surrounding ONNX graph, see
+:ref:`onnx-runtime-export-installation`.
 
 Do not install ``cupti-python`` independently. Its major version must match
 the CUDA toolkit's ``libcupti`` major version, or CUPTI initialization
