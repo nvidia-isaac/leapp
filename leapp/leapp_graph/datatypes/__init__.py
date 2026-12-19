@@ -141,7 +141,7 @@ def as_traced(
     # original value can still fan out to other nodes.
     was_traced = isinstance(data, TracedData)
     if was_traced:
-        data = data.data
+        data = data.native
 
     # Exact raw Warp arrays can be promoted in place. Existing TracedWpArrays
     # were unwrapped above and must instead get a fresh non-owning traced alias.

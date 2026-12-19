@@ -39,10 +39,10 @@ class TracedInt(int, TracedData):
     @property
     def tensor(self) -> torch.Tensor:
         """The value as a 0-d ``int64`` tensor."""
-        return torch.tensor(self.data, dtype=torch.int64)
+        return torch.tensor(self.native, dtype=torch.int64)
 
     @property
-    def data(self) -> int:
+    def native(self) -> int:
         """The value as a plain ``int``."""
         return int.__int__(self)
 
@@ -66,8 +66,8 @@ class TracedInt(int, TracedData):
         if not isinstance(lhs, int) or not isinstance(rhs, int):
             return NotImplemented
         value = op(
-            lhs.data if isinstance(lhs, TracedInt) else lhs,
-            rhs.data if isinstance(rhs, TracedInt) else rhs,
+            lhs.native if isinstance(lhs, TracedInt) else lhs,
+            rhs.native if isinstance(rhs, TracedInt) else rhs,
         )
         anchor = find_recording_int((lhs, rhs))
         if anchor is None:
@@ -128,7 +128,7 @@ class TracedInt(int, TracedData):
                 "the captured value will be fixed in the exported graph. "
                 "Use tensor/shape operations or fixed configuration instead."
             )
-        return self.data
+        return self.native
 
     def __int__(self):
         return self._host_value("int conversion")
@@ -138,7 +138,7 @@ class TracedInt(int, TracedData):
 
     def _compare(self, other, operation):
         value = self._host_value("comparison/conditional")
-        return operation(value, other.data if isinstance(other, TracedInt) else other)
+        return operation(value, other.native if isinstance(other, TracedInt) else other)
 
     def __eq__(self, other):
         return self._compare(other, operator.eq)
@@ -159,7 +159,7 @@ class TracedInt(int, TracedData):
         return self._compare(other, operator.ge)
 
     def __hash__(self):
-        return hash(self.data)
+        return hash(self.native)
 
     def __float__(self):
         return float(self._host_value("float conversion"))
@@ -172,27 +172,27 @@ class TracedInt(int, TracedData):
 
     def __reduce_ex__(self, protocol):
         # Serialize the value only; the tracer and graph are not picklable.
-        return (int, (self.data,))
+        return (int, (self.native,))
 
     def __array__(self, dtype=None, copy=None):
-        return np.asarray(self.data, dtype=dtype)
+        return np.asarray(self.native, dtype=dtype)
 
     def __fx_create_arg__(self, tracer):
         # Record the size expression rather than the scalar's example value.
         return tracer.create_arg(graph_value(self))
 
     def __repr__(self) -> str:
-        return f"TracedInt({self.data})"
+        return f"TracedInt({self.native})"
 
     def __str__(self) -> str:
-        return str(self.data)
+        return str(self.native)
 
 
 # YAML looks representers up by exact type, so a TracedInt would otherwise be
 # rejected by ``safe_dump`` and written as a Python object by ``dump``.
 for _representer in (yaml.SafeDumper, yaml.Dumper):
     _representer.add_representer(
-        TracedInt, lambda dumper, value: dumper.represent_int(value.data)
+        TracedInt, lambda dumper, value: dumper.represent_int(value.native)
     )
 
 
@@ -245,11 +245,11 @@ def settled_value(value: TracedInt) -> int:
                 _get_logger().fatal(
                     f"A size read in node '{value.context}' is used while node "
                     f"'{node.name}' is recording, which would store it there "
-                    f"as the constant {value.data}. Read the size from a tensor "
+                    f"as the constant {value.native}. Read the size from a tensor "
                     f"of node '{node.name}'",
                     error_type=ValueError,
                 )
-    return value.data
+    return value.native
 
 
 def _contains_traced_int(obj) -> bool:

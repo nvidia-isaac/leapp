@@ -35,7 +35,7 @@ def plain(value):
     return TracedData._map_structure(
         value,
         lambda item: (
-            item.data
+            item.native
             if isinstance(item, TracedData)
             else plain(item._value)
             if isinstance(item, UnloweredValue)

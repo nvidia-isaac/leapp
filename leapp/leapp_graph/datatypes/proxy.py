@@ -147,7 +147,7 @@ def layout_key(value):
     # imports binding helpers from here).
     from .traced_data import TracedData
 
-    native = value.data if isinstance(value, TracedData) else value
+    native = value.native if isinstance(value, TracedData) else value
 
     if isinstance(native, torch.Tensor):
         try:
@@ -183,7 +183,7 @@ def layout_key(value):
 
     try:
         dtype_name, storage_shape = value_to_name_and_shape(native)
-    except ValueError:
+    except (KeyError, ValueError):
         return None
     storage_shape = tuple(int(dim) for dim in storage_shape)
     if 0 in storage_shape:

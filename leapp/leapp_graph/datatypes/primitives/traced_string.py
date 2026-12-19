@@ -46,7 +46,7 @@ class TracedString(str, TracedData):
         return cls(value, capture, proxy)
 
     @property
-    def data(self):
+    def native(self):
         return self._value
 
     @property
@@ -54,7 +54,9 @@ class TracedString(str, TracedData):
         """A packed sample; export capacity is chosen at the output boundary."""
         from .utf8 import pack
 
-        return torch.from_numpy(pack(self.data, max(1, len(self.data.encode("utf-8")))))
+        return torch.from_numpy(
+            pack(self.native, max(1, len(self.native.encode("utf-8"))))
+        )
 
     def get_dtype_name(self):
         return "uint8"

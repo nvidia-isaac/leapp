@@ -255,9 +255,9 @@ class LEAPPFunctionalTestBase(unittest.TestCase):
         from leapp.leapp_graph.datatypes.traced_data import TracedData
 
         if isinstance(source_data, TracedData):
-            source_data = source_data.data
+            source_data = source_data.native
         if isinstance(target_data, TracedData):
-            target_data = target_data.data
+            target_data = target_data.native
 
         if type(source_data) is not type(target_data):
             return False
