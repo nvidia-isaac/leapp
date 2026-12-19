@@ -144,6 +144,9 @@ The TensorRT delegate also needs `"torch_tensorrt[executorch]>=2.15.0"`.
 Generated YAML records ExecuTorch versions and required delegates once under `system information`.
 For deployment, match its `torch tensorrt version`; model parameters retain artifact paths and checksums.
 
+For deployment with `leapp-rt`, [build its optional ExecuTorch plugin](docs/source/runtime/build_individual_components.rst).
+It supports XNNPACK and optionally CUDA. The ExecuTorch TensorRT delegate is unsupported there.
+
 An unchanged input that no GPU operator reads stays in host memory.
 CUDA-backend slices such as `x[:, ::2]` or `x[:, 0]` copy through host memory on each call.
 See the [ExecuTorch guide](https://nvidia-isaac.github.io/leapp/guides/export.html#executorch-export) for deployment requirements and restrictions.

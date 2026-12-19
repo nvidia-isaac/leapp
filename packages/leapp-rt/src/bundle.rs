@@ -4,7 +4,7 @@
 //! Immutable bundle inspection, with parsing and validation in child modules.
 
 mod load;
-pub(crate) use load::check_sha256;
+pub(crate) use load::{check_sha256, verify_file_sha256};
 pub(crate) mod schema;
 pub(crate) mod shapes;
 mod validate;

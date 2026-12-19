@@ -117,6 +117,34 @@ repository root of a LEAPP checkout.
 * ``--build-dir`` (default ``target/standalone-backends``) and ``--jobs``
   control the CMake build.
 
+.. _runtime-build-executorch-plugin:
+
+ExecuTorch plugin
+-----------------
+
+Use CMake 3.28+ and the ExecuTorch 1.6 SDK matching the exported program.
+Set ``EXECUTORCH_ROOT`` to the package directory containing
+``share/cmake/executorch-config.cmake`` and ``lib/``. The following command builds
+the CPU plugin with optimized kernels and XNNPACK, without LibTorch or CUDA.
+
+.. code-block:: bash
+
+   export EXECUTORCH_ROOT=/path/to/site-packages/executorch
+   export LEAPP_NATIVE_BACKENDS=$HOME/.local/leapp-rt/backends
+   ../../scripts/leapp-build-runtime-backends --backends executorch \
+     --install-prefix "$LEAPP_NATIVE_BACKENDS"
+
+For the CUDA delegate, add ``--executorch-cuda`` to the same command. Use a
+CUDA-enabled ExecuTorch SDK and set ``CUDAToolkit_ROOT`` to a CUDA 13 toolkit.
+The resulting plugin supports CPU and CUDA. Both builds reference the SDK
+libraries in place. Keep those libraries available at runtime.
+
+The plugin runs ``forward`` with contiguous tensor inputs and outputs in bundle
+port order. Select ``cpu`` for XNNPACK and ``cuda:0`` for CUDA programs, including
+exports with host I/O. The plugin does not support the ExecuTorch TensorRT
+delegate, custom delegates, node options or CUDA graph replay. For serialized
+TensorRT engines, use the separate plugin below.
+
 .. _runtime-build-tensorrt-plugin:
 
 TensorRT engine plugin

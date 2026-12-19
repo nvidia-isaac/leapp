@@ -119,6 +119,7 @@ pub(crate) fn backend_name(name: &str) -> &str {
         "onnx" | "onnx-dynamo" | "onnx-torchscript" => "onnx",
         "jit" | "jit-script" | "jit-trace" => "jit",
         "pt2" | "exported-program" => "pt2",
+        "pte" | "executorch" => "pte",
         "trt" | "tensorrt" => "trt",
         other => other,
     }
@@ -133,14 +134,16 @@ struct Checksum<'a> {
 
 impl Checksum<'_> {
     fn verify(&self) -> Result<()> {
-        let check = || {
-            let mut artifact = fs::File::open(self.path)?;
-            let mut hash = Sha256::new();
-            io::copy(&mut artifact, &mut hash)?;
-            check_sha256(hash, self.expected)
-        };
-        check().with_context(|| format!("node {} artifact {}", self.name, self.path.display()))
+        verify_file_sha256(self.path, self.expected)
+            .with_context(|| format!("node {} artifact {}", self.name, self.path.display()))
     }
+}
+
+pub(crate) fn verify_file_sha256(path: &Path, expected: &str) -> Result<()> {
+    let mut artifact = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    io::copy(&mut artifact, &mut hash)?;
+    check_sha256(hash, expected)
 }
 
 fn verify_checksums(checks: &[Checksum<'_>]) -> Result<()> {

@@ -9,7 +9,7 @@ Opening a ``Bundle`` does not load models for execution or initialize inference
 backends. A :doc:`Session <session_functions>` performs that work when opened.
 Bundle inspection can be used on its own, without creating a session.
 
-Opening still validates graph ports and connections, referenced artifacts,
+Opening still validates graph ports and connections, primary model artifacts,
 optional SHA-256 hashes, and initial-value files, which can involve reading those
 files. Keep model files, external weights and initial-value files available
 and unchanged until session construction finishes. The bundle does not retain
@@ -19,6 +19,15 @@ The native TensorRT backend also checks the declared digest of the bytes it
 passes to TensorRT when the plugin supports loading from memory. ONNX Runtime
 loads by path so it can resolve external weights relative to the model. The
 model digest covers only the primary file.
+
+For self-contained ExecuTorch programs, the native loader rechecks the
+declared digest of the ``.pte`` bytes at session open. The plugin keeps one
+copy shared by all peers. Older plugins load by path.
+
+For ExecuTorch nodes with external weights, opening a session resolves
+``data_path`` relative to the ``.pte`` file and verifies the ``.ptd`` file against
+``data_sha256sum``. Supply both fields together. Keep both artifacts unchanged
+while sessions or their peers use them.
 
 The runtime first looks for model files relative to the YAML file. If a file
 is missing there, it tries the model path as written, resolving relative paths

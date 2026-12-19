@@ -299,7 +299,7 @@ interoperability and CUDA tests. Normal builds do not run the generator.
 ## Native backend plugins
 
 The standalone `../../scripts/leapp-build-runtime-backends` installs TorchScript
-and PT2 plugins without Pixi. Keep it standard-library-only and let CMake own
+and PT2 plugins and the optional ExecuTorch plugin without Pixi. Keep it standard-library-only and let CMake own
 SDK/version/linkage checks. Test it with
 `python -m unittest discover -s tests/deployment -p test_build_backends.py -v`.
 Its native build fixtures need no model SDKs or GPU; test real SDK builds locally
@@ -333,6 +333,24 @@ Use these CMake recipes when developing plugins outside the package producer.
 Set `LEAPP_NATIVE_BACKENDS` to the install prefix and supply matching SDKs as in
 [Manual Build](../../docs/source/runtime/manual_build.rst). `TORCH_CXX11_ABI`
 defaults to `1`; match LibTorch. `CUDAToolkit_ROOT` selects a nonstandard toolkit.
+
+#### ExecuTorch
+
+See [Build individual components](../../docs/source/runtime/build_individual_components.rst)
+for the CPU and CUDA builds (CMake 3.28+). Keep the SDK out of core builds.
+Use a LEAPP exporter environment with the ExecuTorch extra to generate fixtures.
+Run from this package with the matching runtime wheel and plugin installed and
+`LEAPP_NATIVE_BACKENDS` set to its install prefix.
+
+```sh
+export LEAPP_EXECUTORCH_FIXTURES=$PWD/target/executorch-fixtures
+python tests/generators/generate_executorch_models.py --output "$LEAPP_EXECUTORCH_FIXTURES"
+# For the CUDA build also generate both types of CUDA boundary tensors.
+python tests/generators/generate_executorch_models.py --output "$LEAPP_EXECUTORCH_FIXTURES" --delegate cuda
+python tests/generators/generate_executorch_models.py --output "$LEAPP_EXECUTORCH_FIXTURES" --delegate cuda --host-io
+export LEAPP_TEST_CUDA=1  # omit for CPU-only tests
+python -m pytest bindings/python/tests -k executorch
+```
 
 #### TorchScript
 
