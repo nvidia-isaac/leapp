@@ -5,6 +5,11 @@
 #ifndef LEAPP_NATIVE_EXPORT_H_
 #define LEAPP_NATIVE_EXPORT_H_
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+
 #include "leapp/native/backend_plugin.h"
 
 namespace lrt::native::detail {
