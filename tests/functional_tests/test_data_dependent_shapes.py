@@ -126,6 +126,33 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
             with self.subTest(backend=backend):
                 self._export_and_check(assign, backend, samples, fresh)
 
+    def test_assignment_to_open_ended_slice(self):
+        """Export must keep the implicit stop when the selected count grows."""
+
+        def assign(x):
+            selected = x[torch.nonzero(x > 0).flatten()].clone()
+            selected[selected.shape[0] // 2 :] = 10.0
+            return selected.sum().reshape(1)
+
+        samples = [torch.tensor(v) for v in ([1.0, 2, -3, -4], [-1.0, 4, -2, 7])]
+        fresh = [torch.arange(1.0, 5.0)]
+        for backend in ("pt2", "onnx-dynamo"):
+            with self.subTest(backend=backend):
+                self._export_and_check(assign, backend, samples, fresh)
+
+    def test_row_assignment_with_fixed_length_indices(self):
+        """Legacy ONNX cannot export an _unsafe_view of an expanded row."""
+
+        def assign(x):
+            result = x[:, None].expand(-1, 2).clone()
+            result[x[:2].long()] = torch.tensor([1.0, 5.0])
+            return result
+
+        samples = [torch.tensor(v) for v in ([0.0, 2, 1, 3], [3.0, 1, 0, 2])]
+        self._export_and_check(
+            assign, samples=samples, fresh=[torch.tensor([2.0, 3, 1, 0])]
+        )
+
     def test_declared_axis_bounds_data_dependent_output(self):
         """A declared output axis bounds a size the exporter cannot bound.
 

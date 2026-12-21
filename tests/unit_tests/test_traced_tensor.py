@@ -2704,6 +2704,17 @@ class TestTracedTensor(unittest.TestCase):
         scripted_actual = scripted(input_x, input_start, input_stop)
         self.assertTrue(torch.allclose(scripted_actual, expected))
 
+    def test_tensor_slice_start_with_runtime_end(self):
+        """Resolve a negative stop against the replay length after nonzero."""
+        ctx = TracedTensorNode("slice_end")
+        x = ctx.create_input(torch.tensor([1.0, 2.0, 3.0, -4.0]), "x")
+        start = ctx.create_input(torch.tensor(1), "start")
+        selected = x[torch.nonzero(x > 0).flatten()].clone()
+        selected[start:-1] = 10.0
+        ctx.compile_trace({"y": selected})
+        actual = ctx.m(torch.arange(1.0, 5.0), torch.tensor(1))
+        torch.testing.assert_close(actual, torch.tensor([1.0, 10.0, 10.0, 4.0]))
+
     def test_setitem_with_traced_integer_index(self):
         """Mixed slices and a traced integer index use the common lowering."""
         ctx = TracedTensorNode(name="test", node_index=0)

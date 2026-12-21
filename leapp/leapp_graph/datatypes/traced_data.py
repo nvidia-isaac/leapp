@@ -6,7 +6,6 @@
 """Base class for traced data types (tensors, arrays, etc.)."""
 
 from abc import ABC, abstractmethod
-import math
 import operator
 from numbers import Integral
 from typing import Any, Set, Optional
@@ -40,6 +39,13 @@ class TracedData(ABC):
     The FX graph always records torch operations, so child classes must
     map their native operations to torch equivalents for proxy recording.
     """
+
+    _data_dependent_shape = False
+
+    @property
+    def _has_runtime_shape(self):
+        """Whether sizes can vary with tensor values or declared input axes."""
+        return self._data_dependent_shape or has_variable_inputs(self._context)
 
     def __init__(self, value: Any, name: str, context, proxy: Proxy):
         """Initialize a TracedData instance.
@@ -528,12 +534,24 @@ class TracedData(ABC):
         return TracedData._map_structure(key, convert)
 
     @staticmethod
+    def _index_has_runtime_shape(key):
+        """Fixed-size integer indices change positions but preserve the count."""
+        if isinstance(key, (tuple, list)):
+            return any(TracedData._index_has_runtime_shape(item) for item in key)
+        if isinstance(key, slice):
+            return TracedData.find_traced_data(key) is not None
+        return isinstance(key, TracedData) and (
+            key._data_dependent_shape or key.tensor.dtype == torch.bool
+        )
+
+    @staticmethod
     def _slice_needs_narrow(item):
-        """Whether a slice carries tensor bounds that no Python slice can hold."""
+        """Traced integers work directly in FX slices. Tensor bounds need narrow."""
         if not isinstance(item, slice):
             return False
         return any(
             isinstance(bound, (TracedData, torch.Tensor))
+            and not isinstance(bound, Integral)
             for bound in (item.start, item.stop, item.step)
         )
 
@@ -593,18 +611,17 @@ class TracedData(ABC):
     def _lower_index_key(self, proxy, key):
         """Record the selection described by key against proxy.
 
-        Slices with tensor bounds become ``narrow`` calls, because Python
-        slicing needs concrete integers and so cannot hold a bound that is only
-        known at runtime. Whatever is left of the key is recorded as one
-        getitem. Runtime bounds are used as given, so out-of-range values fail
-        the way ``narrow`` does rather than being clamped the way slicing would.
+        On fixed layouts, lower tensor slice bounds to ``narrow``. Its
+        explicit bounds must be in range. On variable layouts keep Python
+        slicing so open ends, negative bounds and clipping use the runtime
+        size. Traced integers are already integer expressions in FX.
         """
         elements = key if isinstance(key, tuple) else (key,)
         shape = tuple(self.tensor.shape)
         residual = list(elements)
         narrowed = False
         for dim, item in enumerate(elements):
-            if not self._slice_needs_narrow(item):
+            if not self._slice_needs_narrow(item) or self._has_runtime_shape:
                 continue
             start = self._narrow_bound(item.start, 0, shape[dim])
             stop = self._narrow_bound(item.stop, shape[dim], shape[dim])
@@ -721,136 +738,77 @@ class TracedData(ABC):
             return None
         return self._lower_index_key(self.proxy, key)
 
-    def _create_setitem_proxy(self, key, value_proxy, real_value=None):
-        """Lower indexed assignment to one functional flat ``index_put``.
+    def _assignment_positions(self, key, real_key, runtime_shape):
+        """Return the selected flat offsets in selection shape and the output shape."""
+        destination = self.tensor
+        if runtime_shape:
+            shape = self.proxy.shape
+            positions = self._context.tracer.create_proxy(
+                "call_function",
+                torch.arange,
+                (self.proxy.numel(),),
+                {"dtype": torch.long, "device": destination.device},
+            ).reshape(shape)
+        else:
+            shape = tuple(destination.shape)
+            offsets = torch.arange(
+                destination.numel(), device=destination.device
+            ).reshape(shape)
+            if TracedData.find_traced_data(key) is None:
+                return self._register_setitem_tensor(
+                    offsets[real_key], "_setitem_indices"
+                ), shape
+            positions = self._register_setitem_tensor(offsets, "_setitem_positions")
+        return self._lower_index_key(positions, key), shape
 
-        Destination tracing, source tracing, and index kind are deliberately
-        independent here. Fixed shapes and indices use constant flat positions;
-        variable destinations or traced selections use runtime positions and
-        broadcast the source to the runtime selection.
-        """
+    def _create_setitem_proxy(self, key, value_proxy, real_value):
+        """Lower indexed assignment to one functional flat ``index_put``."""
         if not self._is_supported_index_key(key):
             return None
 
-        destination = self.tensor
-        tensor_shape = tuple(destination.shape)
         real_key = self._tensor_index_key(key)
-        target_shape = tuple(destination[real_key].shape)
-        dynamic = (
-            getattr(self, "_data_dependent_shape", False)
-            or has_variable_inputs(self._context)
-            or TracedData.find_traced_data(key) is not None
-        )
-
-        if dynamic:
-            # A slice can be static while its destination length comes from
-            # tokenization or nonzero(). Build positions from runtime sizes.
-            tensor_shape = self._context.tracer.create_proxy(
-                "call_function", getattr, (self.proxy, "shape"), {}
-            )
-            count = self._context.tracer.create_proxy(
-                "call_method", "numel", (self.proxy,), {}
-            )
-            positions_proxy = self._context.tracer.create_proxy(
-                "call_function",
-                torch.arange,
-                (count,),
-                {"dtype": torch.long, "device": destination.device},
-            )
-            positions_proxy = self._context.tracer.create_proxy(
-                "call_method", "reshape", (positions_proxy, tensor_shape), {}
-            )
-            selected_proxy = self._lower_index_key(positions_proxy, key)
-            indices_proxy = self._context.tracer.create_proxy(
-                "call_method", "reshape", (selected_proxy, (-1,)), {}
-            )
+        runtime_shape = self._has_runtime_shape
+        selected, shape = self._assignment_positions(key, real_key, runtime_shape)
+        target_shape = tuple(self.tensor[real_key].shape)
+        if isinstance(value_proxy, Proxy):
+            source = value_proxy
+            source_shape = tuple(getattr(real_value, "shape", ()))
         else:
-            flat_positions = torch.arange(
-                destination.numel(), dtype=torch.long, device=destination.device
-            ).reshape(tensor_shape)
-            flat_indices = flat_positions[real_key].reshape(-1)
-            indices_proxy = self._register_setitem_tensor(
-                flat_indices, "_setitem_indices"
+            value = torch.as_tensor(
+                real_value, dtype=self.tensor.dtype, device=self.tensor.device
             )
+            source = self._register_setitem_tensor(value, "_setitem_value")
+            source_shape = tuple(value.shape)
 
-        source_proxy = value_proxy
-        if not isinstance(source_proxy, Proxy):
-            source_tensor = torch.as_tensor(
-                real_value if real_value is not None else source_proxy,
-                dtype=destination.dtype,
-                device=destination.device,
-            )
-            one_element = source_tensor.numel() == 1
-            source_rank = source_tensor.ndim
-            if (
-                not dynamic
-                and not one_element
-                and tuple(source_tensor.shape) != target_shape
-            ):
-                source_tensor = torch.broadcast_to(source_tensor, target_shape).clone()
-            source_proxy = self._register_setitem_tensor(
-                source_tensor, "_setitem_value"
-            )
-        else:
-            one_element = math.prod(getattr(real_value, "shape", ())) == 1
-            source_rank = len(getattr(real_value, "shape", ()))
-            if (
-                not dynamic
-                and not one_element
-                and tuple(getattr(real_value, "shape", ())) != target_shape
-            ):
-                source_proxy = self._context.tracer.create_proxy(
-                    "call_function",
-                    torch.broadcast_to,
-                    (source_proxy, target_shape),
-                    {},
-                )
-
-        destination_proxy = self.proxy
-        source_proxy = self._context.tracer.create_proxy(
-            "call_method", "to", (source_proxy, destination_proxy), {}
-        )
-        if dynamic:
-            # Native assignment permits extra leading singleton dimensions,
-            # including a [1] source for a scalar selection. Ranks stay fixed;
-            # squeeze only those excess dimensions before broadcasting.
-            for _ in range(source_rank - len(target_shape)):
-                source_proxy = self._context.tracer.create_proxy(
-                    "call_method", "squeeze", (source_proxy, 0), {}
-                )
-            target = self._lower_index_key(destination_proxy, key)
-            source_proxy = self._context.tracer.create_proxy(
-                "call_method", "expand_as", (source_proxy, target), {}
-            )
-        flat_source_proxy = self._context.tracer.create_proxy(
-            "call_method", "reshape", (source_proxy, (-1,)), {}
-        )
-        # Expand a one-element source to the indices so it matches the selection
-        # at run time, even when traced indices select a data-dependent number of
-        # positions. ONNX constant folding cannot fold an index_put that relies on
-        # broadcasting a one-element source.
-        # A static single-position write needs no expansion, which could require
-        # an unprovable symbolic length guard for a masked source on older torch.
-        if not dynamic and one_element and math.prod(target_shape) != 1:
-            flat_source_proxy = self._context.tracer.create_proxy(
-                "call_method", "expand_as", (flat_source_proxy, indices_proxy), {}
-            )
-        flat_destination_proxy = self._context.tracer.create_proxy(
-            "call_method", "reshape", (destination_proxy, (-1,)), {}
-        )
-        updated_proxy = self._context.tracer.create_proxy(
+        source = source.to(self.proxy)
+        # Assignment accepts extra leading singleton dimensions.
+        for _ in range(len(source_shape) - len(target_shape)):
+            source = source.squeeze(0)
+            source_shape = source_shape[1:]
+        if (
+            runtime_shape
+            or self._index_has_runtime_shape(key)
+            or source_shape != target_shape
+        ):
+            # Reuse the selected offsets so the key is evaluated just once.
+            source = source.expand_as(selected)
+        # Flattening a broadcast view directly can emit aten::_unsafe_view,
+        # which the legacy ONNX exporter cannot lower.
+        updated = self._context.tracer.create_proxy(
             "call_function",
             torch.index_put,
-            (flat_destination_proxy, (indices_proxy,), flat_source_proxy),
+            (
+                self.proxy.reshape(-1),
+                (selected.reshape(-1),),
+                source.contiguous().reshape(-1),
+            ),
             {},
         )
-        return self._context.tracer.create_proxy(
-            "call_method", "reshape", (updated_proxy, tensor_shape), {}
-        )
+        return updated.reshape(shape)
 
-    def _update_setitem_proxy(self, key, value_proxy, real_value=None):
+    def _update_setitem_proxy(self, key, value_proxy, real_value):
         """Record a functional assignment and install its resulting proxy."""
-        proxy_out = self._create_setitem_proxy(key, value_proxy, real_value=real_value)
+        proxy_out = self._create_setitem_proxy(key, value_proxy, real_value)
         if proxy_out is None:
             return False
         self.proxy = proxy_out

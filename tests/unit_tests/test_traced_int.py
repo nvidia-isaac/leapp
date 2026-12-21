@@ -270,6 +270,15 @@ class TestTracedIntInTensorOps(unittest.TestCase):
                 expected = fresh[make_key(torch.nonzero(fresh > 0).shape[0])].sum()
                 torch.testing.assert_close(ctx.m(fresh), expected)
 
+    def test_partial_views_that_cover_the_capture_sample(self):
+        """A two-row view must stay two rows when its source grows."""
+        ctx = TracedTensorNode("partial_views")
+        x = ctx.create_input(torch.tensor([1.0, 2.0, -3.0, -4.0]), "x")
+        rows = torch.nonzero(x > 0).clone()
+        ctx.compile_trace({"slice": rows[:2], "narrow": rows.narrow(0, 0, 2)})
+        for result in ctx.m(torch.ones(4)):
+            torch.testing.assert_close(result, torch.tensor([[0], [1]]))
+
     def test_narrow_bound_uses_the_integer_proxy(self):
         ctx, n = _traced_count()
         destination = ctx.create_input(torch.zeros(5), name="d")

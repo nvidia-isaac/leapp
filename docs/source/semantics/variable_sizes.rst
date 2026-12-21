@@ -166,6 +166,12 @@ selected elements. Copies and casts retain size dependencies of intermediate
 tensors produced by operations such as ``nonzero()``, even when the external
 input shapes are fixed.
 
+For writes such as ``selected[selected.shape[0] // 2:] = 0``, use ``pt2`` or
+``onnx-dynamo``. The legacy ONNX exporter can fail on a computed slice bound.
+When writing to a fixed-size selection, keep the source's broadcasting pattern
+consistent. A source that matches the selection at capture can fail at replay
+if it shrinks to a single row.
+
 .. warning::
 
    Other uses can fix the exported computation to the captured size:
