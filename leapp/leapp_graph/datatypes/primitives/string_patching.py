@@ -264,7 +264,19 @@ def _json_constants(encoder, o):
         for item in value:
             yield from keys(item)
 
-    return vars(encoder), tuple(keys(o))
+    # Custom encoders may store arbitrary, even cyclic, application state.
+    options = (
+        "skipkeys",
+        "ensure_ascii",
+        "check_circular",
+        "allow_nan",
+        "sort_keys",
+        "indent",
+        "item_separator",
+        "key_separator",
+    )
+    settings = vars(encoder)
+    return tuple(settings.get(name) for name in options), tuple(keys(o))
 
 
 def _capture_json(capture, original, encoder, o):
@@ -457,13 +469,18 @@ class Patches:
             return checked
 
         if binding == "json.encoder.JSONEncoder.encode":
-            return intercept(
+            intercepted = intercept(
                 original,
-                lambda capture, args, kwargs: _capture_json(
-                    capture, original, *args, **kwargs
-                ),
+                lambda capture, args, kwargs: _capture_json(capture, original, *args),
                 extra_inputs=_json_constants,
             )
+
+            # Bind keyword calls using JSONEncoder.encode's public signature.
+            @functools.wraps(original)
+            def encode(self, o):
+                return intercepted(self, o)
+
+            return encode
 
         def lower(capture, args, kwargs):
             if binding in (

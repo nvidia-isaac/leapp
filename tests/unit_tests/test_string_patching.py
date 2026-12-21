@@ -193,6 +193,9 @@ def test_methods_and_literal_receivers_preserve_eager_behavior(operation, expect
 def test_json_dumps_replays_changed_strings_with_python_formatting():
     """Compare serialized bytes before tokenization can hide escaping errors."""
 
+    class ContextEncoder(json.JSONEncoder):
+        pass
+
     def prompt(goal, label):
         return (
             json.dumps({"goal": goal}, ensure_ascii=False, separators=(",", ":")),
@@ -205,6 +208,11 @@ def test_json_dumps_replays_changed_strings_with_python_formatting():
         )
 
     with capture(goal="same", label="same") as (region, inputs, _):
+        # Static calls must ignore unrelated, possibly cyclic encoder state.
+        encoder = ContextEncoder()
+        encoder.context = {}
+        encoder.context["parent"] = encoder.context
+        assert json.JSONEncoder.encode(self=encoder, o="fixed") == '"fixed"'
         outputs = prompt(**inputs)
         node = region.node
         node.graph.output(tuple(output.proxy.node for output in outputs))
