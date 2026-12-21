@@ -40,6 +40,13 @@ Export with ``"onnx"`` (the default) or ``"pt2"``. Capture needs
   ``rstrip``, literal ``replace``, ``join`` of a fixed list, and ``+``, with
   constant arguments. Capturing ``re.sub`` uses
   :ref:`leapp.regex_sub_patch() <api-regex-sub-patch>`.
+* Consecutive unlimited ``replace`` calls matching one ASCII character each
+  share a byte translation table. Later calls also replace characters inserted
+  by earlier calls. The longest final mapping determines the capacity, so
+  ``text.replace("a", "aa").replace("b", "bb")`` doubles the byte limit.
+  If a byte expands to more than 4096 bytes, a chain with multiple expanding
+  rules raises ``StringCaptureError`` to limit table allocation. A single
+  expanding rule can use the ordinary replacement implementation.
 * Call a Hugging Face fast tokenizer with traced text, constant options and
   ``return_tensors="pt"`` or ``"np"``. The call must run no Python overrides of
   encoding. Text pairs, offsets, and overflow outputs are unsupported.

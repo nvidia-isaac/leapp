@@ -190,6 +190,63 @@ def test_methods_and_literal_receivers_preserve_eager_behavior(operation, expect
         assert observes(region, result)
 
 
+def test_json_replacements_bound_the_whole_chain_and_preserve_utf8():
+    """Check the raw bytes and worst-case bound before tokenization can hide errors."""
+    characters = '\\"' + "".join(map(chr, range(32)))
+    rules = [(c, json.dumps(c)[1:-1]) for c in characters]
+    with capture(text="sample") as (region, inputs, _):
+        escaped = inputs["text"]
+        for old, new in rules:
+            escaped = escaped.replace(old, new)
+        node = region.node
+        node.graph.output(escaped.proxy.node)
+    node._prune_graph([escaped.proxy.node])
+    module = torch.fx.GraphModule(node.tracer.root, node.graph)
+    assert sum(isinstance(m, utf8.ByteTranslation) for m in module.modules()) == 1
+    samples = ["", characters + "你好🤖", "\x00" * 256]
+    result = module(torch.from_numpy(utf8.pack(samples, 256)))
+    assert result.capacity == 1536
+    assert utf8.decode(result.data, result.lengths) == [
+        json.dumps(sample, ensure_ascii=False)[1:-1] for sample in samples
+    ]
+
+
+def test_replacement_chains_preserve_shared_values_and_matching_boundaries():
+    def transform(text):
+        shared = text.replace("a", "ab").replace("b", "猫!", -2)
+        limited = shared.replace("!", "x", 1)
+        return (
+            shared,
+            shared.replace("!", "!!"),
+            limited.replace("x", "xy").replace("y", ""),
+            shared.replace("猫!", "z").replace("", "-").replace("猫", "n"),
+        )
+
+    with capture(text="a") as (region, inputs, _):
+        outputs = transform(inputs["text"])
+        node = region.node
+        leaves = tuple(output.proxy.node for output in outputs)
+        node.graph.output(leaves)
+    node._prune_graph(leaves)
+    module = torch.fx.GraphModule(node.tracer.root, node.graph)
+    for sample in ("", "aa!xy", "猫!b"):
+        results = module(torch.from_numpy(utf8.pack(sample, 32)))
+        assert [t.capacity for t in results[:2]] == [32 * 5, 32 * 6]
+        assert tuple(utf8.decode(t.data, t.lengths)[0] for t in results) == transform(
+            sample
+        )
+
+
+def test_replacement_chain_rejects_genuine_exponential_expansion():
+    doubling = [("a", "aa")] * 34
+    with pytest.raises(StringCaptureError, match="Chained str.replace"):
+        utf8.compose_replacements(doubling)
+    # A deletion before or after those doublings leaves no expanding row.
+    for rules in (doubling + [("a", "")], [("a", "")] + doubling):
+        assert utf8.compose_replacements(rules)[ord("a")] == b""
+    assert utf8.compose_replacements([("a", "b" * 4097), ("c", "")]) is None
+
+
 def test_user_regex_replacement_takes_precedence_over_automatic_capture():
     from leapp.leapp_graph.datatypes.patching import FunctionPatch
 

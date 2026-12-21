@@ -735,7 +735,10 @@ def test_mixed_node_traces_tokenizer_and_tensor_computation(
         visual = pixels * scale
         visual.add_(1)
         visual = visual.sum().reshape(1)
-        tokens = tokenizer(text.strip().lower(), padding=True, return_tensors="pt")
+        # The replacement chain must lower before the visual mutation triggers
+        # functionalization, and its buffers must survive both export backends.
+        prompt = text.strip().lower().replace("x", "hello!").replace("!", " world")
+        tokens = tokenizer(prompt, padding=True, return_tensors="pt")
         ids = tokens["input_ids"]
         features = torch.stack(
             (ids.sum(dim=1).float().to(pixels.device) / (ids.shape[1] + 1), visual),
@@ -802,7 +805,7 @@ def test_mixed_node_traces_tokenizer_and_tensor_computation(
         "fusion/__leapp_utf8_0_bytes",
     }
     runtime = manager.nodes["fusion"].device if backend == "pt2" else device
-    for text, number in [("world hello 你好", -2.0), ("hello", 0.0), ("你好", 3.0)]:
+    for text, number in [("world hello 你好", -2.0), ("x", 0.0), ("你好", 3.0)]:
         pixels = torch.arange(2.0 if number < 0 else 5.0, device=device) + number
         scale = torch.tensor(number, device=device)
         expected, ids, mask = compute(text, pixels + 1, scale)

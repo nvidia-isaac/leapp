@@ -467,6 +467,63 @@ def replace(text, old, new, count=-1):
     return Text(output.to(torch.uint8), widths.sum(1), capacity, text.scalar)
 
 
+_TRANSLATION_BUDGET = 1 << 20  # 1 MiB for the padded byte table.
+
+
+def compose_replacements(reversed_rules):
+    """Build each byte's final spelling from replacements in reverse order."""
+    rows = [bytes([byte]) for byte in range(256)]
+    expansions = 0
+    for old, new in reversed_rules:
+        encoded = new.encode("utf-8")
+        expansions += len(encoded) > 1
+        # Each byte in new already has all later replacements applied. Keep an
+        # oversized row symbolic: an earlier rule may make it unreachable.
+        row = bytearray()
+        for byte in encoded:
+            part = rows[byte]
+            if part is None or len(row) + len(part) > _TRANSLATION_BUDGET // 256:
+                row = None
+                break
+            row.extend(part)
+        rows[ord(old)] = row
+    if None in rows:
+        # One long literal is cheaper on the ordinary path and cannot cause
+        # multiplicative growth. Never fall back to compounding expansions.
+        if expansions == 1:
+            return None
+        raise StringCaptureError(
+            "Chained str.replace exceeds the 1 MiB translation table budget. "
+            "Reduce the expansion of the replacement chain."
+        )
+    return rows
+
+
+class ByteTranslation(torch.nn.Module):
+    """Translate each UTF-8 byte independently, then drop padding and deletions."""
+
+    def __init__(self, rows):
+        super().__init__()
+        self.width = max(map(len, rows))
+        padded = bytearray().join(row.ljust(self.width, b"\0") for row in rows)
+        table = torch.frombuffer(padded, dtype=torch.uint8).reshape(256, self.width)
+        self.register_buffer("table", table)
+        self.register_buffer("widths", torch.tensor(list(map(len, rows))))
+
+    def forward(self, source):
+        device = source.data.device
+        indices = source.data.long()
+        values = self.table.to(device)[indices]
+        widths = self.widths.to(device)[indices]
+        used = torch.arange(source.capacity, device=device) < source.lengths[:, None]
+        valid = used[..., None] & (
+            torch.arange(self.width, device=device) < widths[..., None]
+        )
+        capacity = source.capacity * self.width
+        data, lengths = compact(values.flatten(1).long(), valid.flatten(1), capacity)
+        return Text(data, lengths, capacity, source.scalar)
+
+
 # Modules and helpers executed by captured FX graphs.
 
 
