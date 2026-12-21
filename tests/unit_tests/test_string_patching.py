@@ -237,14 +237,43 @@ def test_replacement_chains_preserve_shared_values_and_matching_boundaries():
         )
 
 
-def test_replacement_chain_rejects_genuine_exponential_expansion():
-    doubling = [("a", "aa")] * 34
-    with pytest.raises(StringCaptureError, match="Chained str.replace"):
-        utf8.compose_replacements(doubling)
-    # A deletion before or after those doublings leaves no expanding row.
-    for rules in (doubling + [("a", "")], [("a", "")] + doubling):
-        assert utf8.compose_replacements(rules)[ord("a")] == b""
-    assert utf8.compose_replacements([("a", "b" * 4097), ("c", "")]) is None
+@pytest.mark.parametrize(
+    "rules, widths",
+    [
+        pytest.param([("a", "aa")] * 13, [2, 4096], id="split-doublings"),
+        pytest.param([("a", "bb"), ("b", "猫" * 1366)], [2, 4098], id="long-literal"),
+        pytest.param([("a", "b" * 10000), ("b", "")], [1], id="deleted-literal"),
+        pytest.param([("a", "")] + [("a", "aa")] * 34, [1], id="unreachable-row"),
+        pytest.param(
+            [("a", ""), ("b", "c" * 4097)] + [("a", "aa")] * 34,
+            [4097],
+            id="unreachable-across-long-literal",
+        ),
+        pytest.param(
+            [("a", "aa")] * 13 + [("b", "c" * 4097), ("a", "")],
+            [4097],
+            id="deleted-across-long-literal",
+        ),
+    ],
+)
+def test_replacement_groups_preserve_order_and_expansion(rules, widths):
+    def transform(text):
+        for old, new in rules:
+            text = text.replace(old, new)
+        return text
+
+    with capture(text="") as (region, inputs, _):
+        output = transform(inputs["text"]).proxy.node
+        node = region.node
+        node.graph.output(output)
+    node._prune_graph([output])
+    module = torch.fx.GraphModule(node.tracer.root, node.graph)
+    assert [
+        m.width for m in module.modules() if isinstance(m, utf8.ByteTranslation)
+    ] == widths
+    samples = ["a", "b", ""]
+    result = module(torch.from_numpy(utf8.pack(samples, 1)))
+    assert utf8.decode(result.data, result.lengths) == list(map(transform, samples))
 
 
 def test_user_regex_replacement_takes_precedence_over_automatic_capture():

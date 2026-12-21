@@ -726,9 +726,11 @@ def test_numeric_shapes_and_fixed_feedback_alongside_unused_prompt(tmp_path):
     ],
 )
 def test_mixed_node_traces_tokenizer_and_tensor_computation(
-    tmp_path, tokenizer, backend, device, native_runtime
+    tmp_path, tokenizer, backend, device, native_runtime, monkeypatch
 ):
     """Replay mixed capture with interleaved image work and two independent token widths."""
+    # Exercise a split across both exporters with small, readable inputs.
+    monkeypatch.setattr(utf8, "_TRANSLATION_WIDTH", 6)
     projection = torch.nn.Linear(2, 2).eval().to(device)
 
     def compute(text, pixels, scale):

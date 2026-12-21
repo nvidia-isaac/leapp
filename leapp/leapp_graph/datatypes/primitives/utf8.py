@@ -467,36 +467,53 @@ def replace(text, old, new, count=-1):
     return Text(output.to(torch.uint8), widths.sum(1), capacity, text.scalar)
 
 
-_TRANSLATION_BUDGET = 1 << 20  # 1 MiB for the padded byte table.
+_TRANSLATION_WIDTH = 4096  # Target at most 1 MiB for 256 padded rows.
 
 
-def compose_replacements(reversed_rules):
-    """Build each byte's final spelling from replacements in reverse order."""
-    rows = [bytes([byte]) for byte in range(256)]
-    expansions = 0
-    for old, new in reversed_rules:
+def _live_replacements(rules):
+    """Remove unreachable matches and deleted bytes before splitting the chain."""
+    absent = set()
+    live = []
+    for old, new in rules:
+        byte = ord(old)
+        if byte in absent:
+            continue
         encoded = new.encode("utf-8")
-        expansions += len(encoded) > 1
-        # Each byte in new already has all later replacements applied. Keep an
-        # oversized row symbolic: an earlier rule may make it unreachable.
+        live.append((byte, encoded))
+        absent.add(byte)
+        absent.difference_update(encoded)
+
+    # A deletion can cancel expansions even across a group boundary.
+    deleted = set()
+    for byte, encoded in reversed(live):
+        if deleted:
+            encoded = bytes(b for b in encoded if b not in deleted)
+        if encoded:
+            deleted.discard(byte)
+        else:
+            deleted.add(byte)
+        yield byte, encoded
+
+
+def compose_replacements(rules):
+    """Yield translation tables from the end of the chain towards the input."""
+    identity = [bytes([byte]) for byte in range(256)]
+    rows = identity.copy()
+    for old, new in _live_replacements(rules):
+        # Each byte in new already has all later replacements applied. If
+        # composing would grow past the target, start a group with new itself.
+        limit = max(_TRANSLATION_WIDTH, len(new))
         row = bytearray()
-        for byte in encoded:
+        for byte in new:
             part = rows[byte]
-            if part is None or len(row) + len(part) > _TRANSLATION_BUDGET // 256:
-                row = None
+            if len(row) + len(part) > limit:
+                yield rows
+                rows = identity.copy()
+                row = new
                 break
             row.extend(part)
-        rows[ord(old)] = row
-    if None in rows:
-        # One long literal is cheaper on the ordinary path and cannot cause
-        # multiplicative growth. Never fall back to compounding expansions.
-        if expansions == 1:
-            return None
-        raise StringCaptureError(
-            "Chained str.replace exceeds the 1 MiB translation table budget. "
-            "Reduce the expansion of the replacement chain."
-        )
-    return rows
+        rows[old] = row
+    yield rows
 
 
 class ByteTranslation(torch.nn.Module):

@@ -178,13 +178,11 @@ def fuse_replacements(graph, root):
         while _is_byte_replacement(source):
             rules.append(source.args[2:4])
             source = source.args[1]
-        if len(rules) < 2:
-            continue
-        rows = compose_replacements(rules)
-        if rows is None:
-            continue
+        groups = [
+            ByteTranslation(rows) for rows in compose_replacements(reversed(rules))
+        ]
         target = f"{tail.name}_translation"
-        root.add_module(target, ByteTranslation(rows))
+        root.add_module(target, torch.nn.Sequential(*reversed(groups)))
         tail.target = target
         tail.args = (source,)
 
