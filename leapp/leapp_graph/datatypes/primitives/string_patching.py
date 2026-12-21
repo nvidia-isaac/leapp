@@ -27,6 +27,7 @@ from leapp.leapp_graph.datatypes._attribute_patching import AttributePatchRegist
 from leapp.leapp_graph.datatypes.patching import _create_user_patch
 from leapp.utils.logging import _get_logger
 
+from .json_encoding import JsonEncode
 from .traced_string import ACTIVE, BUSY, StringCaptureError, TracedString
 from .utf8 import ByteTranslation, TextOperations, compose_replacements, unsupported
 
@@ -251,14 +252,79 @@ def capture_call(
     return wrap(capture, result, proxy)
 
 
-def intercept(original, lower):
+def _json_constants(encoder, o):
+    # The ordinary argument walk only sees dictionary values. Keys and the
+    # options json.dumps stored on its encoder must also be checked for proxies.
+    def keys(value):
+        if isinstance(value, dict):
+            yield from value
+            value = value.values()
+        elif not isinstance(value, (list, tuple)):
+            return
+        for item in value:
+            yield from keys(item)
+
+    # Custom encoders may store arbitrary, even cyclic, application state.
+    options = (
+        "skipkeys",
+        "ensure_ascii",
+        "check_circular",
+        "allow_nan",
+        "sort_keys",
+        "indent",
+        "item_separator",
+        "key_separator",
+    )
+    settings = vars(encoder)
+    return tuple(settings.get(name) for name in options), tuple(keys(o))
+
+
+def _capture_json(capture, original, encoder, o):
+    encode = functools.partial(original, encoder)
+    result = encode(plain(o))
+    inputs = []
+
+    # Use a marker absent from the encoded sample, including keys, constants
+    # and separators. Numbering the slots preserves identity through sort_keys.
+    marker = "@leapp@"
+    while marker in result:
+        marker += marker
+
+    def slot(item):
+        if reference(capture, item) is None:
+            return item
+        inputs.append(item)
+        return f"{marker}{len(inputs) - 1}{marker}"
+
+    template = TracedData._map_structure(o, slot)
+
+    def factory(sample, keywords):
+        if type(encoder) is not json.JSONEncoder or "default" in vars(encoder):
+            raise StringCaptureError("json.dumps requires the standard JSON encoder")
+        if observes(capture, _json_constants(encoder, o)):
+            raise StringCaptureError(
+                "json.dumps requires constant keys and formatting options"
+            )
+        if not all(isinstance(item, TracedString) for item in inputs):
+            raise StringCaptureError("json.dumps only supports dynamic string values")
+        return JsonEncode(encode(template), marker, encoder.ensure_ascii)
+
+    return capture_call(
+        capture, "json.dumps", lambda *args: result, tuple(inputs), {}, factory=factory
+    )
+
+
+def intercept(original, lower, *, extra_inputs=None):
     def wrapped(*args, **kwargs):
         capture = ACTIVE.get()
         if capture is None or BUSY.get():
             return original(*args, **kwargs)
         token = BUSY.set(True)
         try:
-            if not observes(capture, (args, kwargs)):
+            if not observes(capture, (args, kwargs)) and (
+                extra_inputs is None
+                or not observes(capture, extra_inputs(*args, **kwargs))
+            ):
                 return original(*args, **kwargs)
             return lower(capture, args, kwargs)
         finally:
@@ -401,6 +467,20 @@ class Patches:
                 return original(*args, **kwargs)
 
             return checked
+
+        if binding == "json.encoder.JSONEncoder.encode":
+            intercepted = intercept(
+                original,
+                lambda capture, args, kwargs: _capture_json(capture, original, *args),
+                extra_inputs=_json_constants,
+            )
+
+            # Bind keyword calls using JSONEncoder.encode's public signature.
+            @functools.wraps(original)
+            def encode(self, o):
+                return intercepted(self, o)
+
+            return encode
 
         def lower(capture, args, kwargs):
             if binding in (
