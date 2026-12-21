@@ -40,14 +40,6 @@ Export with ``"onnx"`` (the default) or ``"pt2"``. Capture needs
   ``rstrip``, literal ``replace``, ``join`` of a fixed list, and ``+``, with
   constant arguments. Capturing ``re.sub`` uses
   :ref:`leapp.regex_sub_patch() <api-regex-sub-patch>`.
-* LEAPP groups consecutive unlimited ``replace`` calls matching one ASCII
-  character each into byte translation tables. Later calls also replace
-  characters inserted by earlier calls. Each table multiplies the incoming
-  capacity by its longest mapping. For example,
-  ``text.replace("a", "aa").replace("b", "bb")`` uses one table and doubles
-  the byte limit. LEAPP targets 4096 bytes per mapping and allows longer
-  literals. When a chain needs several tables, their bounds multiply and
-  can overestimate the space needed for the final string.
 * Call a Hugging Face fast tokenizer with traced text, constant options and
   ``return_tensors="pt"`` or ``"np"``. The call must run no Python overrides of
   encoding. Text pairs, offsets, and overflow outputs are unsupported.
