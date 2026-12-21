@@ -190,6 +190,38 @@ def test_methods_and_literal_receivers_preserve_eager_behavior(operation, expect
         assert observes(region, result)
 
 
+def test_json_dumps_replays_changed_strings_with_python_formatting():
+    """Compare serialized bytes before tokenization can hide escaping errors."""
+
+    def prompt(goal, label):
+        return (
+            json.dumps({"goal": goal}, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(
+                {"z": [goal, 1.5, None, True], "a": (label, "@leapp@0@leapp@")},
+                sort_keys=True,
+                indent=2,
+            ),
+            json.dumps(goal),
+        )
+
+    with capture(goal="same", label="same") as (region, inputs, _):
+        outputs = prompt(**inputs)
+        node = region.node
+        node.graph.output(tuple(output.proxy.node for output in outputs))
+    module = torch.fx.GraphModule(node.tracer.root, node.graph)
+    controls = "".join(map(chr, range(32)))
+    for goal, label in (
+        ('走🤖"\\/\x7f' + controls, "مرحبا"),
+        ("", "café"),
+        ("\0" * 256, ""),
+    ):
+        packed = [torch.from_numpy(utf8.pack(value, 256)) for value in (goal, label)]
+        actual = module(*packed)
+        assert tuple(utf8.decode(t.data, t.lengths)[0] for t in actual) == prompt(
+            goal, label
+        )
+
+
 def test_json_replacements_bound_the_whole_chain_and_preserve_utf8():
     """Check the raw bytes and worst-case bound before tokenization can hide errors."""
     characters = '\\"' + "".join(map(chr, range(32)))
