@@ -876,6 +876,11 @@ class TracedTensorNode(LeappNode):
             if len(node.users) == 0:
                 self.graph.erase_node(node)
 
+        if self.string_inputs and hasattr(self.tracer.root, "_leapp_text"):
+            from .datatypes.primitives.string_patching import fuse_replacements
+
+            fuse_replacements(self.graph, self.tracer.root)
+
         if trimmed_inputs:
             self.trimmed_inputs.update(trimmed_inputs)
             _get_logger().warning(

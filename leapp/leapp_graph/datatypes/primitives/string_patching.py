@@ -28,7 +28,7 @@ from leapp.leapp_graph.datatypes.patching import _create_user_patch
 from leapp.utils.logging import _get_logger
 
 from .traced_string import ACTIVE, BUSY, StringCaptureError, TracedString
-from .utf8 import TextOperations, unsupported
+from .utf8 import ByteTranslation, TextOperations, compose_replacements, unsupported
 
 
 def plain(value):
@@ -145,6 +145,46 @@ def wrap(capture, value, proxy):
         value._data_dependent_shape = True
         return value
     return UnloweredValue(value, capture, proxy)
+
+
+def _is_byte_replacement(node):
+    if node.op != "call_module" or node.target != "_leapp_text" or node.kwargs:
+        return False
+    if node.args[0] != "replace" or len(node.args) not in (4, 5):
+        return False
+    _, receiver, old, new, *count = node.args
+    return (
+        isinstance(receiver, torch.fx.Node)
+        and type(old) is str
+        and len(old) == 1
+        and old.isascii()
+        and type(new) is str
+        and (not count or (type(count[0]) is int and count[0] < 0))
+    )
+
+
+def fuse_replacements(graph, root):
+    """Lower each consumed replacement chain relative to its original input."""
+    # Visit consumers first. Bypassed calls disappear unless another consumer
+    # still needs that prefix, in which case it gets its own translation.
+    for tail in reversed(graph.nodes):
+        if not _is_byte_replacement(tail):
+            continue
+        if not tail.users:
+            graph.erase_node(tail)
+            continue
+        rules = []
+        source = tail
+        while _is_byte_replacement(source):
+            rules.append(source.args[2:4])
+            source = source.args[1]
+        groups = [
+            ByteTranslation(rows) for rows in compose_replacements(reversed(rules))
+        ]
+        target = f"{tail.name}_translation"
+        root.add_module(target, torch.nn.Sequential(*reversed(groups)))
+        tail.target = target
+        tail.args = (source,)
 
 
 def capture_method(capture, name, implementation, args, kwargs):
