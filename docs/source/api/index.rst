@@ -600,8 +600,8 @@ See :doc:`/semantics/usage` for examples.
    annotate.module(node_name: str, model: torch.nn.Module,
                    buffer_names: list[str] | None = None)
 
-* Tracks registered module buffers on an existing node. Call after
-  ``input_tensors()`` and before the forward pass.
+* Tracks registered module buffers on an existing node. On every pass, call
+  after ``input_tensors()`` and before the forward pass with the same module instance.
 * ``buffer_names`` selects a subset; omitted, all registered buffers are tracked.
 * Temporarily injects traced buffers, emits reassigned buffers as feedback,
   and preserves untouched buffers as constants.

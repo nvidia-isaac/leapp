@@ -99,6 +99,7 @@ class BufferTracker:
         self._export_manager = export_manager
         self._buffer_names = set(buffer_names) if buffer_names is not None else None
         self._injected: dict[str, _BufferInfo] = {}
+        self._state_buffers: dict[str, str] = {}
         self._collected = False
 
     def inject(self) -> None:
@@ -193,6 +194,7 @@ class BufferTracker:
             current = getattr(info.owning_module, info.attr_name)
             if current is not info.original_traced:
                 mutated[info.clean_name] = current
+                self._state_buffers[info.clean_name] = full_name
             else:
                 non_mutated.append(info.clean_name)
 
@@ -250,6 +252,13 @@ class BufferTracker:
             )
 
         self._collected = True
+
+    def state_values(self) -> dict[str, torch.Tensor]:
+        """Read the buffers identified as feedback during the initial capture."""
+        return {
+            name: self._model.get_buffer(path)
+            for name, path in self._state_buffers.items()
+        }
 
     def restore(self) -> None:
         """Re-register original buffers on the model.
