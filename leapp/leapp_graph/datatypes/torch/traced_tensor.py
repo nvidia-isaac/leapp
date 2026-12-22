@@ -188,6 +188,33 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
         """Transpose property (for 2D tensors)."""
         return torch.transpose(self, 0, 1)
 
+    @property
+    def mT(self):
+        """Transpose of the last two dimensions."""
+        if self.ndim == 0:
+            return self
+        if self.ndim == 1:
+            raise RuntimeError(
+                "tensor.mT and tensor.mH are only supported on matrices or "
+                "batches of matrices, got 1-D"
+            )
+        return torch.transpose(self, -2, -1)
+
+    @property
+    def mH(self):
+        """Conjugate transpose of the last two dimensions."""
+        # ONNX has no adjoint, which is the transpose of a real tensor.
+        return torch.conj(self.mT) if self.is_complex() else self.mT
+
+    @property
+    def H(self):
+        """Conjugate transpose of a matrix."""
+        if self.ndim not in (0, 2):
+            raise RuntimeError(
+                f"tensor.H is only supported on matrices, got {self.ndim}-D"
+            )
+        return self.mH
+
     # =========================================================================
     # Abstract method implementations from TracedData
     # =========================================================================

@@ -913,6 +913,28 @@ class TestFunctional(unittest.TestCase):
 
         self._run_trace_and_compile(sin_cos, (4, 8), "test_sin_cos")
 
+    def test_matrix_transpose_properties(self):
+        """Properties of a batch of matrices and of one matrix stay in the graph."""
+        for name, func, shape in (
+            ("mT", lambda x: x.mT @ x, (4, 3, 2)),
+            ("mH", lambda x: x.mH @ x, (4, 3, 2)),
+            ("H", lambda x: x.H @ x, (3, 2)),
+        ):
+            with self.subTest(name):
+                self._run_trace_and_compile(func, shape, name)
+
+    def test_matrix_transpose_properties_below_two_dimensions(self):
+        """As in PyTorch, a scalar is its own transpose and a vector has none."""
+
+        def func(x):
+            for name in ("mT", "mH", "H"):
+                with self.assertRaises(RuntimeError):
+                    getattr(x[0], name)
+            scalar = x.sum()
+            return x + scalar.mT + scalar.mH + scalar.H
+
+        self._run_trace_and_compile(func, (3, 2), "low_dim")
+
     def test_stack(self):
         """Test torch.stack."""
         other = torch.randn(4, 8)
