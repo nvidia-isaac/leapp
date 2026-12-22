@@ -9,7 +9,7 @@ SPDX-License-Identifier: Apache-2.0
 
 **Export the policy code you already run: preprocessing, model inference, and action processing together.**
 
-**Status:** alpha (exporter 0.9, runtime 0.1). `leapp-rt` targets Linux `x86-64` and `aarch64`; GPU backends need CUDA 13 (JetPack 7 on Jetson Orin and Thor).
+**Status:** alpha ([Latest exporter 0.9.1](https://github.com/nvidia-isaac/leapp/releases/tag/v0.9.1), [Latest runtime 0.1.1](https://github.com/nvidia-isaac/leapp/releases/tag/runtime-v0.1.1)). `leapp-rt` targets Linux `x86-64` and `aarch64`; GPU backends need CUDA 13 (JetPack 7 on Jetson Orin and Thor).
 
 Isaac LEAPP is NVIDIA's library for machine learning pipeline export. Mark the inputs and outputs of code you already run; LEAPP traces the PyTorch, NumPy, [NVIDIA Warp](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp.html), string, and tokenizer operations between them, exports each stage with PyTorch's own exporters (`torch.onnx.export`, `torch.export`, ExecuTorch), validates against your Python outputs, and writes a bundle that **`leapp-rt`** runs from Python, C++, or Rust.
 

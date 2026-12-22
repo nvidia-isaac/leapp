@@ -15,6 +15,12 @@ construction. Aliases must be represented in the captured graph: a slice
 created before tracing does not automatically acquire a relationship to a
 separately declared base tensor.
 
+Assigning ``x.data = y`` makes ``x`` share storage with ``y``. Existing views
+of ``x`` keep the original storage. If PyTorch accepts the assignment but
+LEAPP cannot trace it, execution continues. Export fails if a declared
+output needs the new value. A later in-place write through ``x`` can also
+prevent export because it may affect other tensors that share the storage.
+
 Exported artifacts expose value updates through declared outputs or feedback
 state; callers must consume those values rather than expect their input
 storage to change. Backend restrictions still apply, including restrictions on

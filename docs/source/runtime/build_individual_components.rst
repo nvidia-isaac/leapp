@@ -81,7 +81,7 @@ accepts ``-DORT_INCLUDE_DIR``. Build only the interface you use.
          cargo add --path ~/leapp/packages/leapp-rt
          cargo build --release
 
-      This adds ``leapp-rt = { version = "0.1.0", path = "..." }`` to
+      This adds ``leapp-rt = { version = "0.1.1", path = "..." }`` to
       ``Cargo.toml``; import the library as ``lrt``. Cargo builds the core
       with your application. To build and test the core on its own, run from
       ``packages/leapp-rt``:
@@ -124,7 +124,7 @@ TensorRT engine plugin
 
 The :ref:`TensorRT engine <runtime-native-tensorrt>` plugin builds with CMake.
 For Jetson, choose the SDK listed in the
-`NVIDIA JetPack migration guide <https://docs.nvidia.com/deeplearning/tensorrt/11.5.0/api/migration/tensorrt-10x-to-11x-jetson.html>`_.
+`NVIDIA JetPack migration guide <https://docs.nvidia.com/deeplearning/tensorrt/latest/api/migration/tensorrt-10x-to-11x-jetson.html>`_.
 Set ``CUDAToolkit_ROOT`` if the CUDA Toolkit is in a nonstandard location:
 
 .. code-block:: bash

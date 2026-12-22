@@ -18,6 +18,7 @@
 //! TorchScript and NativeRT share torch/plugin.cc; adjacent executor files own
 //! their SDK execution resources.
 
+mod artifact;
 mod bridge;
 pub(in crate::engines) mod onnx;
 
@@ -45,7 +46,7 @@ pub(super) struct InputRoute {
 /// on different host threads (`Send`, not `Sync`). Peers share loaded models and
 /// weights. Backends own their bindings, SDK handles and shared model lifetime.
 /// Inputs are read-only: isolate SDK input mutation/retention inside the backend.
-/// Complete all work accessing borrowed storage before returning, including
+/// Unless explicitly enqueued, complete work on borrowed storage before returning, including
 /// errors and unwinding. Drop bindings before buffers and retain libraries until
 /// their final SDK handle is destroyed. Preparation failures must also be safe
 /// to drop; the engine discards that workspace rather than silently falling back.
@@ -120,7 +121,9 @@ pub(super) trait BackendPlugin: Send {
     /// Each route maps an argument position to its index in the supplied inputs.
     /// Unrouted arguments retain their prepared workspace bindings. The engine
     /// has already established input compatibility, placement and alignment.
-    /// Complete all work and restore bindings before returning, including errors.
+    /// With synchronize=true, complete all work before returning, including errors.
+    /// With false, order all accesses on the caller stream or return Unsupported.
+    /// Only retain data addresses, never invocation descriptors or metadata.
     /// Only forwarded_output may retain completed views until release_outputs.
     /// Opt-in replay may retain
     /// addresses, checked by the engine before each run. Errors propagate without retry.
@@ -128,12 +131,14 @@ pub(super) trait BackendPlugin: Send {
     /// entry point, with no borrowing/staging selection during dispatch.
     /// # Safety
     /// Output bindings are writable, disjoint, compatible, and alive through graph
-    /// completion and release_outputs.
+    /// completion and release_outputs. For synchronize=false the caller retains
+    /// exclusive access to session and buffers until the GPU finishes.
     unsafe fn run(
         &mut self,
         _inputs: &[(&str, BorrowedTensor<'_>)],
         _routes: &[InputRoute],
         _outputs: &[(usize, DLTensor)],
+        _synchronize: bool,
     ) -> Result<()> {
         Err(crate::error::Unsupported("backend has no prepared execution path".into()).into())
     }
@@ -181,10 +186,11 @@ pub(super) trait BackendPlugin: Send {
     }
 }
 
-/// Arguments for loading one node, borrowed for the load call. The C++
-/// `LoadContext` mirrors this struct.
+/// Arguments borrowed for one load. The host selects the entry point from
+/// `artifact_source`. The C++ `LoadContext` mirrors the other fields.
 pub(super) struct LoadContext<'a> {
     pub spec: &'a NodeSpec,
+    artifact_source: ArtifactSource,
     pub location: MemoryLocation,
     /// Caller-owned CUDA stream, or `None` for internal streams.
     pub stream: Option<crate::CudaStream>,
@@ -214,8 +220,17 @@ struct NodeOptions {
     inherits: fn(&str, &HashMap<String, String>) -> bool,
 }
 
+/// Only self-contained models can be loaded from borrowed bytes. Path loaders
+/// retain the model directory for resolving external weights.
+#[derive(Clone, Copy)]
+enum ArtifactSource {
+    Path,
+    Bytes,
+}
+
 struct Backend {
     name: &'static str,
+    artifact_source: fn(&NodeSpec) -> ArtifactSource,
     validate: fn(&NodeSpec, MemoryLocation) -> Result<()>,
     /// `None` registers a backend that accepts no node options and takes no
     /// `SessionOptions::options` keys.
@@ -229,6 +244,8 @@ struct Backend {
 const BACKENDS: &[Backend] = &[
     Backend {
         name: "onnx",
+        // External initializer paths live inside the ONNX model, not the YAML.
+        artifact_source: |_| ArtifactSource::Path,
         validate: |_, _| Ok(()),
         options: Some(NodeOptions {
             validate: onnx::validate_options,
@@ -239,6 +256,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         name: "jit",
+        artifact_source: |_| ArtifactSource::Path,
         validate: |_, _| Ok(()),
         options: None,
         replay: false,
@@ -246,6 +264,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         name: "pt2",
+        artifact_source: |_| ArtifactSource::Path,
         validate: |_, _| Ok(()),
         options: None,
         replay: false,
@@ -253,6 +272,7 @@ const BACKENDS: &[Backend] = &[
     },
     Backend {
         name: "trt",
+        artifact_source: |_| ArtifactSource::Bytes,
         validate: |_, location| {
             anyhow::ensure!(
                 matches!(location, MemoryLocation::Cuda { .. }),
@@ -384,6 +404,7 @@ pub(super) fn load(
     (backend.validate)(spec, location)?;
     (backend.load)(&LoadContext {
         spec,
+        artifact_source: (backend.artifact_source)(spec),
         location,
         stream,
         options,

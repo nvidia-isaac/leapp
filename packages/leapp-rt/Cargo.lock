@@ -505,7 +505,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "leapp-rt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "cc",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "leapp-rt-bindings"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "leapp-rt",
  "tempfile",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "leapp-rt-cxx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "leapp-rt-python"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "leapp-rt",
  "leapp-rt-bindings",
@@ -751,9 +751,9 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "portable-atomic"
@@ -1129,6 +1129,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+ "sha2-asm",
+]
+
+[[package]]
+name = "sha2-asm"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

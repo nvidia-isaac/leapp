@@ -21,21 +21,23 @@ import types
 import numpy as np
 import torch
 
+from leapp.export_manager import ExportManager
 from leapp.leapp_graph.custom_operator_registry import tokenizer_operator
 from leapp.leapp_graph.datatypes import TracedData, as_traced
 from leapp.leapp_graph.datatypes._attribute_patching import AttributePatchRegistry
 from leapp.leapp_graph.datatypes.patching import _create_user_patch
 from leapp.utils.logging import _get_logger
 
+from .json_encoding import JsonEncode
 from .traced_string import ACTIVE, BUSY, StringCaptureError, TracedString
-from .utf8 import TextOperations, unsupported
+from .utf8 import ByteTranslation, TextOperations, compose_replacements, unsupported
 
 
 def plain(value):
     return TracedData._map_structure(
         value,
         lambda item: (
-            item.data
+            item.native
             if isinstance(item, TracedData)
             else plain(item._value)
             if isinstance(item, UnloweredValue)
@@ -122,6 +124,7 @@ def arguments(capture, value):
 
 
 def record(node, operation, target, args, kwargs):
+    node.check_capture_thread()
     return node.tracer.create_proxy(operation, target, args, kwargs)
 
 
@@ -145,6 +148,46 @@ def wrap(capture, value, proxy):
         value._data_dependent_shape = True
         return value
     return UnloweredValue(value, capture, proxy)
+
+
+def _is_byte_replacement(node):
+    if node.op != "call_module" or node.target != "_leapp_text" or node.kwargs:
+        return False
+    if node.args[0] != "replace" or len(node.args) not in (4, 5):
+        return False
+    _, receiver, old, new, *count = node.args
+    return (
+        isinstance(receiver, torch.fx.Node)
+        and type(old) is str
+        and len(old) == 1
+        and old.isascii()
+        and type(new) is str
+        and (not count or (type(count[0]) is int and count[0] < 0))
+    )
+
+
+def fuse_replacements(graph, root):
+    """Lower each consumed replacement chain relative to its original input."""
+    # Visit consumers first. Bypassed calls disappear unless another consumer
+    # still needs that prefix, in which case it gets its own translation.
+    for tail in reversed(graph.nodes):
+        if not _is_byte_replacement(tail):
+            continue
+        if not tail.users:
+            graph.erase_node(tail)
+            continue
+        rules = []
+        source = tail
+        while _is_byte_replacement(source):
+            rules.append(source.args[2:4])
+            source = source.args[1]
+        groups = [
+            ByteTranslation(rows) for rows in compose_replacements(reversed(rules))
+        ]
+        target = f"{tail.name}_translation"
+        root.add_module(target, torch.nn.Sequential(*reversed(groups)))
+        tail.target = target
+        tail.args = (source,)
 
 
 def capture_method(capture, name, implementation, args, kwargs):
@@ -211,14 +254,108 @@ def capture_call(
     return wrap(capture, result, proxy)
 
 
-def intercept(original, lower):
+def _json_constants(encoder, o):
+    # The ordinary argument walk only sees dictionary values. Keys and the
+    # options json.dumps stored on its encoder must also be checked for proxies.
+    def keys(value):
+        if isinstance(value, dict):
+            yield from value
+            value = value.values()
+        elif not isinstance(value, (list, tuple)):
+            return
+        for item in value:
+            yield from keys(item)
+
+    # Custom encoders may store arbitrary, even cyclic, application state.
+    options = (
+        "skipkeys",
+        "ensure_ascii",
+        "check_circular",
+        "allow_nan",
+        "sort_keys",
+        "indent",
+        "item_separator",
+        "key_separator",
+    )
+    settings = vars(encoder)
+    return tuple(settings.get(name) for name in options), tuple(keys(o))
+
+
+def _capture_json(capture, original, encoder, o):
+    encode = functools.partial(original, encoder)
+    result = encode(plain(o))
+    inputs = []
+
+    # Use a marker absent from the encoded sample, including keys, constants
+    # and separators. Numbering the slots preserves identity through sort_keys.
+    marker = "@leapp@"
+    while marker in result:
+        marker += marker
+
+    def slot(item):
+        if reference(capture, item) is None:
+            return item
+        inputs.append(item)
+        return f"{marker}{len(inputs) - 1}{marker}"
+
+    template = TracedData._map_structure(o, slot)
+
+    def factory(sample, keywords):
+        if type(encoder) is not json.JSONEncoder or "default" in vars(encoder):
+            raise StringCaptureError("json.dumps requires the standard JSON encoder")
+        if observes(capture, _json_constants(encoder, o)):
+            raise StringCaptureError(
+                "json.dumps requires constant keys and formatting options"
+            )
+        if not all(isinstance(item, TracedString) for item in inputs):
+            raise StringCaptureError("json.dumps only supports dynamic string values")
+        return JsonEncode(encode(template), marker, encoder.ensure_ascii)
+
+    return capture_call(
+        capture, "json.dumps", lambda *args: result, tuple(inputs), {}, factory=factory
+    )
+
+
+def _check_worker_arguments(args, kwargs, *, nested):
+    """Look for traced operands without rebuilding or recursing into native objects."""
+    pending = list(args)
+    pending.extend(kwargs.values())
+    seen = set()
+    while pending:
+        item = pending.pop()
+        if issubclass(type(item), (TracedData, UnloweredValue)):
+            ExportManager.check_capture_thread()
+        if nested and type(item) in (list, tuple, dict) and id(item) not in seen:
+            seen.add(id(item))
+            pending.extend(item)
+            if type(item) is dict:
+                pending.extend(item.values())
+
+
+def intercept(original, lower, *, extra_inputs=None):
+    # Only these hooks consume containers of text. Ordinary string methods
+    # should never walk application objects passed to e.g. str.format().
+    nested = (
+        getattr(original, "__name__", None)
+        in ("join", "startswith", "endswith", "__call__")
+        or extra_inputs is not None
+    )
+
     def wrapped(*args, **kwargs):
+        if BUSY.get():
+            return original(*args, **kwargs)
+        if ExportManager._on_other_thread():
+            _check_worker_arguments(args, kwargs, nested=nested)
+            return original(*args, **kwargs)
         capture = ACTIVE.get()
-        if capture is None or BUSY.get():
+        if capture is None:
             return original(*args, **kwargs)
         token = BUSY.set(True)
         try:
-            if not observes(capture, (args, kwargs)):
+            if not observes(capture, (args, kwargs)) and (
+                extra_inputs is None
+                or not observes(capture, extra_inputs(*args, **kwargs))
+            ):
                 return original(*args, **kwargs)
             return lower(capture, args, kwargs)
         finally:
@@ -361,6 +498,20 @@ class Patches:
                 return original(*args, **kwargs)
 
             return checked
+
+        if binding == "json.encoder.JSONEncoder.encode":
+            intercepted = intercept(
+                original,
+                lambda capture, args, kwargs: _capture_json(capture, original, *args),
+                extra_inputs=_json_constants,
+            )
+
+            # Bind keyword calls using JSONEncoder.encode's public signature.
+            @functools.wraps(original)
+            def encode(self, o):
+                return intercepted(self, o)
+
+            return encode
 
         def lower(capture, args, kwargs):
             if binding in (

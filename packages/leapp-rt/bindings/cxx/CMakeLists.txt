@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(leapp-rt VERSION 0.1.0 LANGUAGES CXX)
+project(leapp-rt VERSION 0.1.1 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

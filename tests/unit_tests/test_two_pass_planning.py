@@ -56,7 +56,7 @@ class TestWarpTwoPassPlanning(unittest.TestCase):
         traced.output_port = "output"
         self.assertEqual(traced.output_port, "output")
 
-        raw = traced.data
+        raw = traced.native
         self.assertIs(type(raw), wp.array)
         self.assertEqual(raw.ptr, traced.ptr)
         self.assertIs(raw._ref, traced)

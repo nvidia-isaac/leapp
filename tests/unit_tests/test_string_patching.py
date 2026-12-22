@@ -5,11 +5,13 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 import json
 import re
 
 import pytest
 import torch
+import leapp
 
 from leapp import Axis, Kind, TensorSemantics, regex_sub_patch, string
 from leapp.leapp_graph.custom_operator_registry.tokenizer_operator import (
@@ -190,6 +192,132 @@ def test_methods_and_literal_receivers_preserve_eager_behavior(operation, expect
         assert observes(region, result)
 
 
+def test_json_dumps_replays_changed_strings_with_python_formatting():
+    """Compare serialized bytes before tokenization can hide escaping errors."""
+
+    class ContextEncoder(json.JSONEncoder):
+        pass
+
+    def prompt(goal, label):
+        return (
+            json.dumps({"goal": goal}, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(
+                {"z": [goal, 1.5, None, True], "a": (label, "@leapp@0@leapp@")},
+                sort_keys=True,
+                indent=2,
+            ),
+            json.dumps(goal),
+        )
+
+    with capture(goal="same", label="same") as (region, inputs, _):
+        # Static calls must ignore unrelated, possibly cyclic encoder state.
+        encoder = ContextEncoder()
+        encoder.context = {}
+        encoder.context["parent"] = encoder.context
+        assert json.JSONEncoder.encode(self=encoder, o="fixed") == '"fixed"'
+        outputs = prompt(**inputs)
+        node = region.node
+        node.graph.output(tuple(output.proxy.node for output in outputs))
+    module = torch.fx.GraphModule(node.tracer.root, node.graph)
+    controls = "".join(map(chr, range(32)))
+    for goal, label in (
+        ('走🤖"\\/\x7f' + controls, "مرحبا"),
+        ("", "café"),
+        ("\0" * 256, ""),
+    ):
+        packed = [torch.from_numpy(utf8.pack(value, 256)) for value in (goal, label)]
+        actual = module(*packed)
+        assert tuple(utf8.decode(t.data, t.lengths)[0] for t in actual) == prompt(
+            goal, label
+        )
+
+
+def test_json_replacements_bound_the_whole_chain_and_preserve_utf8():
+    """Check the raw bytes and worst-case bound before tokenization can hide errors."""
+    characters = '\\"' + "".join(map(chr, range(32)))
+    rules = [(c, json.dumps(c)[1:-1]) for c in characters]
+    with capture(text="sample") as (region, inputs, _):
+        escaped = inputs["text"]
+        for old, new in rules:
+            escaped = escaped.replace(old, new)
+        node = region.node
+        node.graph.output(escaped.proxy.node)
+    node._prune_graph([escaped.proxy.node])
+    module = torch.fx.GraphModule(node.tracer.root, node.graph)
+    assert sum(isinstance(m, utf8.ByteTranslation) for m in module.modules()) == 1
+    samples = ["", characters + "你好🤖", "\x00" * 256]
+    result = module(torch.from_numpy(utf8.pack(samples, 256)))
+    assert result.capacity == 1536
+    assert utf8.decode(result.data, result.lengths) == [
+        json.dumps(sample, ensure_ascii=False)[1:-1] for sample in samples
+    ]
+
+
+def test_replacement_chains_preserve_shared_values_and_matching_boundaries():
+    def transform(text):
+        shared = text.replace("a", "ab").replace("b", "猫!", -2)
+        limited = shared.replace("!", "x", 1)
+        return (
+            shared,
+            shared.replace("!", "!!"),
+            limited.replace("x", "xy").replace("y", ""),
+            shared.replace("猫!", "z").replace("", "-").replace("猫", "n"),
+        )
+
+    with capture(text="a") as (region, inputs, _):
+        outputs = transform(inputs["text"])
+        node = region.node
+        leaves = tuple(output.proxy.node for output in outputs)
+        node.graph.output(leaves)
+    node._prune_graph(leaves)
+    module = torch.fx.GraphModule(node.tracer.root, node.graph)
+    for sample in ("", "aa!xy", "猫!b"):
+        results = module(torch.from_numpy(utf8.pack(sample, 32)))
+        assert [t.capacity for t in results[:2]] == [32 * 5, 32 * 6]
+        assert tuple(utf8.decode(t.data, t.lengths)[0] for t in results) == transform(
+            sample
+        )
+
+
+@pytest.mark.parametrize(
+    "rules, widths",
+    [
+        pytest.param([("a", "aa")] * 13, [2, 4096], id="split-doublings"),
+        pytest.param([("a", "bb"), ("b", "猫" * 1366)], [2, 4098], id="long-literal"),
+        pytest.param([("a", "b" * 10000), ("b", "")], [1], id="deleted-literal"),
+        pytest.param([("a", "")] + [("a", "aa")] * 34, [1], id="unreachable-row"),
+        pytest.param(
+            [("a", ""), ("b", "c" * 4097)] + [("a", "aa")] * 34,
+            [4097],
+            id="unreachable-across-long-literal",
+        ),
+        pytest.param(
+            [("a", "aa")] * 13 + [("b", "c" * 4097), ("a", "")],
+            [4097],
+            id="deleted-across-long-literal",
+        ),
+    ],
+)
+def test_replacement_groups_preserve_order_and_expansion(rules, widths):
+    def transform(text):
+        for old, new in rules:
+            text = text.replace(old, new)
+        return text
+
+    with capture(text="") as (region, inputs, _):
+        output = transform(inputs["text"]).proxy.node
+        node = region.node
+        node.graph.output(output)
+    node._prune_graph([output])
+    module = torch.fx.GraphModule(node.tracer.root, node.graph)
+    assert [
+        m.width for m in module.modules() if isinstance(m, utf8.ByteTranslation)
+    ] == widths
+    samples = ["a", "b", ""]
+    result = module(torch.from_numpy(utf8.pack(samples, 1)))
+    assert utf8.decode(result.data, result.lengths) == list(map(transform, samples))
+
+
 def test_user_regex_replacement_takes_precedence_over_automatic_capture():
     from leapp.leapp_graph.datatypes.patching import FunctionPatch
 
@@ -354,6 +482,35 @@ def test_tokenizer_capture_ignores_plain_calls_and_restores_hooks(
     assert type(tokenizer).__call__ is original
 
 
+def test_worker_string_operations_reject_without_poisoning_capture(tmp_path):
+    leapp.start("threaded_strings", save_path=str(tmp_path))
+    try:
+        text, x = leapp.annotate.input_tensors(
+            "node", {"text": "Hello", "x": torch.ones(1)}
+        )
+        context = copy_context()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(lambda: "native".upper()).result() == "NATIVE"
+            recursive = []
+            recursive.append(recursive)
+            assert pool.submit("{}".format, recursive).result() == "[[...]]"
+            for operation in (
+                lambda: text.lower(),
+                lambda: "-".join(["prefix", text]),
+                lambda: json.dumps({"names": [text]}),
+                lambda: len(text),
+                lambda: text + "!",
+                lambda: context.run(text.lower),
+            ):
+                with pytest.raises(RuntimeError, match="same Python thread"):
+                    pool.submit(operation).result()
+                assert text.capture.error is None
+        assert text.lower().native == "hello"
+        leapp.annotate.output_tensors("node", {"result": x + 1})
+    finally:
+        leapp.stop()
+
+
 # Only code that runs during the call matters. Transformers 5 dropped
 # _switch_to_input_mode from the fast base but still calls a subclass's version;
 # decode is overridden but never runs while encoding.
@@ -407,7 +564,8 @@ def test_discovery_accepts_inherited_wrappers_and_rejects_python_overrides(
         tokenizer.model_max_length = 1  # HF warns about the two-token sequence.
         logging.getLogger("transformers").addHandler(handler)
         try:
-            with capture(text="hello world") as (region, inputs, _):
+            with capture(text="hello world") as (region, inputs, patcher):
+                patcher.torch.install()
                 encoded = tokenizer(inputs["text"], padding=True, return_tensors="pt")
                 assert observes(region, encoded["input_ids"])
         finally:
@@ -418,7 +576,8 @@ def test_discovery_accepts_inherited_wrappers_and_rejects_python_overrides(
         with pytest.raises(
             StringCaptureError, match=r"test_string_patching\..*explicit adapter"
         ):
-            with capture(text="hello world") as (region, inputs, _):
+            with capture(text="hello world") as (region, inputs, patcher):
+                patcher.torch.install()
                 tokenizer(inputs["text"], padding=True, return_tensors="pt")
     assert PreTrainedTokenizerFast.__call__ is original
     assert ApplicationTokenizer.__call__ is application_call

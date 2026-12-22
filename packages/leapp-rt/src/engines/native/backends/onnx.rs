@@ -290,6 +290,7 @@ impl Model {
             options,
             replay,
             cache_directory,
+            ..
         } = *context;
         let mut onnx = NodeOptions::parse(options.unwrap_or(&HashMap::new()))?;
         // The TensorRT provider applies only to CUDA execution.
@@ -578,7 +579,13 @@ impl BackendPlugin for Model {
         inputs: &[(&str, BorrowedTensor<'_>)],
         routes: &[InputRoute],
         outputs: &[(usize, DLTensor)],
+        synchronize: bool,
     ) -> Result<()> {
+        if !synchronize {
+            return Err(
+                crate::error::Unsupported("ONNX requires synchronous execution".into()).into(),
+            );
+        }
         let prepared = self.prepared.as_mut().context("unprepared ONNX model")?;
         let api = prepared.api;
         for (position, descriptor) in outputs {

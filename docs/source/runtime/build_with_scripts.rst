@@ -65,7 +65,7 @@ To add a backend to that environment later, use the channel's build string:
 .. code-block:: bash
 
    build=$(python3 -c 'import json; print(json.load(open("target/packaging/channel/packages.json"))["build"])')
-   pixi add --manifest-path ~/leapp-app/pixi.toml "leapp-backend-torchscript ==0.1.0 $build"
+   pixi add --manifest-path ~/leapp-app/pixi.toml "leapp-backend-torchscript ==0.1.1 $build"
 
 Python backend wheels
 ---------------------

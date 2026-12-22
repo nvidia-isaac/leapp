@@ -160,6 +160,10 @@ input. You can use these sizes:
 * as arguments to ``torch.tensor``, ``torch.zeros``, ``torch.ones``, ``torch.full``,
   ``torch.arange`` or ``torch.eye``.
 
+Indexed assignments support variable-sized tensors and selections.
+For assignments with dynamically computed slice bounds, prefer
+``pt2`` or ``onnx-dynamo``.
+
 .. warning::
 
    Other uses can fix the exported computation to the captured size:
@@ -224,11 +228,9 @@ dimensions that has:
   the size to the captured value. Use ``onnx-dynamo`` or ``pt2``;
 * a Warp input or output when exporting a model. Variable-size Warp kernel
   export is not supported yet;
-* an indexed assignment (``y[:, 0] = value``, ``y[mask] = value``) or
-  ``copy_()`` into a tensor with a variable dimension, even when no output uses
-  the assigned tensor. The error names the assignment. Build the result with
-  ``torch.where`` instead; assignment into a tensor whose dimensions are all
-  fixed is unaffected;
+* an in-place write whose normalization fixes a declared variable dimension
+  to the captured size. The error names the assignment. Use operations whose
+  sizes follow the runtime inputs;
 * ``torch.linspace`` or ``torch.logspace`` with a variable count. Build the
   range from ``torch.arange`` instead;
 * a tensor with a variable dimension fed back to an earlier node. A

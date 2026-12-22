@@ -153,6 +153,10 @@ Behavior
 Notes
 ~~~~~
 
+* Run ``start()``, annotations, traced computation, and ``stop()`` in the same
+  Python thread. A worker can run a complete session. If LEAPP detects
+  cross-thread capture, it raises ``RuntimeError``. Call ``stop()`` in the
+  original thread to restore the hooks.
 * Must be called before annotated functions are invoked and before
   ``annotate.input_tensors()`` begins tracing.
 * All traced nodes and outputs are saved under
@@ -339,7 +343,7 @@ Output YAML structure
      python version: "3.12.9"
      torch version: "2.7.0+cu126"
      warp version: null
-     leapp version: "0.9.0"
+     leapp version: "0.9.1"
      leapp config version: "1.5"
      cuda version: "12.6"
      os: Linux
@@ -600,8 +604,8 @@ See :doc:`/semantics/usage` for examples.
    annotate.module(node_name: str, model: torch.nn.Module,
                    buffer_names: list[str] | None = None)
 
-* Tracks registered module buffers on an existing node. Call after
-  ``input_tensors()`` and before the forward pass.
+* Tracks registered module buffers on an existing node. On every pass, call
+  after ``input_tensors()`` and before the forward pass with the same module instance.
 * ``buffer_names`` selects a subset; omitted, all registered buffers are tracked.
 * Temporarily injects traced buffers, emits reassigned buffers as feedback,
   and preserves untouched buffers as constants.

@@ -111,7 +111,7 @@ and backend packages on the same release.
 
             FetchContent users must retain the full repository layout and select
             ``packages/leapp-rt/bindings/cxx`` as ``SOURCE_SUBDIR``. Pin the
-            source to the ``runtime-v0.1.0`` release tag. Embedded builds leave
+            source to the ``runtime-v0.1.1`` release tag. Embedded builds leave
             tests off by default; use ``LEAPP_BUILD_TESTING=ON`` to enable them.
             Debug builds use Rust's ``dev`` profile; other configurations use
             its release profile. Build on the target Linux architecture;
@@ -129,7 +129,7 @@ and backend packages on the same release.
 
             .. code-block:: python
 
-               bazel_dep(name="leapp_rt", version="0.1.0")
+               bazel_dep(name="leapp_rt", version="0.1.1")
                bazel_dep(name="rules_cc", version="0.2.17")
 
             To use a local checkout instead, add

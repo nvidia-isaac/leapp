@@ -44,6 +44,7 @@ impl Model {
     fn load_library(context: &LoadContext<'_>, library: ffi::Library) -> Result<Self> {
         let LoadContext {
             spec,
+            artifact_source,
             location,
             stream,
             options,
@@ -95,7 +96,21 @@ impl Model {
         // SAFETY: metadata is borrowed for this call. Drop releases a partially
         // published instance before its still-loaded library.
         unsafe {
-            (value.library.api.load.unwrap())(&args, &mut value.instance).check()?;
+            match (artifact_source, value.library.load_bytes) {
+                (super::ArtifactSource::Bytes, Some(load)) => {
+                    let bytes = super::artifact::read(&spec.parameters)?;
+                    load(&args, bytes.ptr.as_ptr(), bytes.len, &mut value.instance).check()?;
+                }
+                _ => {
+                    // Older TensorRT plugins only support the original path loader.
+                    if matches!(artifact_source, super::ArtifactSource::Bytes) {
+                        spec.parameters.verify_path_checksum().with_context(|| {
+                            format!("artifact {}", spec.parameters.model_path.display())
+                        })?;
+                    }
+                    (value.library.api.load.unwrap())(&args, &mut value.instance).check()?;
+                }
+            }
         }
         ffi::nonnull(value.instance)?;
         ensure!(!value.is_prepared(), "loaded backend must start unprepared");
@@ -216,6 +231,7 @@ impl BackendPlugin for Model {
         inputs: &[(&str, BorrowedTensor<'_>)],
         routes: &[InputRoute],
         outputs: &[(usize, DLTensor)],
+        synchronize: bool,
     ) -> Result<()> {
         let inputs: Vec<_> = inputs
             .iter()
@@ -226,10 +242,19 @@ impl BackendPlugin for Model {
             })
             .collect();
         let outputs = output_bindings(outputs);
-        // SAFETY: validated owners live through synchronous completion. The plugin
-        // restores fixed bindings on success, errors and unwinding.
+        let run = if synchronize {
+            self.library.api.run.unwrap()
+        } else {
+            self.library.enqueue.with_context(|| {
+                crate::error::Unsupported(
+                    "backend lacks enqueue support; rebuild the plugin".into(),
+                )
+            })?
+        };
+        // SAFETY: descriptors survive this call. The caller retains storage
+        // through completion, including after partial submission.
         unsafe {
-            (self.library.api.run.unwrap())(
+            run(
                 self.instance,
                 inputs.as_ptr(),
                 inputs.len(),

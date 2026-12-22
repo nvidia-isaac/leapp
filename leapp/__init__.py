@@ -62,7 +62,7 @@ from .utils.semantics import (
     force_application_position,
 )
 
-__version__ = "0.9.0"
+__version__ = "0.9.1"
 __config_version__ = "1.5"
 __author__ = "Frank Lai"
 __email__ = "frlai@nvidia.com"
