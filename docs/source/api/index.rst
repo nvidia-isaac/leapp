@@ -343,7 +343,7 @@ Output YAML structure
      python version: "3.12.9"
      torch version: "2.7.0+cu126"
      warp version: null
-     leapp version: "0.9.0"
+     leapp version: "0.9.1"
      leapp config version: "1.5"
      cuda version: "12.6"
      os: Linux

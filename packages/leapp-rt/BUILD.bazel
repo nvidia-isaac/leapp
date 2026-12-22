@@ -70,7 +70,7 @@ rust_library(
     link_deps = [":warp_onnx"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     target_compatible_with = ["@platforms//os:linux"],
-    version = "0.1.0",
+    version = "0.1.1",
     visibility = ["//visibility:public"],
     deps = [":model_config"] + all_crate_deps(normal = True),
 )

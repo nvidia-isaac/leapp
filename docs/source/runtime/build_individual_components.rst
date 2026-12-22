@@ -81,7 +81,7 @@ accepts ``-DORT_INCLUDE_DIR``. Build only the interface you use.
          cargo add --path ~/leapp/packages/leapp-rt
          cargo build --release
 
-      This adds ``leapp-rt = { version = "0.1.0", path = "..." }`` to
+      This adds ``leapp-rt = { version = "0.1.1", path = "..." }`` to
       ``Cargo.toml``; import the library as ``lrt``. Cargo builds the core
       with your application. To build and test the core on its own, run from
       ``packages/leapp-rt``:

@@ -23,7 +23,7 @@ try:
 
     release = _pkg_version("leapp")
 except Exception:
-    release = "0.9.0"
+    release = "0.9.1"
 version = release
 
 # -- General configuration ---------------------------------------------------

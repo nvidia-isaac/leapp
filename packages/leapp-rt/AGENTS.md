@@ -831,7 +831,7 @@ use the same version and the build string recorded in the channel's `packages.js
 
 ```sh
 build=$(python3 -c 'import json; print(json.load(open("target/packaging/channel/packages.json"))["build"])')
-pixi add --manifest-path target/my-app/pixi.toml "leapp-backend-torchscript ==0.1.0 $build"
+pixi add --manifest-path target/my-app/pixi.toml "leapp-backend-torchscript ==0.1.1 $build"
 pixi remove --manifest-path target/my-app/pixi.toml leapp-backend-torchscript
 ```
 

@@ -1,5 +1,5 @@
 {
-  "checksum": "373cf81ebbb409258611e214c8fdee850fe828ff395b7cc6ddcaf4b4323d5ffb",
+  "checksum": "d8c9c2bee6ef2d54e471b3e88b05e5086ce38fdd4da9a9be41520467578798ee",
   "conditions": {
     "aarch64-linux-android": [],
     "aarch64-pc-windows-gnullvm": [],
@@ -2331,7 +2331,7 @@
       ],
       "version": "1.0.18"
     },
-    "leapp-rt 0.1.0": {
+    "leapp-rt 0.1.1": {
       "build_script_attrs": {
         "deps": [
           {
@@ -2426,9 +2426,9 @@
           }
         }
       ],
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
-    "leapp-rt-bindings 0.1.0": {
+    "leapp-rt-bindings 0.1.1": {
       "common_attrs": {
         "deps_dev": [
           {
@@ -2453,9 +2453,9 @@
           }
         }
       ],
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
-    "leapp-rt-cxx 0.1.0": {
+    "leapp-rt-cxx 0.1.1": {
       "build_script_attrs": {
         "deps": [
           {
@@ -2496,9 +2496,9 @@
           }
         }
       ],
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
-    "leapp-rt-python 0.1.0": {
+    "leapp-rt-python 0.1.1": {
       "common_attrs": {
         "deps": [
           {
@@ -2515,7 +2515,7 @@
       "name": "leapp-rt-python",
       "repository": null,
       "targets": [],
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "libc 0.2.189": {
       "build_script_attrs": {},
@@ -3513,7 +3513,7 @@
       ],
       "version": "0.2.3"
     },
-    "pin-project-lite 0.2.17": {
+    "pin-project-lite 0.2.19": {
       "common_attrs": {
         "edition": "2018"
       },
@@ -3528,8 +3528,8 @@
       "package_url": "https://github.com/taiki-e/pin-project-lite",
       "repository": {
         "Http": {
-          "sha256": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd",
-          "url": "https://static.crates.io/crates/pin-project-lite/0.2.17/download"
+          "sha256": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
+          "url": "https://static.crates.io/crates/pin-project-lite/0.2.19/download"
         }
       },
       "targets": [
@@ -3540,7 +3540,7 @@
           }
         }
       ],
-      "version": "0.2.17"
+      "version": "0.2.19"
     },
     "portable-atomic 1.15.0": {
       "build_script_attrs": {},
@@ -6235,7 +6235,7 @@
       "common_attrs": {
         "deps": [
           {
-            "id": "pin-project-lite 0.2.17",
+            "id": "pin-project-lite 0.2.19",
             "target": "pin_project_lite"
           },
           {
@@ -7386,9 +7386,9 @@
   ],
   "direct_dev_deps": [],
   "workspace_members": {
-    "leapp-rt 0.1.0": "",
-    "leapp-rt-bindings 0.1.0": "bindings/common",
-    "leapp-rt-cxx 0.1.0": "bindings/cxx",
-    "leapp-rt-python 0.1.0": "bindings/python"
+    "leapp-rt 0.1.1": "",
+    "leapp-rt-bindings 0.1.1": "bindings/common",
+    "leapp-rt-cxx 0.1.1": "bindings/cxx",
+    "leapp-rt-python 0.1.1": "bindings/python"
   }
 }
