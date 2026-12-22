@@ -1103,7 +1103,7 @@ def test_python_shape_escapes_are_diagnosed(dynamic_session, caplog):
     for operation in (bool, lambda n: n > 4, int, float):
         caplog.clear()
         operation(size)
-        assert "traced size used by Python" in caplog.text
+        assert "traced value used by Python" in caplog.text
     selector = x.shape[0] - 1
     for query in (lambda: x.size(selector), lambda: torch.Tensor.size(x, selector)):
         with pytest.raises(ValueError, match="axis cannot be a traced size"):

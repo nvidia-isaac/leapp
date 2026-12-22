@@ -53,6 +53,13 @@ def _boolean_mask(x):
     return selected.reshape(1, selected.shape[0]).sum(dim=-1, keepdim=True)
 
 
+def _item_values(x):
+    # An integer count bounds a slice and a float total scales it.
+    count = (x > 0).sum().item()
+    total = x.sum().item()
+    return (x[:, :count] * (total / 2)).sum(dim=1, keepdim=True)
+
+
 def _shape_tensor(x):
     idx = torch.nonzero(x > 0)
     count = torch.tensor(idx.shape)[0:1].to(x.dtype)
@@ -62,16 +69,15 @@ def _shape_tensor(x):
 
 
 class TestDataDependentShapes(LEAPPFunctionalTestBase):
-    def _export_and_check(self, fn):
+    def _export_and_check(self, fn, **export):
+        export = export or {
+            "export_with": "onnx-torchscript",
+            "backend_params": {"opset_version": 17},
+        }
         leapp.start(self.TEST_GRAPH_NAME, max_cached_io=len(SAMPLES))
         for sample in SAMPLES:
             x = annotate.input_tensors("node", [TensorSemantics("x", sample)])
-            annotate.output_tensors(
-                "node",
-                [TensorSemantics("y", fn(x))],
-                export_with="onnx-torchscript",
-                backend_params={"opset_version": 17},
-            )
+            annotate.output_tensors("node", [TensorSemantics("y", fn(x))], **export)
         leapp.stop()
         # Validation replays every cached sample, so a baked count fails here.
         leapp.compile_graph(visualize=False, validate=True, strict=True)
@@ -79,8 +85,10 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
         manager = InferenceManager(
             f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
         )
+        device = manager.nodes["node"].device
         for value in (*SAMPLES, UNSEEN):
-            actual = torch.as_tensor(manager.run_policy({"node/x": value})["node/y"])
+            actual = manager.run_policy({"node/x": value.to(device)})["node/y"]
+            actual = torch.as_tensor(actual).cpu()
             torch.testing.assert_close(actual.float(), fn(value).float())
 
     def test_reshape_with_nonzero_count(self):
@@ -94,6 +102,16 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
 
     def test_tensor_built_from_shape(self):
         self._export_and_check(_shape_tensor)
+
+    def test_item_values_replay_from_saved_bundle(self):
+        """Integer and float ``.item()`` results stay runtime values after export.
+
+        Unit tests replay the FX graph only; this covers the saved PT2 and
+        modern ONNX models, whose exporters turn ``item`` into runtime scalars.
+        """
+        for backend in ("pt2", "onnx-dynamo"):
+            with self.subTest(backend=backend):
+                self._export_and_check(_item_values, export_with=backend)
 
     def test_declared_axis_bounds_data_dependent_output(self):
         """A declared output axis bounds a size the exporter cannot bound.

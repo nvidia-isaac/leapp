@@ -48,7 +48,7 @@ leapp/                      # installable package
     leapp_node.py           # backend selection, semantic map, I/O validation
     traced_node.py          # per-node FX capture and compile
     leapp_graph.py          # pipeline wiring, feedback, visualize hook
-    datatypes/              # TracedData, TracedTensor, TracedNpArray, TracedWpArray, TracedInt
+    datatypes/              # TracedData, TracedTensor, TracedNpArray, TracedWpArray, TracedInt/TracedFloat (TracedScalar)
   utils/                    # logging, diagnostics, semantics, shape_* (variable axes), GraphConfigs
 packages/leapp-visualization/   # static PNG layout (ships with leapp)
 docs/source/                # Sphinx (NVIDIA theme)

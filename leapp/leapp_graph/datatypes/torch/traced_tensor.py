@@ -30,12 +30,8 @@ from ..proxy import (
     conversion_proxy,
 )
 from ..traced_data import TracedData
-from ..primitives.traced_int import (
-    TracedInt,
-    graph_sizes,
-    settled_value,
-    find_recording_int,
-)
+from ..primitives.traced_int import TracedInt, find_recording_int
+from ..primitives.traced_scalar import TracedScalar, graph_sizes, settled_value
 from leapp.utils.caller_identity import get_caller_location
 from leapp.utils.shape_contracts import has_variable_inputs
 from leapp.utils.shape_values import (
@@ -400,7 +396,7 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             lambda item: (
                 item.tensor
                 if isinstance(item, TracedTensor)
-                else (item.native if isinstance(item, TracedInt) else item)
+                else (item.native if isinstance(item, TracedScalar) else item)
             ),
         )
 
@@ -643,12 +639,12 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             if site not in self._context.assignment_sites:
                 self._context.assignment_sites.append(site)
 
-        if isinstance(value, TracedInt):
+        if isinstance(value, TracedScalar):
             if not value.is_recording:
                 value = real_value = settled_value(value)
             else:
                 # The assignment source must be a tensor in the graph, but a
-                # traced integer's proxy is a Python int there.
+                # traced scalar's proxy is a Python number there.
                 value = self._context.tracer.create_proxy(
                     "call_function", torch.scalar_tensor, (value.proxy,), {}
                 )
@@ -1145,7 +1141,7 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             return receiver._new_alias(tensor_out)
 
         def extract_proxy_leaf(item):
-            if isinstance(item, (TracedTensor, TracedInt)):
+            if isinstance(item, (TracedTensor, TracedScalar)):
                 return item.proxy
             if isinstance(item, torch.nn.Parameter):
                 # Inline parameters as constants for ONNX/JIT freezing.
@@ -1190,8 +1186,17 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
             return type(tensor_out)(result)
         elif isinstance(tensor_out, torch.Tensor):
             return traced_tensor._new(tensor_out, proxy_out)
+        elif func is torch.Tensor.item and type(tensor_out) in (int, float):
+            # A numeric ``.item()`` keeps its runtime value. A bool result
+            # stays plain: Python cannot subclass bool to carry a proxy.
+            return TracedScalar.wrap(
+                tensor_out,
+                traced_tensor._name_from_proxy(proxy_out),
+                traced_tensor._context,
+                proxy_out,
+            )
         else:
-            # Non-tensor return (e.g., .item(), .tolist())
+            # Other non-tensor returns (e.g., .tolist()) leave the graph.
             return tensor_out
 
     # =========================================================================
@@ -1926,7 +1931,7 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
 
 
 def _find_traced_array(obj):
-    """First traced value in ``obj`` other than a :class:`TracedInt`, else None."""
+    """First traced value in ``obj`` other than a traced scalar, else None."""
     found = None
 
     def visit(item):
@@ -1934,7 +1939,7 @@ def _find_traced_array(obj):
         if (
             found is None
             and isinstance(item, TracedData)
-            and not isinstance(item, TracedInt)
+            and not isinstance(item, TracedScalar)
         ):
             found = item
         return item

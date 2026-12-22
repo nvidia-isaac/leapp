@@ -7,7 +7,8 @@
 
 import functools
 
-from ..primitives.traced_int import find_recording_int, graph_sizes
+from ..primitives.traced_int import find_recording_int
+from ..primitives.traced_scalar import find_recording_scalar, graph_sizes
 
 import torch
 
@@ -159,20 +160,21 @@ class TorchPatchBackend:
                 is_traced_type,
             )
 
-            # A tensor built from traced integers, e.g. torch.tensor(x.shape),
+            # A tensor built from traced scalars, e.g. torch.tensor(x.shape),
             # must read them at run time, so the call itself is recorded.
-            size = find_recording_int(data)
+            size = find_recording_scalar(data)
             if size is not None and size.validate_status((data,)):
                 result = original_func(
                     TracedData.unwrap_traced_data(data), *args, **kwargs
                 )
-                proxy = _record_tensor_from_ints(
+                proxy = _record_tensor_from_scalars(
                     size.context_obj.tracer, data, result.dtype, result.device
                 )
                 traced = TracedTensor(
                     result, TracedData._name_from_proxy(proxy), size.context_obj, proxy
                 )
-                traced._data_dependent_shape = True
+                # Only integers can later serve as sizes.
+                traced._data_dependent_shape = find_recording_int(data) is not None
                 return traced
             # An integer that no longer records is a plain value, unless it is
             # a size of a finished variable node, which is rejected.
@@ -228,17 +230,19 @@ class TorchPatchBackend:
         return patched
 
 
-def _record_tensor_from_ints(tracer, data, dtype, device):
-    """Record ``torch.tensor(data)`` for nested traced integers.
+def _record_tensor_from_scalars(tracer, data, dtype, device):
+    """Record ``torch.tensor(data)`` for nested traced scalars.
 
     Exporters that trace the FX graph (TorchScript) keep ``torch.tensor`` of
-    traced integers as a constant, but they do trace ``scalar_tensor`` and
+    traced scalars as a constant, but they do trace ``scalar_tensor`` and
     ``stack``; the tensor is rebuilt from those.
     """
-    from leapp.leapp_graph.datatypes.primitives.traced_int import graph_value
+    from leapp.leapp_graph.datatypes.primitives.traced_scalar import graph_value
 
     if isinstance(data, (list, tuple)):
-        items = [_record_tensor_from_ints(tracer, item, dtype, device) for item in data]
+        items = [
+            _record_tensor_from_scalars(tracer, item, dtype, device) for item in data
+        ]
         return tracer.create_proxy("call_function", torch.stack, (items,), {})
     return tracer.create_proxy(
         "call_function",

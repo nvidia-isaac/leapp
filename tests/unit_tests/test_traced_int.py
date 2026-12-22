@@ -15,7 +15,12 @@ import numpy as np
 import torch
 import yaml
 
-from leapp.leapp_graph.datatypes import TracedData, TracedInt, TracedTensor
+from leapp.leapp_graph.datatypes import (
+    TracedData,
+    TracedFloat,
+    TracedInt,
+    TracedTensor,
+)
 from leapp.leapp_graph.traced_node import TracedTensorNode
 
 
@@ -107,11 +112,24 @@ class TestTracedIntArithmetic(unittest.TestCase):
         replay = ctx.m(torch.tensor([3.0, 4.0, 5.0]))
         torch.testing.assert_close(replay, torch.tensor([3.0, 4.0, 5.0]))
 
-    def test_float_arithmetic_is_a_plain_float(self):
+    def test_float_results_are_traced_floats(self):
+        ctx, n = _traced_count()
+        for result, expected, op in (
+            (n + 0.5, 2.5, operator.add),
+            (n / 2, 1.0, operator.truediv),
+            (3 / n, 1.5, operator.truediv),
+            (n * 0.5, 1.0, operator.mul),
+        ):
+            with self.subTest(op=op.__name__, expected=expected):
+                self.assertIsInstance(result, TracedFloat)
+                self.assertEqual(result.native, expected)
+                self.assertEqual(result.proxy.node.target, op)
+
+    def test_float_on_the_left_of_an_integer_stays_plain(self):
+        """``float`` handles ``0.5 * n`` before the traced operand sees it."""
         ctx, n = _traced_count()
         before = _node_count(ctx)
-        for result in (n + 0.5, n / 2, 0.5 * n):
-            self.assertIs(type(result), float)
+        self.assertIs(type(0.5 * n), float)
         self.assertEqual(_node_count(ctx), before)
 
     def test_comparisons_are_plain_bools(self):
