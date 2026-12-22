@@ -22,7 +22,7 @@ skill installations.
 
 | If you are changing… | Read this before editing |
 |---|---|
-| Tracing, `TracedData` / `TracedTensor` / `TracedNpArray`, indexing, mutation, node-boundary identity, FX proxies, NumPy dispatch | [SKILL.md](SKILL.md), especially "Preserve graph connections and computation" and "Diagnose trace loss before changing exporters"; implementation in `leapp/leapp_graph/` |
+| Tracing, `TracedData` / `TracedTensor` / `TracedNpArray`, indexing, mutation, node-boundary identity, FX proxies, NumPy dispatch | [Tracing internals](references/tracing.md) and the connection and trace-loss sections of [SKILL.md](SKILL.md) |
 | Warp tracing (`TracedWpArray`, APIC, `warp_op`) | [Warp guide](references/warp.md) |
 | Public annotate/lifecycle API or docs examples | `docs/source/api/index.rst` plus the matching guide under `docs/source/` |
 | Semantic declarations, validation, or serialization | `docs/source/semantics/usage.rst`, `leapp/leapp_graph/leapp_node.py`, and `tests/unit_tests/test_tensor_semantics.py` |
