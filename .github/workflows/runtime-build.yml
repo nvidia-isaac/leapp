@@ -1,4 +1,4 @@
-# Shared by published runtime releases and pre-merge release rehearsals.
+# Shared by runtime tags and pre-merge release rehearsals.
 name: Build Runtime Artifacts
 
 on:

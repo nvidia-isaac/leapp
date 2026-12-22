@@ -1,0 +1,69 @@
+# Only the tag workflows call this job. Never run code from a downloaded artifact.
+name: Prepare GitHub Release Draft
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-draft-${{ github.ref }}
+
+jobs:
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: distributions
+      - name: Attach validated distributions to a draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          revision=$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+          if [[ "$revision" != "$GITHUB_SHA" ]]; then
+            echo "Tag $RELEASE_TAG no longer points to the validated commit." >&2
+            exit 1
+          fi
+
+          # The by-tag REST endpoint only returns published releases.
+          state=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+            jq -ser --arg tag "$RELEASE_TAG" '
+              [ .[][] | select(.tag_name == $tag) ] |
+              if length == 0 then "new"
+              elif length == 1 and .[0].draft == true then "draft"
+              else error("Refusing to change a published or ambiguous release")
+              end')
+          if [[ "$state" == new ]]; then
+            options=()
+            case "$RELEASE_TAG" in
+              runtime-v*)
+                title="LEAPP Runtime ${RELEASE_TAG#runtime-v}"
+                options+=(--latest=false)
+                ;;
+              release-v*) title="LEAPP ${RELEASE_TAG#release-v}" ;;
+              v*) title="LEAPP ${RELEASE_TAG#v}" ;;
+              *) exit 1 ;;
+            esac
+            gh release create "$RELEASE_TAG" --draft --verify-tag --target "$GITHUB_SHA" \
+              "${options[@]}" --title "$title" --notes ""
+          fi
+
+          # A retry replaces matching assets only. Preserve the maintainer's edits.
+          if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" != true ]]; then
+            echo "Could not confirm a draft for $RELEASE_TAG. Refusing to upload." >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" distributions/* --clobber

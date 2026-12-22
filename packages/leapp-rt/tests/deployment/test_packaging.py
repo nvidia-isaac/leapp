@@ -695,60 +695,10 @@ assert ctypes.CDLL(str(path)).load() == 1
                     hashlib.sha256((distributions / name).read_bytes()).hexdigest(),
                 )
 
-        # Exercise each real wrapper's upload command against a local sink.
-        # This catches omitted files and preserves a failed publisher's exit code.
-        capture = self.root / "upload.json"
-        command = write(
-            self.root / "bin/gh",
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
-            "from pathlib import Path\n"
-            "Path(os.environ['UPLOAD_CAPTURE']).write_text(json.dumps(sys.argv[1:]))\n"
-            "raise SystemExit(int(os.environ['UPLOAD_EXIT']))\n",
+        self.check_draft_upload(
+            "runtime-v0.1.0", "LEAPP Runtime 0.1.0", [*names, "SHA256SUMS"]
         )
-        command.chmod(0o755)
-        for workflow, tag, payload in [
-            ("runtime-release.yml", "runtime-v0.1.0", [*names, "SHA256SUMS"]),
-            (
-                "publish.yml",
-                "v0.9.0",
-                ["leapp-0.9.0-py3-none-any.whl", "leapp-0.9.0.tar.gz"],
-            ),
-        ]:
-            upload_root = self.root / workflow
-            for name in payload:
-                write(upload_root / "distributions" / name, name)
-            source = yaml.safe_load(
-                (
-                    check_release.ROOT.parents[1] / ".github/workflows" / workflow
-                ).read_text()
-            )
-            upload = source["jobs"]["publish"]["steps"][-1]["run"]
-            for exit_code in (0, 7):
-                with self.subTest(workflow=workflow, publisher_exit=exit_code):
-                    result = subprocess.run(
-                        ["bash", "-e", "-c", upload],
-                        cwd=upload_root,
-                        env={
-                            **os.environ,
-                            "PATH": str(command.parent)
-                            + os.pathsep
-                            + os.environ["PATH"],
-                            "RELEASE_TAG": tag,
-                            "UPLOAD_CAPTURE": str(capture),
-                            "UPLOAD_EXIT": str(exit_code),
-                        },
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertEqual(result.returncode, exit_code, result.stderr)
-                    args = json.loads(capture.read_text())
-                    self.assertEqual(args[:3], ["release", "upload", tag])
-                    self.assertEqual(args[-1], "--clobber")
-                    self.assertEqual(
-                        set(args[3:-1]),
-                        {f"distributions/{name}" for name in payload},
-                    )
+        capture = self.root / "upload.json"
 
         # Replay the assembly shell with a local Python sink to check which
         # files its real glob forwards to Twine. Bazel tarballs are not sdists.
@@ -789,6 +739,126 @@ assert ctypes.CDLL(str(path)).load() == 1
                 if name.endswith(".whl") or name == "leapp_rt-0.1.0.tar.gz"
             },
         )
+
+    def test_release_workflows_only_draft_after_tag_builds(self):
+        workflows = check_release.ROOT.parents[1] / ".github/workflows"
+        for wrapper, package, tags in [
+            ("publish.yml", "exporter", ["v*", "release-v*"]),
+            ("runtime-release.yml", "runtime", ["runtime-v*"]),
+        ]:
+            with self.subTest(wrapper=wrapper):
+                source = yaml.load(
+                    (workflows / wrapper).read_text(), Loader=yaml.BaseLoader
+                )
+                self.assertEqual(source["on"], {"push": {"tags": tags}})
+                self.assertEqual(source["permissions"], {"contents": "read"})
+                build = source["jobs"]["build"]
+                self.assertEqual(
+                    build["if"], "github.event.created && !github.event.deleted"
+                )
+                self.assertEqual(
+                    build["uses"], f"./.github/workflows/{package}-build.yml"
+                )
+                self.assertEqual(
+                    build["with"], {"release-tag": "${{ github.ref_name }}"}
+                )
+                draft = source["jobs"]["draft"]
+                self.assertEqual(draft["needs"], "build")
+                self.assertEqual(draft["uses"], "./.github/workflows/release-draft.yml")
+                self.assertEqual(draft["permissions"], {"contents": "write"})
+                self.assertEqual(
+                    draft["with"]["artifact"], f"{package}-release-artifacts"
+                )
+
+    def check_draft_upload(self, tag, title, payload):
+        # Run the actual upload shell with a local gh function. The first upload
+        # fails after creating the draft. A retry must leave edited notes alone.
+        workflow = check_release.ROOT.parents[1] / ".github/workflows/release-draft.yml"
+        steps = yaml.safe_load(workflow.read_text())["jobs"]["draft"]["steps"]
+        directory = self.root / tag
+        for name in payload:
+            write(directory / "distributions" / name, name)
+        fake_gh = r"""
+gh() {
+  case "$1 $2" in
+    "api repos/test/repo/commits/refs/tags/$RELEASE_TAG")
+      echo "$REVISION" ;;
+    "api --paginate")
+      [[ "$3" == "repos/test/repo/releases?per_page=100" ]] || return 8
+      echo '[{"tag_name":"unrelated","draft":false}]'
+      cat releases.json ;;
+    "release create")
+      printf '%s\n' "$*" >> mutations
+      printf '[{"tag_name":"%s","draft":true}]' "$RELEASE_TAG" > releases.json ;;
+    "release view") echo "$IS_DRAFT" ;;
+    "release upload")
+      printf '%s\n' "$*" >> mutations
+      return "$UPLOAD_EXIT" ;;
+    *) return 9 ;;
+  esac
+}
+"""
+        releases = write(directory / "releases.json", "[]")
+
+        def run(*, revision="validated", draft="true", upload_exit=0, expected=0):
+            mutations = write(directory / "mutations")
+            result = subprocess.run(
+                ["bash", "-e", "-c", fake_gh + steps[-1]["run"]],
+                cwd=directory,
+                env={
+                    "PATH": os.environ["PATH"],
+                    "GH_REPO": "test/repo",
+                    "GITHUB_SHA": "validated",
+                    "RELEASE_TAG": tag,
+                    "REVISION": revision,
+                    "IS_DRAFT": draft,
+                    "UPLOAD_EXIT": str(upload_exit),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if expected is None:
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+            else:
+                self.assertEqual(result.returncode, expected, result.stderr)
+            return mutations.read_text().splitlines()
+
+        self.assertEqual(run(revision="moved", expected=1), [])
+        releases.unlink()
+        self.assertEqual(run(expected=None), [])
+        releases.write_text("[]")
+        create, upload = run(upload_exit=7, expected=7)
+        latest = " --latest=false" if tag.startswith("runtime-v") else ""
+        self.assertEqual(
+            create.strip(),
+            f"release create {tag} --draft --verify-tag --target validated{latest} --title {title} --notes",
+        )
+        self.assertEqual(
+            upload.split(),
+            [
+                "release",
+                "upload",
+                tag,
+                *sorted(f"distributions/{name}" for name in payload),
+                "--clobber",
+            ],
+        )
+        self.assertEqual(run(), [upload])
+        self.assertEqual(run(draft="false", expected=1), [])
+        releases.write_text(json.dumps([{"tag_name": tag, "draft": False}]))
+        self.assertEqual(run(expected=None), [])
+        releases.write_text(json.dumps([{"tag_name": tag, "draft": True}] * 2))
+        self.assertEqual(run(expected=None), [])
+
+    def test_exporter_draft_upload(self):
+        for tag in ("v0.9.0", "release-v0.9.0"):
+            with self.subTest(tag=tag):
+                self.check_draft_upload(
+                    tag,
+                    "LEAPP 0.9.0",
+                    ["leapp-0.9.0-py3-none-any.whl", "leapp-0.9.0.tar.gz"],
+                )
 
     def test_release_rehearsal_gate_rejects_failed_cancelled_and_skipped_builds(self):
         workflows = check_release.ROOT.parents[1] / ".github/workflows"

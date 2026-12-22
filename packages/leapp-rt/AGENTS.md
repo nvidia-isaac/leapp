@@ -720,8 +720,9 @@ file without changing any retained dependency version. The resulting archive
 builds with `--locked`. The shared `runtime-build.yml` workflow checks the tag
 and versions, runs `cargo publish --dry-run`, and stages the CUDA 13 plugins
 into that archive before building one `cp311-abi3` manylinux_2_39 wheel per
-architecture. `runtime-release.yml` calls that builder for published
-`runtime-vVERSION` releases and attaches its validated artifacts.
+architecture. Pushing a new `runtime-vVERSION` tag triggers
+`runtime-release.yml`, which calls that builder and then `release-draft.yml`
+to attach its validated artifacts to a GitHub release draft.
 Both wheels build on GitHub-hosted runners without a GPU, so the release does
 not run the CUDA install check (`check_installation.py --cuda`); run it
 manually on x86-64 and aarch64 GPUs. Native x86-64 and aarch64 runners audit the
@@ -733,7 +734,8 @@ consumers build on both architectures, and Bazel tests consume the exact archive
 that is attached. Assembly requires both wheels, the crate, the sdist and the
 Bazel archive; `SHA256SUMS` accompanies those five artifacts.
 The exporter uses `publish.yml` and the shared `exporter-build.yml` for its
-`v*` and `release-v*` tags. Neither release wrapper publishes to a registry.
+`v*` and `release-v*` tags. Follow `CONTRIBUTING.md` to review and publish the
+draft manually. Never mark a runtime release as Latest.
 
 `release-rehearsal.yml` checks every PR targeting `main`, including forks.
 Runtime files, shared native operator sources and shared release inputs trigger
@@ -745,7 +747,7 @@ into `main` return success without running the expensive builders.
 The rehearsal uses temporary local runtime tags in isolated CI checkouts so
 the production provenance checks remain active; it never pushes those tags.
 Both builders have read-only repository permissions and only save workflow
-artifacts. Publication belongs exclusively to the release wrappers. The
+artifacts. Only the shared draft job can write release assets. The
 rehearsal does not contact Kitmaker or publish to crates.io or conda-forge;
 those external services remain separate release steps.
 

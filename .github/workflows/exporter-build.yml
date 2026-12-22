@@ -1,4 +1,4 @@
-# Shared by published exporter releases and pre-merge release rehearsals.
+# Shared by exporter tags and pre-merge release rehearsals.
 name: Build Exporter Artifacts
 
 on:
