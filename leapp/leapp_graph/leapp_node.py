@@ -501,9 +501,7 @@ class LeappNode:
         self._record_semantics(io_descriptions, semantics, "outputs")
         self._record_declared_sizes(io_descriptions, "outputs")
         for desc in io_descriptions:
-            desc.cached_values = [
-                torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
-            ]
+            desc.cached_values = [None] * self._max_cached_io
         self._validate_and_add_to_list(io_descriptions, self.outputs, self.name)
         self._index_declared_ports(io_descriptions, is_input=False)
         for desc in io_descriptions:
@@ -522,9 +520,7 @@ class LeappNode:
         self._record_semantics(io_descriptions, semantics, "inputs")
         self._record_declared_sizes(io_descriptions, "inputs")
         for desc in io_descriptions:
-            desc.cached_values = [
-                torch.zeros_like(desc.value) for _ in range(self._max_cached_io)
-            ]
+            desc.cached_values = [None] * self._max_cached_io
         self._validate_and_add_to_list(io_descriptions, self.inputs, self.name)
         self._index_declared_ports(io_descriptions, is_input=True)
         # used to rebuild the nested i/o
@@ -674,6 +670,12 @@ class LeappNode:
         ]
 
         for cache_idx in range(self._cache_write_idx):
+            for desc in self.inputs + self.outputs:
+                if desc.cached_values[cache_idx] is None:
+                    raise ValueError(
+                        f"{self.name}/{desc.name}: missing value for validation sample {cache_idx + 1}. "
+                        "Repeat the corresponding annotation on every pass."
+                    )
             cached_inputs = [td.cached_values[cache_idx] for td in self.inputs]
             cached_outputs = tuple(td.cached_values[cache_idx] for td in self.outputs)
             examples.append((cache_idx + 1, cached_inputs, cached_outputs))

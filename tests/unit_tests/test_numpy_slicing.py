@@ -108,12 +108,12 @@ def test_eager_and_inactive_reverse_views():
     ctx = TracedTensorNode(name="reverse_view", node_index=0)
     x = ctx.create_input(np.arange(8, dtype=np.float32), name="x")
     y = x[::-2]
-    assert np.shares_memory(x.data, y.data)
-    assert y.strides == x.data[::-2].strides
+    assert np.shares_memory(x.native, y.native)
+    assert y.strides == x.native[::-2].strides
     ctx.compile_trace({"y": y})
     inactive = x[::-1]
     assert type(inactive) is np.ndarray
-    np.testing.assert_array_equal(inactive, x.data[::-1])
+    np.testing.assert_array_equal(inactive, x.native[::-1])
 
 
 def test_unsupported_combinations_fail_during_capture():

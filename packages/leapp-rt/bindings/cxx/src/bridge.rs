@@ -189,11 +189,12 @@ pub mod ffi {
         ) -> StatusData;
         fn session_warmup(session: &SessionHandle) -> StatusData;
 
-        // C++ guarantees that all addresses reference readable allocations until return.
+        // C++ retains storage through completion, including all captured launches.
         unsafe fn session_run(
             session: &SessionHandle,
             inputs: &[Input],
             buffers: &[Input],
+            synchronize: bool,
             output: &mut ResultHandle,
         ) -> StatusData;
 

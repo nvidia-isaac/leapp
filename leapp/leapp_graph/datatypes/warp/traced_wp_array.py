@@ -70,7 +70,7 @@ def unwrap_non_warp_traced_data(obj: Any) -> Any:
     return TracedData._map_structure(
         obj,
         lambda item: (
-            item.data
+            item.native
             if isinstance(item, TracedData) and not isinstance(item, TracedWpArray)
             else item
         ),
@@ -502,7 +502,7 @@ class TracedWpArray(wp.array, TracedData):
         self._leapp_warp_segment = segment
 
     @property
-    def data(self) -> wp.array:
+    def native(self) -> wp.array:
         """Return an exact ``wp.array`` aliasing this array's memory.
 
         Part of the shared ``TracedData`` raw-value contract, used by generic

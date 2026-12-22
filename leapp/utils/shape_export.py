@@ -61,14 +61,12 @@ def build_onnx_dynamic_axes(node):
 
 
 def _describe_assignments(node) -> str:
-    """Name the node's indexed writes, which index the captured layout."""
+    """Point to writes that may have constrained the variable dimension."""
     if not node.assignment_sites:
         return ""
     return (
-        " Indexed assignment and copy_() into a tensor with a variable "
-        "dimension are unsupported; if a write at "
-        f"{', '.join(node.assignment_sites[:3])} targets one, build the result "
-        "with torch.where() instead."
+        f" Check indexed assignments and copy_() at {', '.join(node.assignment_sites[:3])} "
+        "for sizes that depend on the captured input."
     )
 
 

@@ -6,6 +6,7 @@
 """Tests for basic TrackedTensor operations."""
 
 import inspect
+import math
 import operator
 import pathlib
 import tempfile
@@ -16,6 +17,7 @@ import pytest
 import torch
 import warnings
 
+from leapp import Axis, TensorSemantics
 from leapp.leapp_graph.traced_node import TracedTensorNode
 from leapp.leapp_graph.datatypes import TracedTensor
 
@@ -29,6 +31,55 @@ Tensor = torch.Tensor | TracedTensor
 warnings.filterwarnings("ignore", message=".*legacy TorchScript-based ONNX export.*")
 warnings.filterwarnings("ignore", message=".*on empty non-base types in `__init__`.*")
 warnings.filterwarnings("ignore", message=".*feature will be removed.*")
+
+
+@pytest.mark.parametrize(
+    "case", ["scalar", "constant_row", "traced_row", "masked_rows"]
+)
+def test_assignment_broadcasts_to_runtime_selection(case):
+    """Vary empty/singleton/multiple selections with fixed external shapes."""
+
+    def assign(x):
+        if case == "masked_rows":
+            grid = x[:, None].expand(-1, 2).clone()
+            grid[x > 0] = torch.tensor([[10.0, 20.0]])
+        else:
+            selected = x[torch.nonzero(x > 0).flatten()]
+            grid = selected[:, None].expand(-1, 6).clone()
+            if case == "scalar":
+                grid[:, 1::3] = 10.0
+            elif case == "constant_row":
+                grid[:, 1::3] = torch.tensor([[10.0, 20.0]])
+            else:
+                grid[:, 1::3] = x[:2].reshape(1, 2)
+        return grid
+
+    node = TracedTensorNode("assignment")
+    sample = torch.tensor([1.0, -1.0, 2.0, -2.0])
+    node.compile_trace({"y": assign(node.create_input(sample, "x"))})
+    for fresh in (torch.ones(4), torch.tensor([-1.0, -2.0, 5.0, -4.0]), -torch.ones(4)):
+        torch.testing.assert_close(node.m(fresh), assign(fresh))
+
+
+@pytest.mark.parametrize("traced_source", [False, True], ids=["constant", "traced"])
+@pytest.mark.parametrize("shape", [(1,), (1, 1), (1, 1, 2)], ids=repr)
+def test_indexed_assignment_accepts_extra_leading_singletons(shape, traced_source):
+    """Native assignment accepts singleton source ranks above the selection."""
+    node = TracedTensorNode("singleton_assignment")
+    sample = torch.zeros(4, 2) if shape[-1] == 2 else torch.zeros(4)
+    source = torch.arange(1.0, math.prod(shape) + 1).reshape(shape)
+    x = node.create_input(sample.clone(), "x")
+    key = node.create_input(torch.tensor(1), "key")
+    value = node.create_input(source.clone(), "value") if traced_source else source
+    x[key] = value
+    node.compile_trace({"y": x})
+    for index in (0, 3):
+        expected = sample.clone()
+        value = source + 7 if traced_source else source
+        expected[index] = value
+        args = (sample.clone(), torch.tensor(index))
+        actual = node.m(*args, value) if traced_source else node.m(*args)
+        torch.testing.assert_close(actual, expected)
 
 
 @pytest.mark.parametrize(
@@ -739,6 +790,32 @@ class TestTracedTensor(unittest.TestCase):
         self.assertTrue(x_float.is_floating_point())
         self.assertEqual(x_int.dtype, torch.int32)
         self.assertFalse(x_int.is_floating_point())
+
+        self.assertIs(type(x_float.native), torch.Tensor)
+        self.assertEqual(x_float.native.data_ptr(), x_float.data_ptr())
+
+    def test_data_read_preserves_runtime_dependency(self):
+        """PyTorch's data alias retains LEAPP tracing on changed-input replay."""
+        for variable in (False, True):
+            with self.subTest(variable=variable):
+                ctx = TracedTensorNode(name="data_alias", node_index=0)
+                sample = torch.tensor([2.0, 3.0])
+                semantics = (
+                    TensorSemantics("x", sample, axes=[Axis(size=(8,))])
+                    if variable
+                    else None
+                )
+                x = ctx.create_input(sample, name="x", semantics=semantics)
+                alias = x.data
+                self.assertIsInstance(alias, TracedTensor)
+                self.assertFalse(alias.requires_grad)
+                self.assertEqual(alias.native.data_ptr(), x.native.data_ptr())
+                result = x + alias * 2
+                ctx.compile_trace({"result": result})
+
+                fresh = torch.tensor([5.0, 7.0, 11.0] if variable else [5.0, 7.0])
+                for values in (sample, fresh):
+                    torch.testing.assert_close(ctx.m(values), values * 3)
 
     def test_reshape_accepts_list_shape(self):
         """Match Tensor.reshape semantics used by libraries such as einops."""
@@ -2626,6 +2703,17 @@ class TestTracedTensor(unittest.TestCase):
         scripted = torch.jit.script(ctx.m)
         scripted_actual = scripted(input_x, input_start, input_stop)
         self.assertTrue(torch.allclose(scripted_actual, expected))
+
+    def test_tensor_slice_start_with_runtime_end(self):
+        """Resolve a negative stop against the replay length after nonzero."""
+        ctx = TracedTensorNode("slice_end")
+        x = ctx.create_input(torch.tensor([1.0, 2.0, 3.0, -4.0]), "x")
+        start = ctx.create_input(torch.tensor(1), "start")
+        selected = x[torch.nonzero(x > 0).flatten()].clone()
+        selected[start:-1] = 10.0
+        ctx.compile_trace({"y": selected})
+        actual = ctx.m(torch.arange(1.0, 5.0), torch.tensor(1))
+        torch.testing.assert_close(actual, torch.tensor([1.0, 10.0, 10.0, 4.0]))
 
     def test_setitem_with_traced_integer_index(self):
         """Mixed slices and a traced integer index use the common lowering."""

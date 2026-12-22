@@ -1,5 +1,5 @@
 {
-  "checksum": "702dc8286de68549e34e3a496aa849367ef4e902c95926bade2a52f6bd8602c4",
+  "checksum": "373cf81ebbb409258611e214c8fdee850fe828ff395b7cc6ddcaf4b4323d5ffb",
   "conditions": {
     "aarch64-linux-android": [],
     "aarch64-pc-windows-gnullvm": [],
@@ -5388,10 +5388,18 @@
     },
     "sha2 0.10.9": {
       "common_attrs": {
-        "crate_features": [
-          "default",
-          "std"
-        ],
+        "crate_features": {
+          "common": [
+            "default",
+            "std"
+          ],
+          "selects": {
+            "aarch64-unknown-linux-gnu": [
+              "asm",
+              "sha2-asm"
+            ]
+          }
+        },
         "deps": {
           "common": [
             {
@@ -5404,6 +5412,12 @@
             }
           ],
           "selects": {
+            "aarch64-unknown-linux-gnu": [
+              {
+                "id": "sha2-asm 0.6.4",
+                "target": "sha2_asm"
+              }
+            ],
             "cfg(any(target_arch = \"aarch64\", target_arch = \"x86_64\", target_arch = \"x86\"))": [
               {
                 "id": "cpufeatures 0.2.17",
@@ -5438,6 +5452,51 @@
         }
       ],
       "version": "0.10.9"
+    },
+    "sha2-asm 0.6.4": {
+      "build_script_attrs": {
+        "deps": [
+          {
+            "id": "cc 1.8.0",
+            "target": "cc"
+          }
+        ]
+      },
+      "common_attrs": {
+        "edition": "2018",
+        "extra_deps": [
+          ":build_script_build"
+        ]
+      },
+      "library_target_name": "sha2_asm",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_ids": [
+        "MIT"
+      ],
+      "name": "sha2-asm",
+      "package_url": "https://github.com/RustCrypto/asm-hashes",
+      "repository": {
+        "Http": {
+          "sha256": "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab",
+          "url": "https://static.crates.io/crates/sha2-asm/0.6.4/download"
+        }
+      },
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "sha2_asm",
+            "crate_root": "src/lib.rs"
+          }
+        },
+        {
+          "BuildScript": {
+            "crate_name": "build_script_build",
+            "crate_root": "build.rs"
+          }
+        }
+      ],
+      "version": "0.6.4"
     },
     "shlex 2.0.1": {
       "common_attrs": {

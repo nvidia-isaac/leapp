@@ -133,8 +133,16 @@ class TracedTensorNode(LeappNode):
             )
         return desc
 
+    @staticmethod
+    def check_capture_thread():
+        # ExportManager imports the node types during initialization.
+        from leapp.export_manager import ExportManager
+
+        ExportManager.check_capture_thread()
+
     @property
     def is_tracing(self) -> bool:
+        self.check_capture_thread()
         return not self._model_captured
 
     @property
@@ -875,6 +883,11 @@ class TracedTensorNode(LeappNode):
 
             if len(node.users) == 0:
                 self.graph.erase_node(node)
+
+        if self.string_inputs and hasattr(self.tracer.root, "_leapp_text"):
+            from .datatypes.primitives.string_patching import fuse_replacements
+
+            fuse_replacements(self.graph, self.tracer.root)
 
         if trimmed_inputs:
             self.trimmed_inputs.update(trimmed_inputs)

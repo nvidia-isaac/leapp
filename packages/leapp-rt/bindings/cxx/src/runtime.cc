@@ -501,6 +501,11 @@ Status Session::Warmup() {
 
 Status Session::Run(std::span<const NamedTensor> inputs, RunResult* result,
                     std::span<const NamedTensor> outputs) {
+  return Run(inputs, result, outputs, {});
+}
+
+Status Session::Run(std::span<const NamedTensor> inputs, RunResult* result,
+                    std::span<const NamedTensor> outputs, RunOptions options) {
   if (!data_ || result == nullptr) {
     return Invalid("expected a session and result destination");
   }
@@ -519,7 +524,8 @@ Status Session::Run(std::span<const NamedTensor> inputs, RunResult* result,
   auto handle = wire::result_new();
   auto status =
       Convert(wire::session_run(*data_->handle, {views.data(), views.size()},
-                                {buffers.data(), buffers.size()}, *handle));
+                                {buffers.data(), buffers.size()},
+                                options.synchronize, *handle));
   if (!status.ok()) {
     return status;
   }

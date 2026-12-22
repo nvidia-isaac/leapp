@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+import torch
 
 import leapp
 from leapp.export_manager import ExportManager
@@ -154,6 +155,8 @@ class TestUserFunctionPatching(unittest.TestCase):
         module.second = _original
         module._fail = True
         original_array = np.array
+        original_mode = torch.overrides._get_current_function_mode()
+        jit_enabled = bool(torch.jit._state._enabled)
         patcher = TracingPatcher()
 
         with self.assertRaisesRegex(RuntimeError, "installation failed"):
@@ -167,6 +170,8 @@ class TestUserFunctionPatching(unittest.TestCase):
         self.assertIs(module.first, _original)
         self.assertIs(module.second, _original)
         self.assertIs(np.array, original_array)
+        self.assertIs(torch.overrides._get_current_function_mode(), original_mode)
+        self.assertEqual(bool(torch.jit._state._enabled), jit_enabled)
         self.assertFalse(patcher.installed)
 
     def test_uninstall_preserves_external_attribute_change(self):

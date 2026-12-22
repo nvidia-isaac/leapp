@@ -148,6 +148,11 @@ cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::tensorrt
   engines::native::tests::tensorrt
 ```
 
+On a CUDA 13 GPU host, build the `tensorrt_stream_test` target in the
+TensorRT plugin build directory and run it there. It checks the private
+capture stream's green context identity, priority and nonblocking flag without
+an engine fixture. The TensorRT GPU job also runs it.
+
 The first command needs ONNX Runtime's CUDA and TensorRT providers. The native
 TensorRT tests also need the plugin installed under `LEAPP_NATIVE_BACKENDS`
 (see [Manual Build](../../docs/source/runtime/manual_build.rst)). Run the
@@ -262,6 +267,11 @@ allowed and capture their own graphs. Native caller-owned
 outputs can bind directly; Triton copies ensemble results into supplied buffers
 and still requires intermediate output storage. Peers have independent feedback
 and workspaces but can share mutable model state; guard Torch and Warp execution.
+
+For self-contained TensorRT bundles with a SHA-256 digest on every plan,
+check the bytes at session open. Test both native plugin interfaces and
+Triton. Verify each plan before deserialization, including on independent
+reopens. Keep inspection-time checks for mixed bundles and possible sidecars.
 
 Set loader overrides before process startup. `TRITON_ROOT` and `CUDA_ROOT`
 select explicit installations; otherwise lookup uses the system loader followed
@@ -383,6 +393,12 @@ implement its `BackendPlugin` trait; C++ implementations derive from
 The header and module comments describe required methods, registration, ABI,
 ownership, and threading. Use `torch/plugin.cc` and its adjacent executor files
 as the shared TorchScript/NativeRT implementation example.
+
+Select `ArtifactSource::Path` for formats that resolve external files. For a
+self-contained model, the registry can request `ArtifactSource::Bytes`. C++
+plugins opt in with `LEAPP_NATIVE_BACKEND_BYTES(name, loader)` alongside the
+required path loader. Consume the borrowed bytes synchronously. The optional
+symbol leaves the v1 table unchanged and older plugins use the path loader.
 
 Every `BackendPlugin` method and loader argument has a C++ counterpart in
 `BackendPlugin` or `LoadContext`; change both in one commit with `detail/abi.h`,

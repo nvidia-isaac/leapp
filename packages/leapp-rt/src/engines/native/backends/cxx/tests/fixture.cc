@@ -66,6 +66,12 @@ class Plugin final : public native::BackendPlugin {
     return {};
   }
 
+  lrt::Status enqueue(std::span<const native::NamedTensor>,
+                      std::span<const native::InputRoute>,
+                      std::span<const native::OutputBinding>) override {
+    return {lrt::ErrorCode::kUnsupported, "execute", "fixture enqueue"};
+  }
+
   lrt::Status run_dynamic(std::span<const native::BorrowedTensor> inputs,
                           std::span<const native::OutputBinding> outputs,
                           native::Transfers& transfers,
@@ -120,9 +126,20 @@ lrt::Status load(const native::LoadContext& context,
   return {};
 }
 
+lrt::Status load_bytes(const native::LoadContext& context,
+                       std::span<const uint8_t> bytes,
+                       std::unique_ptr<native::BackendPlugin>* output) {
+  if (bytes.size() != 3 || std::memcmp(bytes.data(), "abc", 3) != 0) {
+    return {lrt::ErrorCode::kInvalidArgument, "load", "unexpected bytes"};
+  }
+  return load(context, output);
+}
+
 }  // namespace fixture
 
 LEAPP_NATIVE_BACKEND(fixture, fixture::load)
+LEAPP_NATIVE_BACKEND_BYTES(fixture, fixture::load_bytes)
+LEAPP_NATIVE_BACKEND(legacy, fixture::load)
 
 extern "C" __attribute__((visibility("default")))
 const lrt::native::detail::Header*

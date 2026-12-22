@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use super::super::ArtifactSource;
 use super::*;
 use crate::ErrorCode;
 use serde_json::json;
@@ -13,25 +14,89 @@ fn plugins() -> Option<PathBuf> {
 }
 
 fn load(directory: &std::path::Path, mode: &str, outputs: usize) -> Result<Model> {
+    load_artifact(
+        directory,
+        "fixture",
+        mode,
+        outputs,
+        ArtifactSource::Path,
+        None,
+    )
+}
+
+fn load_artifact(
+    directory: &std::path::Path,
+    plugin: &str,
+    mode: &str,
+    outputs: usize,
+    source: ArtifactSource,
+    checksum: Option<&str>,
+) -> Result<Model> {
     let mut spec = serde_json::from_value(json!({
         "inputs": [{"name":"input", "dtype":"float32", "shape":[-1]}],
         "outputs": (0..outputs).map(|i| json!({
             "name":format!("output{i}"), "dtype":"float32", "shape":[-1]
         })).collect::<Vec<_>>(),
-        "parameters": {"backend":"test", "model_path":mode}
+        "parameters": {"backend":"test", "model_path":mode, "sha256sum":checksum}
     }))?;
     crate::bundle::shapes::compile_node(&mut spec)?;
     Model::load_library(
         &LoadContext {
             spec: &spec,
+            artifact_source: source,
             location: MemoryLocation::Cpu,
             stream: None,
             options: None,
             replay: false,
             cache_directory: std::path::Path::new("leapp-cache"),
         },
-        ffi::Library::open(&directory.join("libleapp_plugin_fixture.so"), "fixture")?,
+        ffi::Library::open(&directory.join("libleapp_plugin_fixture.so"), plugin)?,
     )
+}
+
+#[test]
+fn byte_loading_requires_both_registration_and_plugin_support() {
+    let Some(directory) = plugins() else { return };
+    let temp = tempfile::tempdir().unwrap();
+    let model = temp.path().join("model.bin");
+    let load = |plugin, source| {
+        load_artifact(&directory, plugin, model.to_str().unwrap(), 1, source, None)
+    };
+
+    // Path-only loaders do not require the host to open the artifact.
+    load("legacy", ArtifactSource::Bytes).unwrap();
+    load("fixture", ArtifactSource::Path).unwrap();
+    std::fs::write(&model, []).unwrap();
+    let error = load("fixture", ArtifactSource::Bytes).err().unwrap();
+    assert!(format!("{error:#}").contains("empty model artifact"));
+    std::fs::write(&model, b"abc").unwrap();
+    load("fixture", ArtifactSource::Bytes).unwrap();
+    std::fs::write(&model, b"xyz").unwrap();
+    let error = load("fixture", ArtifactSource::Bytes).err().unwrap();
+    assert!(format!("{error:#}").contains("unexpected bytes"));
+
+    // Only the byte loader rejects "xyz" itself. Both routes must fail in the host.
+    let checksum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    for plugin in ["legacy", "fixture"] {
+        let checked = || {
+            load_artifact(
+                &directory,
+                plugin,
+                model.to_str().unwrap(),
+                1,
+                ArtifactSource::Bytes,
+                Some(checksum),
+            )
+        };
+        std::fs::write(&model, b"abc").unwrap();
+        checked().unwrap();
+        std::fs::write(&model, b"xyz").unwrap();
+        let error = checked().err().unwrap();
+        assert!(
+            format!("{error:#}").contains("SHA256 mismatch"),
+            "{error:#}"
+        );
+    }
 }
 
 #[test]
@@ -115,9 +180,12 @@ fn cxx_prepared_routes_and_peer_state_cross_the_bridge() {
                     boundary: 0,
                 }],
                 &[(0, binding)],
+                true,
             )
             .unwrap();
-        model.run(&[], &[], &[]).unwrap();
+        let error = model.run(&[], &[], &[], false).unwrap_err();
+        assert!(error.to_string().contains("fixture enqueue"));
+        model.run(&[], &[], &[], true).unwrap();
     }
     drop(model);
     std::hint::black_box(&mut target);
