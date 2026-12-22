@@ -13,6 +13,7 @@ returns a plain int in Python and cannot stay symbolic.
 """
 
 import onnxruntime as ort
+import pytest
 import torch
 
 import leapp
@@ -24,6 +25,18 @@ from tests.functional_tests.base import LEAPPFunctionalTestBase
 # Two positives, then three: the traced count differs between samples.
 SAMPLES = [torch.tensor([[1.0, -1.0, 2.0]]), torch.tensor([[1.0, 3.0, 2.0]])]
 UNSEEN = torch.tensor([[-1.0, -2.0, 5.0]])  # one positive
+
+
+def _xfail_slice_guard_before(version):
+    return pytest.mark.xfail(
+        tuple(int(part) for part in torch.__version__.split(".")[:2]) < version,
+        reason="Torch cannot guard on the length of the data-dependent slice",
+        raises=pytest.RaisesExc(
+            RuntimeError,
+            match=r"Could not guard on data-dependent expression (?:Eq|Ne)\(.*//2.*, 1\)",
+        ),
+        strict=True,
+    )
 
 
 def _shape_index(x):
@@ -137,9 +150,17 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
                         self.skipTest("ORT 1.26.0 CUDA ReduceSum rejects empty axes")
                     self._check_replay(manager, assign, [empty])
 
-    def test_assignment_to_open_ended_slice(self):
-        """Export must keep the implicit stop when the selected count grows."""
+    @_xfail_slice_guard_before((2, 9))
+    def test_assignment_to_open_ended_slice_pt2(self):
+        """Reload the PT2 program and check that the write reaches the new end."""
+        self._check_open_ended_slice("pt2")
 
+    @_xfail_slice_guard_before((2, 8))
+    def test_assignment_to_open_ended_slice_onnx_dynamo(self):
+        """Check that ONNX conversion preserves the write as the selection grows."""
+        self._check_open_ended_slice("onnx-dynamo")
+
+    def _check_open_ended_slice(self, backend):
         def assign(x):
             selected = x[torch.nonzero(x > 0).flatten()].clone()
             selected[selected.shape[0] // 2 :] = 10.0
@@ -147,9 +168,7 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
 
         samples = [torch.tensor(v) for v in ([1.0, 2, -3, -4], [-1.0, 4, -2, 7])]
         fresh = [torch.arange(1.0, 5.0)]
-        for backend in ("pt2", "onnx-dynamo"):
-            with self.subTest(backend=backend):
-                self._export_and_check(assign, backend, samples, fresh)
+        self._export_and_check(assign, backend, samples, fresh)
 
     def test_row_assignment_with_fixed_length_indices(self):
         """Legacy ONNX cannot export an _unsafe_view of an expanded row."""

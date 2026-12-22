@@ -166,6 +166,7 @@ For recurrent policies, history buffers, or episode resets, read [state and epis
 - Inferred cross-node feedback needs **at least two iterations** between `start()` and `stop()`. Explicit state/module feedback can be declared in one trace; still validate multiple time steps and initial/reset state. Confirm `pipeline.feedback_flow` and the saved initial values.
 - Re-entry does not make a Python data-dependent branch or loop count dynamic. External inputs default to fixed shapes. Declare variable axes before or at first registration with `Axis(size=(max,))` or `Axis(size=(min, max, step))`. Every captured sample must fit the bounds. Outputs can vary even for fixed inputs. Declare output bounds when they cannot be inferred. Rank and feedback shapes stay fixed. See [variable sizes](https://nvidia-isaac.github.io/leapp/semantics/variable_sizes.html).
 - Within a node, selections such as `nonzero()` can produce changing lengths even with fixed external input shapes. Tensor copies, aliases, and casts preserve supported runtime size expressions. Validate fresh selection counts beyond the cached samples, including empty and singleton selections when the application permits them.
+- For writes such as `selected[selected.shape[0] // 2:] = 10` where `nonzero()` determines the length, use Torch 2.8+ for `onnx-dynamo` or 2.9+ for `pt2`. Earlier exporters can fail when checking whether the slice contains one element.
 
 ## Preserve graph connections and computation
 
