@@ -203,7 +203,10 @@ class TorchPatchBackend:
                     )
                 else:
                     proxy = conversion_proxy(data, result)
-                result = as_traced(result, name, context, proxy)
+                if isinstance(data, TracedTensor):
+                    result = data._new(result, proxy, name=name)
+                else:
+                    result = as_traced(result, name, context, proxy)
                 # A conversion that keeps shape and dtype presents the same
                 # data, so it also presents the source's boundary identity.
                 if (

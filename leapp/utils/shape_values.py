@@ -12,7 +12,6 @@ from functools import wraps
 from leapp.leapp_graph.datatypes.primitives.traced_int import TracedInt, graph_sizes
 from leapp.leapp_graph.datatypes.traced_data import TracedData
 from leapp.utils.logging import _get_logger
-from leapp.utils.shape_contracts import has_variable_inputs
 
 _DYNAMIC_SHAPE_TRACING_SUPPRESSED = ContextVar(
     "leapp_dynamic_shape_tracing_suppressed", default=False
@@ -34,12 +33,12 @@ def suppress_dynamic_shape_tracing(function):
 
 
 def enabled(tensor):
-    """Whether variable-axis size reads on ``tensor`` return traced sizes."""
+    """Whether variable-axis or data-dependent sizes retain graph provenance."""
     return (
         not _DYNAMIC_SHAPE_TRACING_SUPPRESSED.get()
         and tensor.is_tracing
         and not tensor.describes_replaced_graph()
-        and has_variable_inputs(tensor.context_obj)
+        and tensor._has_runtime_shape
     )
 
 
