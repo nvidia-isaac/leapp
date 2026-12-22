@@ -118,8 +118,9 @@ before using a retained proxy.
    whole-key reads. Keep native execution and wrapping in each carrier.
 2. For a plain Torch destination, follow `TracedTensor.__torch_function__`
    into `_handle_plain_assignment` in `torch/traced_tensor.py`, then
-   `update_proxy` in `proxy.py`. Check `torch/patching.py` for plain slice
-   lineage and NumPy boolean masks. Recover an existing destination first.
+   `update_proxy` in `proxy.py`. Check `_IndexingMode` for plain slice lineage
+   and `TracedNpArray.__torch_function__` for NumPy boolean masks.
+   Recover an existing destination first.
    Snapshot an independent partial destination before mutation. For a fresh
    full replacement during capture, preserve independent storage and layout
    with `empty_strided` and a graph copy. Reusing the source handle can make

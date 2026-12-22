@@ -101,6 +101,11 @@ for scale in (0.7, 1.5, 3.0):
 
 The `max_cached_io` limit includes the first capture. **Execute the annotated pipeline repeatedly on distinct inputs** to collect samples. A mock-input run or parity on the first captured input is insufficient. Preserve application weights, execution mode, state, and random seeds as appropriate. Never call `compile_graph()` before `stop()`. Restore session patches on errors; resolve active-wrapper errors before retrying in that process.
 
+Run `start()`, annotations, traced computation, and `stop()` in the same Python
+thread. If LEAPP detects cross-thread capture, it raises `RuntimeError`.
+Stop the session in its original thread to restore its hooks. A complete
+session may run in a worker thread, but concurrent sessions are unsupported.
+
 - Pass raw inputs as a dict of named tensors or strings. Use the returned value for a single input or unpack multiple inputs in insertion order. Publish tensor outputs. String inputs cannot be returned as strings.
 - For text, set an appropriate UTF-8 byte limit, e.g. `leapp.string("prompt", text, max_bytes=256)`. Declare varying token widths separately on outputs with `axes=[None, leapp.Axis(size=(1, 64))]` if 1–64 tokens are valid. Check the fast tokenizer with fresh multilingual prompts and different token counts. String nodes reject nonempty `backend_params`. For native tokenizer replay with `InferenceManager`, check `leapp-build-operators tokenizer --status` and build missing adapters with `leapp-build-operators tokenizer`.
 - Nested dictionaries, lists, and tuples can remain nested within named values. Inspect generated flattened port names rather than guessing them or rewriting application containers.

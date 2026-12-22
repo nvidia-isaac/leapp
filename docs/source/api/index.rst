@@ -153,6 +153,10 @@ Behavior
 Notes
 ~~~~~
 
+* Run ``start()``, annotations, traced computation, and ``stop()`` in the same
+  Python thread. A worker can run a complete session. If LEAPP detects
+  cross-thread capture, it raises ``RuntimeError``. Call ``stop()`` in the
+  original thread to restore the hooks.
 * Must be called before annotated functions are invoked and before
   ``annotate.input_tensors()`` begins tracing.
 * All traced nodes and outputs are saved under

@@ -190,7 +190,7 @@ class TracingPatcher:
                     patched,
                 )
             self._installed = True
-        except Exception:
+        except BaseException:
             self._user_patches.restore()
             self._uninstall_defaults()
             raise
@@ -235,6 +235,7 @@ def get_warp_backend() -> WarpPatchBackend | None:
     """Return the active session's Warp backend, if it was enabled."""
     from leapp.export_manager import ExportManager
 
+    ExportManager.check_capture_thread()
     return ExportManager().patcher.warp
 
 
