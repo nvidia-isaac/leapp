@@ -154,7 +154,11 @@ Inside a node with a variable input, ``tensor.shape[i]``, ``tensor.size(i)``,
 and ``tensor.numel()`` can be used to calculate sizes that change with the
 input. You can use these sizes:
 
-* in integer arithmetic with ``+``, ``-``, ``*``, ``//`` or ``%``;
+* in integer arithmetic with ``+``, ``-``, ``*``, ``//`` or ``%``, and in
+  ``+``, ``-``, ``*`` or ``/`` with float constants, such as ``n / 2`` or
+  ``n * 0.5``. A float result stays a runtime value. Put the size first: in
+  ``0.5 * n`` Python computes the product before LEAPP sees it, and the
+  captured value is used;
 * in an operation on the input or a tensor computed from it, such as
   ``x.reshape(...)``, ``x[:, :n]`` or ``torch.split(x, n)``;
 * as arguments to ``torch.tensor``, ``torch.zeros``, ``torch.ones``, ``torch.full``,
@@ -168,8 +172,10 @@ input. You can use these sizes:
      comparisons such as ``if tensor.shape[1] == 8``, and
      ``range(tensor.shape[1])``. The exported graph follows the captured branch
      or loop count for every input.
-   * Other arithmetic on a size, such as ``/``, ``**``, ``abs()`` and
-     ``round()``, and arithmetic between a size and a constant tensor.
+   * Other arithmetic on a size, such as ``**``, ``abs()``, ``round()``,
+     float ``//`` and ``%``, and ``math`` functions, a float constant on the
+     left of a size, and
+     arithmetic between a size and a constant tensor.
    * Indexing a constant tensor, such as ``table[:, :n]``. Register the constant
      first with ``annotate.register_buffer()`` and index the returned tensor.
    * Other tensor factories, such as ``torch.rand`` and ``torch.empty``.

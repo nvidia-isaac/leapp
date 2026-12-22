@@ -9,7 +9,11 @@ import operator
 from contextvars import ContextVar
 from functools import wraps
 
-from leapp.leapp_graph.datatypes.primitives.traced_int import TracedInt, graph_sizes
+from leapp.leapp_graph.datatypes.primitives.traced_int import TracedInt
+from leapp.leapp_graph.datatypes.primitives.traced_scalar import (
+    TracedScalar,
+    graph_sizes,
+)
 from leapp.leapp_graph.datatypes.traced_data import TracedData
 from leapp.utils.logging import _get_logger
 from leapp.utils.shape_contracts import has_variable_inputs
@@ -97,7 +101,7 @@ def trace_factory(function, args, kwargs, *, shape):
                 )
             if proxy:
                 return item.proxy
-            return item.native if isinstance(item, TracedInt) else item.tensor
+            return item.native if isinstance(item, TracedScalar) else item.tensor
         return item
 
     value = function(
