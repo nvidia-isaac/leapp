@@ -21,6 +21,7 @@ import types
 import numpy as np
 import torch
 
+from leapp.export_manager import ExportManager
 from leapp.leapp_graph.custom_operator_registry import tokenizer_operator
 from leapp.leapp_graph.datatypes import TracedData, as_traced
 from leapp.leapp_graph.datatypes._attribute_patching import AttributePatchRegistry
@@ -315,24 +316,39 @@ def _capture_json(capture, original, encoder, o):
     )
 
 
+def _check_worker_arguments(args, kwargs, *, nested):
+    """Look for traced operands without rebuilding or recursing into native objects."""
+    pending = list(args)
+    pending.extend(kwargs.values())
+    seen = set()
+    while pending:
+        item = pending.pop()
+        if issubclass(type(item), (TracedData, UnloweredValue)):
+            ExportManager.check_capture_thread()
+        if nested and type(item) in (list, tuple, dict) and id(item) not in seen:
+            seen.add(id(item))
+            pending.extend(item)
+            if type(item) is dict:
+                pending.extend(item.values())
+
+
 def intercept(original, lower, *, extra_inputs=None):
-    owner_thread_id = threading.get_ident()
+    # Only these hooks consume containers of text. Ordinary string methods
+    # should never walk application objects passed to e.g. str.format().
+    nested = (
+        getattr(original, "__name__", None)
+        in ("join", "startswith", "endswith", "__call__")
+        or extra_inputs is not None
+    )
 
     def wrapped(*args, **kwargs):
+        if BUSY.get():
+            return original(*args, **kwargs)
+        if ExportManager._on_other_thread():
+            _check_worker_arguments(args, kwargs, nested=nested)
+            return original(*args, **kwargs)
         capture = ACTIVE.get()
-        if capture is not None:
-            capture.node.check_capture_thread()
-        elif not BUSY.get() and threading.get_ident() != owner_thread_id:
-            # Another thread has no ACTIVE context. Traced arguments still
-            # belong to the session and must not escape as native constants.
-            token = BUSY.set(True)
-            try:
-                source = TracedData.find_traced_data((args, kwargs))
-                if source is not None:
-                    source.validate_status()
-            finally:
-                BUSY.reset(token)
-        if capture is None or BUSY.get():
+        if capture is None:
             return original(*args, **kwargs)
         token = BUSY.set(True)
         try:

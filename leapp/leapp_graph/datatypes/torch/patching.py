@@ -29,16 +29,15 @@ from leapp.utils.shape_values import suppress_dynamic_shape_tracing, trace_facto
 class _IndexingMode(TorchFunctionMode):
     """Observe indexing without changing Tensor's CPython sequence slots."""
 
-    def __init__(self, getitem, setitem):
+    def __init__(self, getitem):
         super().__init__()
-        self.owner_thread_id = threading.get_ident()
-        self.handlers = {
-            torch.Tensor.__getitem__: getitem,
-            torch.Tensor.__setitem__: setitem,
-        }
+        self.owner = threading.current_thread()
+        self.getitem = getitem
 
     def __torch_function__(self, function, types, args=(), kwargs=None):
-        return self.handlers.get(function, function)(*args, **(kwargs or {}))
+        if function is torch.Tensor.__getitem__:
+            function = self.getitem
+        return function(*args, **(kwargs or {}))
 
 
 class TorchPatchBackend:
@@ -66,15 +65,14 @@ class TorchPatchBackend:
 
     def __init__(self) -> None:
         self._patches = AttributePatchRegistry()
-        self._installed = False
         self._indexing = None
 
     @property
     def installed(self) -> bool:
-        return self._installed
+        return self._indexing is not None
 
     def install(self) -> None:
-        if self._installed:
+        if self.installed:
             self._check_indexing_thread()
             return
         try:
@@ -89,19 +87,21 @@ class TorchPatchBackend:
                 )
                 self._patches.install(torch, name, original, patched)
             indexing = _IndexingMode(
-                self._create_getitem_patch(torch.Tensor.__getitem__),
-                self._create_setitem_patch(torch.Tensor.__setitem__),
+                self._create_getitem_patch(torch.Tensor.__getitem__)
             )
+            self._jit_enabled = bool(torch.jit._state._enabled)
             indexing.__enter__()
             self._indexing = indexing
             torch.jit._state.disable()
-        except Exception:
-            self._patches.restore()
+        except BaseException:
+            if self.installed:
+                self.uninstall()
+            else:
+                self._patches.restore()
             raise
-        self._installed = True
 
     def uninstall(self) -> None:
-        if not self._installed:
+        if not self.installed:
             return
         self._check_indexing_thread()
         try:
@@ -114,11 +114,11 @@ class TorchPatchBackend:
         finally:
             self._indexing = None
             self._patches.restore()
-            torch.jit._state.enable()
-            self._installed = False
+            if self._jit_enabled:
+                torch.jit._state.enable()
 
     def _check_indexing_thread(self):
-        if self._indexing.owner_thread_id != threading.get_ident():
+        if self._indexing.owner is not threading.current_thread():
             raise RuntimeError(
                 "Torch indexing capture must run in the same Python thread "
                 "as TorchPatchBackend.install()."
@@ -159,29 +159,6 @@ class TorchPatchBackend:
                     # This is an observed basic view, never a pointer-based guess.
                     result._leapp_plain_view_parent = parent
             return result
-
-        return patched
-
-    @staticmethod
-    def _create_setitem_patch(original_func):
-        """Route active NumPy boolean indices through Torch assignment dispatch."""
-
-        @functools.wraps(original_func)
-        def patched(target, key, value):
-            # Datatype imports are deferred to avoid the initialization cycle.
-            from leapp.leapp_graph.datatypes import TracedData, TracedNpArray
-
-            def convert(item):
-                if (
-                    isinstance(item, TracedNpArray)
-                    and item.dtype.kind == "b"
-                    and item.is_tracing
-                    and not item.describes_replaced_graph()
-                ):
-                    return torch.from_numpy(item)
-                return item
-
-            return original_func(target, TracedData._map_structure(key, convert), value)
 
         return patched
 

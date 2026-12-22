@@ -626,6 +626,12 @@ class TestPatchingBehavior(unittest.TestCase):
                     "node", {"value": torch.ones(2), "array": np.array([1.0, 2.0])}
                 )
 
+                mask = array > 1
+                target = torch.ones(2)
+
+                def masked_write():
+                    target[mask] = 9.0
+
                 def write():
                     with torch.inference_mode():
                         root = torch.zeros(4)
@@ -647,6 +653,8 @@ class TestPatchingBehavior(unittest.TestCase):
                     ("compute", lambda: value + 1),
                     ("numpy_write", lambda: array.__setitem__(0, 99.0)),
                     ("numpy_inplace", lambda: array.__iadd__(3.0)),
+                    ("mask_write", masked_write),
+                    ("tuple_mask_write", lambda: target.__setitem__((mask,), 9.0)),
                     ("view_write", write),
                     ("stop", leapp.stop),
                     ("compile", lambda: leapp.compile_graph(visualize=False)),
@@ -660,6 +668,9 @@ class TestPatchingBehavior(unittest.TestCase):
                     self.assertTrue(ExportManager.is_interpret_graph_enabled())
                     self.assertEqual(ExportManager().get_graph_name(), "threaded")
                     np.testing.assert_array_equal(array.native, [1.0, 2.0])
+                    torch.testing.assert_close(target, torch.ones(2))
+                masked_write()
+                torch.testing.assert_close(target.native, torch.tensor([1.0, 9.0]))
                 leapp.annotate.output_tensors("node", {"y": value + 1})
             finally:
                 leapp.stop()
@@ -678,6 +689,27 @@ class TestPatchingBehavior(unittest.TestCase):
                 pool.submit(worker_session).result(), torch.tensor([7])
             )
         self.assertIsNone(torch.overrides._get_current_function_mode())
+
+    def test_start_claims_session_before_mutating_manager(self):
+        """A competing start cannot reset the graph while the owner is setting up."""
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+
+            def competing_start():
+                self.assertEqual(ExportManager().get_graph_name(), "owner")
+                with self.assertRaisesRegex(RuntimeError, "same Python thread"):
+                    pool.submit(leapp.start, "other", save_path=directory).result()
+                raise OSError("setup failed")
+
+            with mock.patch.object(
+                ExportManager(), "ensure_save_path_exists", side_effect=competing_start
+            ):
+                with self.assertRaisesRegex(OSError, "setup failed"):
+                    leapp.start("owner", save_path=directory)
+            self.assertEqual(ExportManager().get_graph_name(), "owner")
+            self.assertFalse(ExportManager.is_interpret_graph_enabled())
 
     def test_stop_preserves_other_function_modes(self):
         """Removing LEAPP's mode preserves observers entered before and after it."""
@@ -745,30 +777,23 @@ class TestPatchingBehavior(unittest.TestCase):
                         check()
                         assert torch.overrides._get_current_function_mode() is None
 
-                        with mock.patch.object(_MANAGER.patcher.numpy, 'install',
-                                               side_effect=RuntimeError('install failed')):
-                            try:
-                                leapp.start('failed', save_path=directory)
-                            except RuntimeError as error:
-                                assert str(error) == 'install failed'
-                            else:
-                                raise AssertionError('installation should fail')
-                        check()
-                        assert not _MANAGER.is_interpret_graph_enabled()
-                        assert torch.overrides._get_current_function_mode() is None
-
                         jit_enabled = bool(torch.jit._state._enabled)
-                        with mock.patch.object(_IndexingMode, '__enter__',
-                                               side_effect=RuntimeError('observer failed')):
-                            try:
-                                leapp.start('failed_observer', save_path=directory)
-                            except RuntimeError as error:
-                                assert str(error) == 'observer failed'
-                            else:
-                                raise AssertionError('observer installation should fail')
-                        check()
-                        assert bool(torch.jit._state._enabled) == jit_enabled
-                        assert torch.overrides._get_current_function_mode() is None
+                        for target, name in (
+                            (_MANAGER.patcher.numpy, 'install'),
+                            (_IndexingMode, '__enter__'),
+                            (torch.jit._state, 'disable'),
+                        ):
+                            with mock.patch.object(target, name, side_effect=RuntimeError('failed')):
+                                try:
+                                    leapp.start('failed', save_path=directory)
+                                except RuntimeError as error:
+                                    assert str(error) == 'failed'
+                                else:
+                                    raise AssertionError('installation should fail')
+                            check()
+                            assert not _MANAGER.is_interpret_graph_enabled()
+                            assert bool(torch.jit._state._enabled) == jit_enabled
+                            assert torch.overrides._get_current_function_mode() is None
             """),
             ],
             capture_output=True,
@@ -785,6 +810,8 @@ class TestPatchingBehavior(unittest.TestCase):
             ctx = TracedTensorNode("mask")
             mask = ctx.create_input(np.zeros(8, dtype=bool), "mask")
             target = torch.ones(4, 2, dtype=torch.bool)
+            with self.assertRaises(TypeError):
+                target[:] = mask
             target[mask[::2], :] = False
             self.assertIsInstance(target, TracedTensor)
             ctx.compile_trace({"target": target})
@@ -804,6 +831,18 @@ class TestPatchingBehavior(unittest.TestCase):
                 expected = torch.ones(4, 2, dtype=torch.bool)
                 expected[fresh[::2], :] = False
                 torch.testing.assert_close(replay(fresh), expected)
+
+    def test_numpy_index_with_traced_torch_source(self):
+        """Mixed dispatch must preserve both the index and the source on replay."""
+        _install_patches()
+        node = TracedTensorNode("mixed")
+        index = node.create_input(np.array([0, 1], dtype=np.int64), "index")
+        value = node.create_input(torch.tensor([3.0, 4.0]), "value")
+        target = torch.ones(2)
+        target[index] = value
+        node.compile_trace({"target": target})
+        actual = node.m(torch.tensor([1, 0]), torch.tensor([5.0, 6.0]))
+        torch.testing.assert_close(actual, torch.tensor([6.0, 5.0]))
 
     def test_inference_slice_patch_is_session_scoped(self):
         original = torch.Tensor.__getitem__

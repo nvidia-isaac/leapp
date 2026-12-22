@@ -512,9 +512,13 @@ def test_worker_string_operations_reject_without_poisoning_capture(tmp_path):
         context = copy_context()
         with ThreadPoolExecutor(max_workers=1) as pool:
             assert pool.submit(lambda: "native".upper()).result() == "NATIVE"
+            recursive = []
+            recursive.append(recursive)
+            assert pool.submit("{}".format, recursive).result() == "[[...]]"
             for operation in (
                 lambda: text.lower(),
                 lambda: "-".join(["prefix", text]),
+                lambda: json.dumps({"names": [text]}),
                 lambda: len(text),
                 lambda: text + "!",
                 lambda: context.run(text.lower),

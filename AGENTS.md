@@ -394,7 +394,9 @@ User-facing integration recipes belong here, not in this file.
 - NumPy capture checks graph structure and mutation safety. Leave numerical
   comparisons to final exported-node validation; do not add per-call eager
   parity checks to the adapter.
-- Observe native Torch indexing through the session's `TorchFunctionMode`.
+- Observe native Torch views through the session's `TorchFunctionMode`.
+  Handle NumPy mask writes in `TracedNpArray.__torch_function__` so worker
+  threads also check ownership before Torch consumes the array.
   Assigning `torch.Tensor.__getitem__` or `__setitem__` changes CPython sequence
   slots even after restoring the descriptors. Cover native scalar-tensor
   construction before, during, and after sessions, including failed setup.

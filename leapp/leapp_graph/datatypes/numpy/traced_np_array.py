@@ -396,6 +396,41 @@ class TracedNpArray(TracedData, np.ndarray, metaclass=_TracedNpArrayMeta):
     # Indexing
     # =========================================================================
 
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        """Handle NumPy indices on plain Torch tensors, even outside the owner's mode."""
+        # A traced Torch operand already handles the whole operation. Let it
+        # see the original indices so they remain graph inputs.
+        if types != (cls,) or func not in (
+            torch.Tensor.__getitem__,
+            torch.Tensor.__setitem__,
+        ):
+            return NotImplemented
+
+        if func is torch.Tensor.__setitem__ and isinstance(args[2], cls):
+            # PyTorch does not accept an ndarray as the assignment value.
+            return NotImplemented
+
+        def index(item):
+            if not isinstance(item, cls):
+                return item
+            # Check ownership before PyTorch can consume the raw array and
+            # silently mutate the destination using the capture-time mask.
+            active = item.validate_status()
+            if (
+                active
+                and func is torch.Tensor.__setitem__
+                and item.dtype.kind == "b"
+                and not item.describes_replaced_graph()
+            ):
+                return torch.from_numpy(item)
+            return item.native
+
+        target, key, *value = args
+        return func(
+            target, TracedData._map_structure(key, index), *value, **(kwargs or {})
+        )
+
     def __getitem__(self, key):
         """Handle array indexing."""
         real_key = TracedData.unwrap_traced_data(key)

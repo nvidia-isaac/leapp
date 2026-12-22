@@ -60,9 +60,9 @@ from leapp.utils.shape_export import (
 class ExportManager:
     _instance = None
     _initialized = False  # True after singleton __init__ completes
-    # True between start() and stop() - enables graph interpretation
-    _interpret_graph = False
-    _capture_thread_id = None
+    # A session is active exactly while it has an owner.
+    _capture_thread = None
+    _ownership_lock = threading.Lock()
 
     #########################################################
     # initialization
@@ -182,17 +182,22 @@ class ExportManager:
 
     @classmethod
     def set_interpret_graph(cls, is_enabled: bool):
-        cls.check_capture_thread()
-        cls._interpret_graph = is_enabled
-        cls._capture_thread_id = threading.get_ident() if is_enabled else None
+        # Only the check and claim need to be atomic. Capture never holds the lock.
+        with cls._ownership_lock:
+            cls.check_capture_thread()
+            cls._capture_thread = threading.current_thread() if is_enabled else None
+
+    @classmethod
+    def _on_other_thread(cls):
+        return (
+            cls._capture_thread is not None
+            and cls._capture_thread is not threading.current_thread()
+        )
 
     @classmethod
     def check_capture_thread(cls):
         """Reject capture outside the thread that owns the active session."""
-        if (
-            cls._capture_thread_id is not None
-            and cls._capture_thread_id != threading.get_ident()
-        ):
+        if cls._on_other_thread():
             raise RuntimeError(
                 "LEAPP capture must run in the same Python thread as leapp.start(). "
                 "Run annotations, traced computation, and leapp.stop() in that thread."
@@ -201,7 +206,7 @@ class ExportManager:
     @classmethod
     def is_interpret_graph_enabled(cls):
         cls.check_capture_thread()
-        return cls._interpret_graph
+        return cls._capture_thread is not None
 
     def release_buffer_trackers(self):
         # Every tracker of the session, also one a later module() call replaced.

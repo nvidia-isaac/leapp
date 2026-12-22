@@ -190,7 +190,7 @@ class TracingPatcher:
                     patched,
                 )
             self._installed = True
-        except Exception:
+        except BaseException:
             self._user_patches.restore()
             self._uninstall_defaults()
             raise

@@ -105,7 +105,9 @@ def test_plain_numpy_assignment_requires_explicit_mirroring():
     buffer = np.zeros_like(np.asarray(output))
     buffer[:] = output
     assert type(buffer) is np.ndarray
-    with mock.patch.object(ExportManager, "_interpret_graph", True):
+    with mock.patch.object(
+        ExportManager, "is_interpret_graph_enabled", return_value=True
+    ):
         mirrored = ExportManager().mirror_leapp_tags(output, buffer)
     assert mirrored.output_port == "y"
     assert mirrored.context_obj is output.context_obj
