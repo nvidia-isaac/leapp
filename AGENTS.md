@@ -207,9 +207,11 @@ cost across the Python/backend matrix. Changing which compatibility checks CI
 runs is a separate policy change, not an implicit consequence of test cleanup.
 
 Release rehearsals run through `.github/workflows/release-rehearsal.yml` on
-all PRs targeting `main` that touch `packages/leapp-rt/`, shared native operator
-sources, or runtime/release build inputs, regardless of source branch or fork.
-Keep change detection aligned with the runtime paths in `ci.yml`. The stable
+all PRs targeting `main`, regardless of source branch or fork. Exporter sources,
+visualization and Python packaging inputs trigger the exporter build. Runtime
+files, shared native operator sources and shared release inputs trigger both
+builds. Skip Markdown and reStructuredText changes in either package.
+Keep runtime paths aligned with `ci.yml` except for these docs. The stable
 `Release rehearsal` check must fail when change detection fails or either
 required artifact builder fails, is cancelled, or is skipped. Unrelated PRs
 must report success through that same check without building. Keep actual

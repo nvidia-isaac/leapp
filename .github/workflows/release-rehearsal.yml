@@ -20,18 +20,30 @@ jobs:
     permissions:
       pull-requests: read
     outputs:
+      exporter: ${{ steps.changes.outputs.exporter }}
       runtime: ${{ steps.changes.outputs.runtime }}
     steps:
       - uses: dorny/paths-filter@v3
         id: changes
         with:
           filters: |
+            exporter:
+              - 'leapp/**/!(*.md|*.rst)'
+              - 'packages/leapp-visualization/**/!(*.md|*.rst)'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'MANIFEST.in'
+              - 'setup.py'
+              - 'setup.cfg'
+              - '.github/workflows/exporter-build.yml'
+              - '.github/workflows/publish.yml'
             runtime:
-              - 'packages/leapp-rt/**'
-              - 'leapp/leapp_graph/custom_operator_registry/tokenizer_operator/runtime/**'
-              - 'leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/**'
+              - 'packages/leapp-rt/**/!(*.md|*.rst)'
+              - 'leapp/leapp_graph/custom_operator_registry/tokenizer_operator/runtime/**/!(*.md|*.rst)'
+              - 'leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/**/!(*.md|*.rst)'
               - 'scripts/leapp-build-runtime-backends'
               - '.github/scripts/runtime-backends.sh'
+              - '.github/scripts/runtime-bazel-archive.sh'
               - '.github/scripts/runtime-bazel.sh'
               - '.github/scripts/runtime-tests.sh'
               - '.github/scripts/install-runtime-tool.sh'
@@ -39,14 +51,12 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/workflows/runtime-release.yml'
               - '.github/workflows/runtime-build.yml'
-              - '.github/workflows/exporter-build.yml'
-              - '.github/workflows/publish.yml'
               - '.github/workflows/release-rehearsal.yml'
               - 'LICENSE'
 
   exporter:
     needs: changes
-    if: needs.changes.outputs.runtime == 'true'
+    if: needs.changes.outputs.exporter == 'true' || needs.changes.outputs.runtime == 'true'
     uses: ./.github/workflows/exporter-build.yml
 
   runtime:
@@ -71,16 +81,23 @@ jobs:
           import json, os
           results = json.loads(os.environ["BUILD_RESULTS"])
           changes = results.get("changes", {})
-          required = changes.get("outputs", {}).get("runtime")
-          if changes.get("result") != "success" or required not in ("true", "false"):
+          outputs = changes.get("outputs", {})
+          exporter = outputs.get("exporter")
+          runtime = outputs.get("runtime")
+          if changes.get("result") != "success" or any(
+              value not in ("true", "false") for value in (exporter, runtime)
+          ):
               raise SystemExit("Release rehearsal change detection did not succeed.")
-          if required == "true":
-              failed = {name: results.get(name, {}).get("result", "missing")
-                        for name in ("exporter", "runtime")
-                        if results.get(name, {}).get("result") != "success"}
-              if failed:
-                  raise SystemExit(f"Release rehearsal failed: {failed}")
-              print("All release artifacts built and validated; publication was skipped.")
+          if runtime == "true":
+              required = ["exporter", "runtime"]
+          elif exporter == "true":
+              required = ["exporter"]
           else:
-              print("No runtime or release build inputs changed; release builds were skipped.")
+              print("No release build inputs changed.")
+              raise SystemExit(0)
+          for name in required:
+              result = results.get(name, {}).get("result", "missing")
+              if result != "success":
+                  raise SystemExit(f"Release rehearsal failed for {name}: {result}")
+          print("Built and validated:", ", ".join(required))
           PYTHON

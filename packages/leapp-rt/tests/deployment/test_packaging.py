@@ -793,47 +793,78 @@ assert ctypes.CDLL(str(path)).load() == 1
     def test_release_rehearsal_gate_rejects_failed_cancelled_and_skipped_builds(self):
         workflows = check_release.ROOT.parents[1] / ".github/workflows"
         workflow = yaml.safe_load((workflows / "release-rehearsal.yml").read_text())
-        # Keep the expensive builders eligible for any source branch, including forks.
+        # Any source branch, including a fork, can trigger the relevant builders.
+        changes = workflow["jobs"]["changes"]
         for builder in ("exporter", "runtime"):
             self.assertEqual(workflow["jobs"][builder]["needs"], "changes")
             self.assertEqual(
-                workflow["jobs"][builder]["if"],
-                "needs.changes.outputs.runtime == 'true'",
+                changes["outputs"][builder],
+                "${{ steps.changes.outputs." + builder + " }}",
             )
+        self.assertEqual(
+            workflow["jobs"]["exporter"]["if"],
+            "needs.changes.outputs.exporter == 'true' || needs.changes.outputs.runtime == 'true'",
+        )
+        self.assertEqual(
+            workflow["jobs"]["runtime"]["if"], "needs.changes.outputs.runtime == 'true'"
+        )
         ci = yaml.safe_load((workflows / "ci.yml").read_text())
         ci_filter = ci["jobs"]["runtime-changes"]["steps"][0]["with"]["filters"]
-        rehearsal_filter = workflow["jobs"]["changes"]["steps"][0]["with"]["filters"]
+        filters = yaml.safe_load(changes["steps"][0]["with"]["filters"])
+
+        # Rehearsal omits documentation even inside package directories.
+        for path in yaml.safe_load(ci_filter)["runtime"]:
+            if path.endswith("/**"):
+                path += "/!(*.md|*.rst)"
+            self.assertIn(path, filters["runtime"])
+        self.assertIn(".github/scripts/runtime-bazel-archive.sh", filters["runtime"])
         self.assertLessEqual(
-            set(yaml.safe_load(ci_filter)["runtime"]),
-            set(yaml.safe_load(rehearsal_filter)["runtime"]),
+            {
+                "leapp/**/!(*.md|*.rst)",
+                "packages/leapp-visualization/**/!(*.md|*.rst)",
+                "pyproject.toml",
+                "uv.lock",
+                "MANIFEST.in",
+                ".github/workflows/exporter-build.yml",
+                ".github/workflows/publish.yml",
+            },
+            set(filters["exporter"]),
         )
         gate = workflow["jobs"]["required"]["steps"][0]["run"]
-        for required, detection, results, succeeds in [
-            ("true", "success", {"exporter": "success", "runtime": "success"}, True),
-            ("true", "success", {"exporter": "failure", "runtime": "success"}, False),
-            ("true", "success", {"exporter": "success", "runtime": "cancelled"}, False),
-            ("true", "success", {"exporter": "success", "runtime": "skipped"}, False),
-            ("true", "success", {"exporter": "success"}, False),
-            ("false", "success", {"exporter": "skipped", "runtime": "skipped"}, True),
-            ("false", "failure", {}, False),
-            ("false", "cancelled", {}, False),
-            ("false", "skipped", {}, False),
-            (None, "success", {}, False),
-            ("", "success", {}, False),
-            ("unexpected", "success", {}, False),
+        for exporter, runtime, detection, exporter_result, runtime_result, succeeds in [
+            ("false", "true", "success", "success", "success", True),
+            ("true", "true", "success", "success", "success", True),
+            ("true", "true", "success", "failure", "success", False),
+            ("false", "true", "success", "skipped", "success", False),
+            ("false", "true", "success", "success", "cancelled", False),
+            ("false", "true", "success", "success", "skipped", False),
+            ("false", "true", "success", "success", None, False),
+            ("true", "false", "success", "success", "skipped", True),
+            ("true", "false", "success", "failure", "skipped", False),
+            ("true", "false", "success", "skipped", "skipped", False),
+            ("true", "false", "success", None, "skipped", False),
+            ("false", "false", "success", "skipped", "skipped", True),
+            ("false", "false", "failure", None, None, False),
+            ("false", "false", "cancelled", None, None, False),
+            ("false", "false", "skipped", None, None, False),
+            (None, "false", "success", None, None, False),
+            ("false", None, "success", None, None, False),
+            ("", "false", "success", None, None, False),
+            ("false", "unexpected", "success", None, None, False),
         ]:
-            with self.subTest(required=required, detection=detection, results=results):
-                needs = {name: {"result": value} for name, value in results.items()}
-                needs["changes"] = {
-                    "result": detection,
-                    "outputs": {"runtime": required},
+            outputs = {"exporter": exporter, "runtime": runtime}
+            results = {"exporter": exporter_result, "runtime": runtime_result}
+            with self.subTest(outputs=outputs, detection=detection, results=results):
+                needs = {
+                    name: {"result": value}
+                    for name, value in results.items()
+                    if value is not None
                 }
+                needs["changes"] = {"result": detection, "outputs": outputs}
                 result = subprocess.run(
                     ["bash", "-e", "-c", gate],
-                    env={
-                        **os.environ,
-                        "BUILD_RESULTS": json.dumps(needs),
-                    },
+                    check=False,
+                    env={**os.environ, "BUILD_RESULTS": json.dumps(needs)},
                     capture_output=True,
                     text=True,
                 )
