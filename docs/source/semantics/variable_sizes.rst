@@ -160,17 +160,9 @@ input. You can use these sizes:
 * as arguments to ``torch.tensor``, ``torch.zeros``, ``torch.ones``, ``torch.full``,
   ``torch.arange`` or ``torch.eye``.
 
-Supported indexed assignments use runtime destination and selection shapes.
-This includes strided writes and broadcasting into a varying number of
-selected elements. Copies and casts retain size dependencies of intermediate
-tensors produced by operations such as ``nonzero()``, even when the external
-input shapes are fixed.
-
-For writes such as ``selected[selected.shape[0] // 2:] = 0``, use ``pt2`` or
-``onnx-dynamo``. The legacy ONNX exporter can fail on a computed slice bound.
-When writing to a fixed-size selection, keep the source's broadcasting pattern
-consistent. A source that matches the selection at capture can fail at replay
-if it shrinks to a single row.
+Indexed assignments support variable-sized tensors and selections.
+For assignments with dynamically computed slice bounds, prefer
+``pt2`` or ``onnx-dynamo``.
 
 .. warning::
 
