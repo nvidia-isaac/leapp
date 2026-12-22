@@ -5,11 +5,13 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 import json
 import re
 
 import pytest
 import torch
+import leapp
 
 from leapp import Axis, Kind, TensorSemantics, regex_sub_patch, string
 from leapp.leapp_graph.custom_operator_registry.tokenizer_operator import (
@@ -480,6 +482,35 @@ def test_tokenizer_capture_ignores_plain_calls_and_restores_hooks(
     assert type(tokenizer).__call__ is original
 
 
+def test_worker_string_operations_reject_without_poisoning_capture(tmp_path):
+    leapp.start("threaded_strings", save_path=str(tmp_path))
+    try:
+        text, x = leapp.annotate.input_tensors(
+            "node", {"text": "Hello", "x": torch.ones(1)}
+        )
+        context = copy_context()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(lambda: "native".upper()).result() == "NATIVE"
+            recursive = []
+            recursive.append(recursive)
+            assert pool.submit("{}".format, recursive).result() == "[[...]]"
+            for operation in (
+                lambda: text.lower(),
+                lambda: "-".join(["prefix", text]),
+                lambda: json.dumps({"names": [text]}),
+                lambda: len(text),
+                lambda: text + "!",
+                lambda: context.run(text.lower),
+            ):
+                with pytest.raises(RuntimeError, match="same Python thread"):
+                    pool.submit(operation).result()
+                assert text.capture.error is None
+        assert text.lower().native == "hello"
+        leapp.annotate.output_tensors("node", {"result": x + 1})
+    finally:
+        leapp.stop()
+
+
 # Only code that runs during the call matters. Transformers 5 dropped
 # _switch_to_input_mode from the fast base but still calls a subclass's version;
 # decode is overridden but never runs while encoding.
@@ -533,7 +564,8 @@ def test_discovery_accepts_inherited_wrappers_and_rejects_python_overrides(
         tokenizer.model_max_length = 1  # HF warns about the two-token sequence.
         logging.getLogger("transformers").addHandler(handler)
         try:
-            with capture(text="hello world") as (region, inputs, _):
+            with capture(text="hello world") as (region, inputs, patcher):
+                patcher.torch.install()
                 encoded = tokenizer(inputs["text"], padding=True, return_tensors="pt")
                 assert observes(region, encoded["input_ids"])
         finally:
@@ -544,7 +576,8 @@ def test_discovery_accepts_inherited_wrappers_and_rejects_python_overrides(
         with pytest.raises(
             StringCaptureError, match=r"test_string_patching\..*explicit adapter"
         ):
-            with capture(text="hello world") as (region, inputs, _):
+            with capture(text="hello world") as (region, inputs, patcher):
+                patcher.torch.install()
                 tokenizer(inputs["text"], padding=True, return_tensors="pt")
     assert PreTrainedTokenizerFast.__call__ is original
     assert ApplicationTokenizer.__call__ is application_call

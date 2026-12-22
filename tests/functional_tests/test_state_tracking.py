@@ -705,6 +705,56 @@ class NestedBufferModel(nn.Module):
 class TestBufferTracking(LEAPPFunctionalTestBase):
     """Tests for annotate.module() auto-detection of stateful buffers."""
 
+    def test_module_state_validation_and_replay(self):
+        """Check cached ONNX transitions and sequential replay from a nonzero state."""
+
+        class Accumulator(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.register_buffer("h", torch.tensor([2.0]))
+
+            def forward(self, x):
+                self.h = self.h + x
+                return self.h * 2
+
+        model = Accumulator()
+        leapp.start(name=self.TEST_GRAPH_NAME, max_cached_io=3)
+        for value in (1.0, 3.0, 5.0, 7.0):
+            x = annotate.input_tensors("policy", {"obs": torch.tensor([value])})
+            annotate.module("policy", model, buffer_names=["h"])
+            annotate.output_tensors("policy", {"action": model(x)}, export_with="onnx")
+        leapp.stop()
+        leapp.compile_graph(visualize=False, validate=True, strict=True)
+
+        state, update = next(iter(annotate.nodes["policy"].state_feedback_pairs()))
+        self.assertEqual([v.item() for v in state.cached_values], [3.0, 6.0])
+        self.assertEqual([v.item() for v in update.cached_values], [6.0, 11.0])
+
+        manager = leapp.InferenceManager(
+            f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
+        )
+        for _ in range(2):
+            for value, expected in ((1.0, 6.0), (3.0, 12.0), (5.0, 22.0), (9.0, 40.0)):
+                outputs = manager.run_policy({"policy/obs": torch.tensor([value])})
+                self.assertEqual(outputs["policy/action"].item(), expected)
+            manager.reset()
+
+    def test_missing_module_state_sample(self):
+        """A skipped module annotation must not validate against invented zero state."""
+        model = PartialMutationModel().eval()
+        leapp.start(name=self.TEST_GRAPH_NAME, max_cached_io=2)
+        for step in range(2):
+            obs = annotate.input_tensors(
+                "policy", {"obs": torch.full((1, 4), float(step))}
+            )
+            if step == 0:
+                annotate.module("policy", model)
+            annotate.output_tensors("policy", {"action": model(obs)}, export_with="jit")
+        leapp.stop()
+        results = leapp.compile_graph(visualize=False, validate=True, strict=False)
+        self.assertIsInstance(results["policy"], ValueError)
+        self.assertRegex(str(results["policy"]), "policy.*running_mean.*sample 1")
+
     def test_single_buffer_gru(self):
         """GRU with 1 mutated buffer -> 1 feedback connection."""
         model = GRUModel()
@@ -777,20 +827,15 @@ class TestBufferTracking(LEAPPFunctionalTestBase):
         )
 
     def test_partial_mutation(self):
-        """3 buffers, 2 mutated -> 2 feedback, 1 regular input (const_mask)."""
-        model = PartialMutationModel()
-        model.eval()
-        obs = torch.randn(1, 4)
-
-        leapp.start(name=self.TEST_GRAPH_NAME)
-        obs_traced = annotate.input_tensors("policy", {"obs": obs})
-
-        annotate.module("policy", model)
-        action = model(obs_traced)
-
-        annotate.output_tensors("policy", {"action": action}, export_with="jit")
+        """Validate both changing buffers on re-entry while const_mask stays constant."""
+        model = PartialMutationModel().eval()
+        leapp.start(name=self.TEST_GRAPH_NAME, max_cached_io=2)
+        for value in (1.0, 3.0):
+            obs = annotate.input_tensors("policy", {"obs": torch.full((1, 4), value)})
+            annotate.module("policy", model)
+            annotate.output_tensors("policy", {"action": model(obs)}, export_with="jit")
         leapp.stop()
-        leapp.compile_graph(visualize=False)
+        leapp.compile_graph(visualize=False, validate=True, strict=True)
 
         # 1 dangling input (obs), 1 dangling output (action),
         # 2 feedback (running_mean, step_count)
