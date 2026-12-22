@@ -63,9 +63,9 @@ For an actual application, preserve its initial state, reset rules, and mutation
 
 ## Check cached validation against sequential replay
 
-Use `state_tensors()` and `update_state()` on every pass when you need a reference for each transition. The cache limit includes the first capture. Automatic module tracking can leave later cached state inputs and updates at zero, causing a validation failure even when sequential replay is correct.
+Repeat the state annotations on every pass. For automatic tracking, `annotate.module()` records the current values of the buffers identified as feedback during the first capture. `output_tensors()` records their updates. The cache limit includes the first capture.
 
-For example, with initial `h = 2`, update `h = h + x` and return `2 * h`. For inputs 1, 3 and 5, expect states 3, 6 and 11 and actions 6, 12 and 22. If validation computes 6 for the second action while the reference is 12, check whether validation supplied zero for the hidden input. Compare the log with the original state before and after each step. If a bundle was written, load it in a fresh manager, run the entire sequence without resetting between steps, then reset and repeat. Report any unresolved strict validation failure separately from replay results.
+For example, with initial `h = 2`, update `h = h + x` and return `2 * h`. For inputs 1, 3 and 5, expect state inputs 2, 3 and 6, updates 3, 6 and 11, and actions 6, 12 and 22. Each validation sample uses its recorded state input. To check feedback, load the bundle in a fresh manager, run the entire sequence without resetting between steps, then reset and repeat.
 
 ## Existing module state
 

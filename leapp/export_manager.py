@@ -479,6 +479,11 @@ class ExportManager:
             traced_tensors_node.set_semantics(
                 outputs=[*metadata.values(), *static_outputs_metadata.values()]
             )
+            # Record state updates before the regular outputs advance the cache.
+            for tracker in traced_tensors_node._buffer_trackers:
+                traced_tensors_node.reentry_validate_state_update(
+                    tracker.state_values()
+                )
             traced_tensors_node.reentry_validate_outputs(
                 flattened_tensors, flattened_static
             )
@@ -785,6 +790,17 @@ class ExportManager:
             msg = f"Error: module() called for node '{node_name}' but node not found. Call input_tensors() first to create the node."
             _get_logger().fatal(msg, error_type=Exception)
 
+        node = self.nodes[node_name]
+        if not node.is_tracing:
+            for tracker in node._buffer_trackers:
+                if tracker._model is model:
+                    node.reentry_validate_inputs(tracker.state_values())
+                    return
+            raise ValueError(
+                f"annotate.module() received a new module on re-entry of '{node_name}'. "
+                "Reuse the module instance from the first capture."
+            )
+
         from leapp.buffer_tracker import BufferTracker
 
         tracker = BufferTracker(model, node_name, self, buffer_names=buffer_names)
@@ -793,7 +809,7 @@ class ExportManager:
             self.buffer_trackers.append(tracker)
         tracker.inject()
 
-        node_trackers = self.nodes[node_name]._buffer_trackers
+        node_trackers = node._buffer_trackers
         node_trackers[:] = [item for item in node_trackers if item._model is not model]
         node_trackers.append(tracker)
 
