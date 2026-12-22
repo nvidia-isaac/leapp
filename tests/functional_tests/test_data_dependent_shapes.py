@@ -12,6 +12,7 @@ the export: a later input with a different count would fail. ``len()`` always
 returns a plain int in Python and cannot stay symbolic.
 """
 
+import onnxruntime as ort
 import torch
 
 import leapp
@@ -83,8 +84,12 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
         manager = InferenceManager(
             f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
         )
+        self._check_replay(manager, fn, (*samples, *fresh))
+        return manager
+
+    def _check_replay(self, manager, fn, values):
         device = manager.nodes["node"].device
-        for value in (*samples, *fresh):
+        for value in values:
             actual = torch.as_tensor(
                 manager.run_policy({"node/x": value.to(device)})["node/y"]
             )
@@ -118,13 +123,19 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
             return grid.sum(dim=0, keepdim=True)
 
         samples = [torch.tensor(v) for v in ([1.0, -1, 2, -2], [1.0, 3, 2, -2])]
-        fresh = [
-            torch.tensor(v)
-            for v in ([2.0, 4, 6, 8], [-1.0, -2, 5, -4], [-1.0, -2, -3, -4])
-        ]
+        fresh = [torch.tensor(v) for v in ([2.0, 4, 6, 8], [-1.0, -2, 5, -4])]
+        empty = torch.tensor([-1.0, -2, -3, -4])
         for backend in ("pt2", "onnx-dynamo", "onnx-torchscript"):
             with self.subTest(backend=backend):
-                self._export_and_check(assign, backend, samples, fresh)
+                manager = self._export_and_check(assign, backend, samples, fresh)
+                with self.subTest(positive_count=0):
+                    if (
+                        backend.startswith("onnx-")
+                        and manager.nodes["node"].device == "cuda"
+                        and ort.__version__ == "1.26.0"
+                    ):
+                        self.skipTest("ORT 1.26.0 CUDA ReduceSum rejects empty axes")
+                    self._check_replay(manager, assign, [empty])
 
     def test_assignment_to_open_ended_slice(self):
         """Export must keep the implicit stop when the selected count grows."""
