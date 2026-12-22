@@ -6,10 +6,17 @@
 """Deferred patches for Torch conversions and indexing during LEAPP tracing."""
 
 import functools
+import threading
+from contextlib import ExitStack
 
 from ..primitives.traced_int import find_recording_int, graph_sizes
 
 import torch
+from torch.overrides import (
+    TorchFunctionMode,
+    _get_current_function_mode,
+    _pop_mode_temporarily,
+)
 
 from leapp.utils.dtype import dtype_to_name
 
@@ -26,8 +33,6 @@ class TorchPatchBackend:
         (torch, "from_numpy"),
         (torch, "as_tensor"),
         (torch, "tensor"),
-        (torch.Tensor, "__setitem__"),
-        (torch.Tensor, "__getitem__"),
     ]
 
     # Called without a traced tensor, so ``__torch_function__`` never sees
@@ -46,24 +51,20 @@ class TorchPatchBackend:
 
     def __init__(self) -> None:
         self._patches = AttributePatchRegistry()
-        self._installed = False
+        self._indexing = None
 
     @property
     def installed(self) -> bool:
-        return self._installed
+        return self._indexing is not None
 
     def install(self) -> None:
-        if self._installed:
+        if self.installed:
+            self._check_indexing_thread()
             return
         try:
             for module, name in self._FUNCTIONS:
                 original = getattr(module, name)
-                if name == "__getitem__":
-                    patched = self._create_getitem_patch(original)
-                elif name == "__setitem__":
-                    patched = self._create_setitem_patch(original)
-                else:
-                    patched = self._create_patch(original)
+                patched = self._create_patch(original)
                 self._patches.install(module, name, original, patched)
             for name in self._SHAPE_FUNCTIONS + self._VARIABLE_NODE_SHAPE_FUNCTIONS:
                 original = getattr(torch, name)
@@ -71,26 +72,54 @@ class TorchPatchBackend:
                     original, name in self._VARIABLE_NODE_SHAPE_FUNCTIONS
                 )
                 self._patches.install(torch, name, original, patched)
+            self._jit_enabled = bool(torch.jit._state._enabled)
+            self._indexing = self._IndexingMode().__enter__()
             torch.jit._state.disable()
-        except Exception:
-            self._patches.restore()
+        except BaseException:
+            if self.installed:
+                self.uninstall()
+            else:
+                self._patches.restore()
             raise
-        self._installed = True
 
     def uninstall(self) -> None:
-        if not self._installed:
+        if not self.installed:
             return
-        self._patches.restore()
-        torch.jit._state.enable()
-        self._installed = False
+        self._check_indexing_thread()
+        try:
+            # Callers can enter their own observers after start(). Remove only
+            # ours, then restore every observer above it in its original order.
+            with ExitStack() as stack:
+                while _get_current_function_mode() is not self._indexing:
+                    stack.enter_context(_pop_mode_temporarily())
+                self._indexing.__exit__(None, None, None)
+        finally:
+            self._indexing = None
+            self._patches.restore()
+            if self._jit_enabled:
+                torch.jit._state.enable()
 
-    @staticmethod
-    def _create_getitem_patch(original_func):
-        """Retain observed basic-slice lineage, including inference tensors."""
+    def _check_indexing_thread(self):
+        if self._indexing.owner is not threading.current_thread():
+            raise RuntimeError(
+                "Torch indexing capture must run in the same Python thread "
+                "as TorchPatchBackend.install()."
+            )
 
-        @functools.wraps(original_func)
-        def patched(target, key):
-            result = original_func(target, key)
+    class _IndexingMode(TorchFunctionMode):
+        """Observe indexing without changing Tensor's CPython sequence slots."""
+
+        def __init__(self):
+            super().__init__()
+            self.owner = threading.current_thread()
+
+        def __torch_function__(self, function, types, args=(), kwargs=None):
+            result = function(*args, **(kwargs or {}))
+            if function is not torch.Tensor.__getitem__:
+                return result
+
+            # Remember basic slice views even when inference tensors lack a _base.
+            target, key = args
             if (
                 type(target) is torch.Tensor
                 and type(result) is torch.Tensor
@@ -119,31 +148,6 @@ class TorchPatchBackend:
                     # This is an observed basic view, never a pointer-based guess.
                     result._leapp_plain_view_parent = parent
             return result
-
-        return patched
-
-    @staticmethod
-    def _create_setitem_patch(original_func):
-        """Route active NumPy boolean indices through Torch assignment dispatch."""
-
-        @functools.wraps(original_func)
-        def patched(target, key, value):
-            # Datatype imports are deferred to avoid the initialization cycle.
-            from leapp.leapp_graph.datatypes import TracedData, TracedNpArray
-
-            def convert(item):
-                if (
-                    isinstance(item, TracedNpArray)
-                    and item.dtype.kind == "b"
-                    and item.is_tracing
-                    and not item.describes_replaced_graph()
-                ):
-                    return torch.from_numpy(item)
-                return item
-
-            return original_func(target, TracedData._map_structure(key, convert), value)
-
-        return patched
 
     @staticmethod
     def _create_patch(original_func):

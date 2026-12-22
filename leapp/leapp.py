@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import os
 import yaml
 
@@ -88,38 +89,37 @@ def start(
             error_type=ValueError,
         )
 
-    manager = _MANAGER
-    manager.set_graph_name(graph_name)
-    manager.set_save_path(os.path.join(save_path, name_dir, graph_name))
-    manager.ensure_save_path_exists()
-    manager.configure_logger(verbose=verbose)
+    already_enabled = ExportManager._set_capture_owner(True)
+    try:
+        manager = _MANAGER
+        manager.set_graph_name(graph_name)
+        manager.set_save_path(os.path.join(save_path, name_dir, graph_name))
+        manager.ensure_save_path_exists()
+        manager.configure_logger(verbose=verbose)
 
-    if ExportManager.is_interpret_graph_enabled():
-        _get_logger().warning(
-            "LEAPP graph interpretation is already enabled, "
-            "calling start() again will reset the graph"
-        )
-        _get_logger().warning("Resetting graph...")
+        if already_enabled:
+            _get_logger().warning(
+                "LEAPP graph interpretation is already enabled, "
+                "calling start() again will reset the graph"
+            )
+            _get_logger().warning("Resetting graph...")
 
-    if dry_run:
-        _get_logger().info("Starting dry run mode")
+        if dry_run:
+            _get_logger().info("Starting dry run mode")
 
-    if non_traced is None:
-        non_traced = []
-    manager.set_dry_run_and_non_traced(dry_run, non_traced)
-    manager.set_max_cached_io(max_cached_io)
-    manager.reset_nodes()
-    ExportManager.set_interpret_graph(True)
+        if non_traced is None:
+            non_traced = []
+        manager.set_dry_run_and_non_traced(dry_run, non_traced)
+        manager.set_max_cached_io(max_cached_io)
+        manager.reset_nodes()
 
-    # Apply patches for functions that bypass normal traced-type dispatch.
-    if global_patching:
-        try:
+        if global_patching:
             manager.patcher.install(
                 patching=patching, warp_source_recovery=warp_source_recovery
             )
-        except Exception:
-            ExportManager.set_interpret_graph(False)
-            raise
+    except BaseException:
+        ExportManager.set_interpret_graph(already_enabled)
+        raise
 
 
 def stop():
@@ -132,11 +132,11 @@ def stop():
             error_type=Exception,
         )
 
-    ExportManager.set_interpret_graph(False)
-    manager.release_buffer_trackers()
-
-    # Remove patches to restore original function behavior.
-    manager.patcher.uninstall()
+    # Keep ownership until all session hooks have been removed.
+    with ExitStack() as cleanup:
+        cleanup.callback(ExportManager.set_interpret_graph, False)
+        cleanup.callback(manager.patcher.uninstall)
+        manager.release_buffer_trackers()
 
 
 def compile_graph(
