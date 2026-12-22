@@ -67,6 +67,13 @@ def _boolean_mask(x):
     return selected.reshape(1, selected.shape[0]).sum(dim=-1, keepdim=True)
 
 
+def _item_values(x):
+    # An integer count bounds a slice and a float total scales it.
+    count = (x > 0).sum().item()
+    total = x.sum().item()
+    return (x[:, :count] * (total / 2)).sum(dim=1, keepdim=True)
+
+
 def _shape_tensor(x):
     idx = torch.nonzero(x > 0)
     count = torch.tensor(idx.shape)[0:1].to(x.dtype)
@@ -119,6 +126,16 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
 
     def test_tensor_built_from_shape(self):
         self._export_and_check(_shape_tensor)
+
+    def test_item_values_replay_from_saved_bundle(self):
+        """Integer and float ``.item()`` results stay runtime values after export.
+
+        Unit tests replay the FX graph only; this covers the saved PT2 and
+        modern ONNX models, whose exporters turn ``item`` into runtime scalars.
+        """
+        for backend in ("pt2", "onnx-dynamo"):
+            with self.subTest(backend=backend):
+                self._export_and_check(_item_values, backend)
 
     def test_strided_assignment_to_copied_data_dependent_tensor(self):
         """Re-entry and saved artifacts retain shapes of copied selections.

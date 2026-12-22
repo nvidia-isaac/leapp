@@ -7,7 +7,7 @@
 
 This module provides:
 - TracedData base class and its implementations (TracedTensor, TracedNpArray,
-  TracedInt)
+  TracedInt, TracedFloat)
 - Type registry for mapping base types to traced types
 - NumPy-to-PyTorch compatibility utilities
 """
@@ -22,7 +22,7 @@ from leapp.utils.logging import _get_logger
 from .traced_data import TracedData
 from .torch.traced_tensor import TracedTensor
 from .numpy.traced_np_array import TracedNpArray
-from .primitives import TracedInt
+from .primitives import TracedFloat, TracedInt, TracedScalar
 from .proxy import (
     bind_proxy,
     layout_key,
@@ -217,6 +217,8 @@ __all__ = [
     "TracedNpArray",
     "TracedWpArray",
     "TracedInt",
+    "TracedFloat",
+    "TracedScalar",
     "WarpPatchBackend",
     # Proxy binding / alias classification
     "bind_proxy",

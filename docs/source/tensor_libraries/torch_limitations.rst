@@ -53,13 +53,40 @@ becomes the caller's problem rather than the graph's.
 Extracting Python values
 ========================
 
-``.item()``, ``.tolist()``, ``float()``, and ``int()`` return ordinary Python
-values captured at trace time. They leave the graph, and anything computed
-from them afterwards is frozen at its traced value.
+``.item()`` on an integer or floating tensor returns a traced number that
+reads the tensor at run time. Arithmetic with ``+``, ``-``, ``*`` and ``/``,
+integer ``//`` and ``%``, slicing with the result, and passing it to a torch
+operation keep that dependency:
 
-Torch tensor scalar extraction does not reliably warn. A scalar pulled out
-mid-node and multiplied back in can become a captured constant, so treat
-scalar extraction as a deliberate trace break.
+.. code-block:: python
+
+   count = (x > 0).sum().item()
+   total = x.sum().item()
+   y = x[:count] * (total / 2)
+
+The ``pt2``, ``onnx-dynamo`` and ``jit-script`` backends export it as a runtime
+value. ``onnx-torchscript`` and ``jit-trace`` store the captured value, which
+validation detects only when the cached samples differ.
+
+The exported graph still holds one computation, so the following uses fix the
+value captured at trace time:
+
+* Python decisions and conversions: ``if total > 0``, ``int(total)``,
+  ``float(total)`` and ``abs(total)``. LEAPP warns for these.
+* Float ``//`` and ``%``, such as ``total // 2``. LEAPP warns; write
+  ``torch.floor(...)`` on a tensor instead.
+* ``**``, ``divmod()``, ``round()``, ``range(count)`` and ``math`` functions.
+  These can fix the value without a warning.
+* A constant on the left of a traced integer, as in ``0.5 * count``, or a NumPy
+  scalar operand, as in ``count * np.float64(0.5)``. Write ``count * 0.5``.
+* A plain tensor combined with the number, as in ``table * total`` where
+  ``table`` is not traced. Register ``table`` with
+  ``annotate.register_buffer()`` first.
+* ``.item()`` on a boolean tensor, ``.tolist()``, ``float(tensor)`` and
+  ``int(tensor)``, which return ordinary Python values.
+
+Capture computes the number with Python's 64-bit floats. An exporter may
+compute it in the tensor's dtype instead, so results can differ slightly.
 
 For variable inputs, use ``shape``, ``size()`` and ``numel()`` in supported size
 calculations. Python conversions or control flow can still fix the result to
