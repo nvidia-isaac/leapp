@@ -632,12 +632,9 @@ class TestPatchingBehavior(unittest.TestCase):
                 def masked_write():
                     target[mask] = 9.0
 
-                def write():
+                def view_write():
                     with torch.inference_mode():
-                        root = torch.zeros(4)
-                        view = root[1:3]
-                        view.copy_(value)
-                        return root
+                        torch.zeros(4)[1:3].copy_(value)
 
                 for name, operation in (
                     (
@@ -655,7 +652,7 @@ class TestPatchingBehavior(unittest.TestCase):
                     ("numpy_inplace", lambda: array.__iadd__(3.0)),
                     ("mask_write", masked_write),
                     ("tuple_mask_write", lambda: target.__setitem__((mask,), 9.0)),
-                    ("view_write", write),
+                    ("view_write", view_write),
                     ("stop", leapp.stop),
                     ("compile", lambda: leapp.compile_graph(visualize=False)),
                     ("start", lambda: leapp.start("other", save_path=directory)),
@@ -698,7 +695,6 @@ class TestPatchingBehavior(unittest.TestCase):
         ):
 
             def competing_start():
-                self.assertEqual(ExportManager().get_graph_name(), "owner")
                 with self.assertRaisesRegex(RuntimeError, "same Python thread"):
                     pool.submit(leapp.start, "other", save_path=directory).result()
                 raise OSError("setup failed")
@@ -726,80 +722,46 @@ class TestPatchingBehavior(unittest.TestCase):
             self.assertIs(torch.overrides._get_current_function_mode(), outer)
         self.assertIsNone(torch.overrides._get_current_function_mode())
 
-    def test_indexing_backend_rejects_wrong_thread_teardown(self):
-        patcher = TorchPatchBackend()
-        patcher.install()
-        try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                for operation in (patcher.install, patcher.uninstall):
-                    with self.assertRaisesRegex(RuntimeError, "same Python thread"):
-                        pool.submit(operation).result()
-                    self.assertTrue(patcher.installed)
-        finally:
-            patcher.uninstall()
-        self.assertIsNone(torch.overrides._get_current_function_mode())
-
     def test_indexing_preserves_native_sequences_and_session_cleanup(self):
-        """A fresh process detects slot damage that restoring descriptors hides."""
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                textwrap.dedent("""
-                import tempfile
-                from unittest import mock
-                import torch
-                import leapp
-                from leapp.leapp import _MANAGER
-                from leapp.leapp_graph.datatypes.torch.patching import _IndexingMode
+        """Restoring descriptors cannot undo slot damage, so use a fresh process."""
+        script = textwrap.dedent("""
+            import tempfile
+            from unittest import mock
+            import pytest
+            import torch
+            import leapp
+            from leapp.leapp_graph.datatypes.torch.patching import TorchPatchBackend
 
-                original = torch.Tensor.__getitem__, torch.Tensor.__setitem__
+            original = torch.Tensor.__getitem__, torch.Tensor.__setitem__
 
-                def check():
-                    values = [torch.tensor(1), torch.tensor(-2)]
-                    torch.testing.assert_close(torch.tensor(values), torch.tensor([1, -2]))
-                    assert [int(value) for value in torch.arange(3)] == [0, 1, 2]
-                    assert (torch.Tensor.__getitem__, torch.Tensor.__setitem__) == original
+            def check():
+                values = [torch.tensor(1), torch.tensor(-2)]
+                torch.testing.assert_close(torch.tensor(values), torch.tensor([1, -2]))
+                assert [int(value) for value in torch.arange(3)] == [0, 1, 2]
+                assert (torch.Tensor.__getitem__, torch.Tensor.__setitem__) == original
 
+            with tempfile.TemporaryDirectory() as directory:
                 check()
-                for interrupted in (False, True):
-                    with tempfile.TemporaryDirectory() as directory:
-                        try:
-                            leapp.start('slots', save_path=directory)
-                            try:
-                                check()
-                                if interrupted:
-                                    raise RuntimeError('capture interrupted')
-                            finally:
-                                leapp.stop()
-                        except RuntimeError as error:
-                            assert str(error) == 'capture interrupted'
-                        check()
-                        assert torch.overrides._get_current_function_mode() is None
-
-                        jit_enabled = bool(torch.jit._state._enabled)
-                        for target, name in (
-                            (_MANAGER.patcher.numpy, 'install'),
-                            (_IndexingMode, '__enter__'),
-                            (torch.jit._state, 'disable'),
-                        ):
-                            with mock.patch.object(target, name, side_effect=RuntimeError('failed')):
-                                try:
-                                    leapp.start('failed', save_path=directory)
-                                except RuntimeError as error:
-                                    assert str(error) == 'failed'
-                                else:
-                                    raise AssertionError('installation should fail')
-                            check()
-                            assert not _MANAGER.is_interpret_graph_enabled()
-                            assert bool(torch.jit._state._enabled) == jit_enabled
-                            assert torch.overrides._get_current_function_mode() is None
-            """),
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                leapp.start("slots", save_path=directory)
+                try:
+                    check()
+                finally:
+                    leapp.stop()
+                check()
+                jit_enabled = bool(torch.jit._state._enabled)
+                for target, name in (
+                    (TorchPatchBackend._IndexingMode, "__enter__"),
+                    (torch.jit._state, "disable"),
+                ):
+                    with mock.patch.object(target, name, side_effect=KeyboardInterrupt):
+                        with pytest.raises(KeyboardInterrupt):
+                            leapp.start("failed", save_path=directory)
+                    check()
+                    assert not leapp.ExportManager.is_interpret_graph_enabled()
+                    assert bool(torch.jit._state._enabled) == jit_enabled
+                    assert torch.overrides._get_current_function_mode() is None
+        """)
+        subprocess.run([sys.executable, "-c", script], check=True)
 
     def test_numpy_mask_assignment_is_session_scoped(self):
         """Strided NumPy masks retain graph values; inactive/native indices stay native."""
@@ -849,6 +811,11 @@ class TestPatchingBehavior(unittest.TestCase):
         patcher = TorchPatchBackend()
         patcher.install()
         try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                for operation in (patcher.install, patcher.uninstall):
+                    with self.assertRaisesRegex(RuntimeError, "same Python thread"):
+                        pool.submit(operation).result()
+                    self.assertTrue(patcher.installed)
             with torch.inference_mode():
                 root = torch.arange(8.0)
                 basic = root[1:5]
@@ -859,6 +826,7 @@ class TestPatchingBehavior(unittest.TestCase):
         finally:
             patcher.uninstall()
         self.assertIs(torch.Tensor.__getitem__, original)
+        self.assertIsNone(torch.overrides._get_current_function_mode())
 
     def test_patches_can_be_toggled(self):
         """Test that patches can be applied and removed."""

@@ -89,8 +89,7 @@ def start(
             error_type=ValueError,
         )
 
-    already_enabled = ExportManager.is_interpret_graph_enabled()
-    ExportManager.set_interpret_graph(True)
+    already_enabled = ExportManager._set_capture_owner(True)
     try:
         manager = _MANAGER
         manager.set_graph_name(graph_name)

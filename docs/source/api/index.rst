@@ -128,11 +128,6 @@ installed.
    previously captured ``from scipy.ndimage import gaussian_filter`` alias.
    Installed patches are process-global and can affect other threads.
 
-Capture must stay in one Python thread. Call ``start()``, annotations, traced
-computation, and ``stop()`` in that thread. A complete session may run in a
-worker thread. If LEAPP detects cross-thread capture, it raises
-``RuntimeError``. Call ``stop()`` in the original thread to restore the hooks.
-
 See :doc:`../guides/patching` for a walkthrough of choosing and registering a
 replacement in an existing workflow.
 
@@ -158,6 +153,10 @@ Behavior
 Notes
 ~~~~~
 
+* Run ``start()``, annotations, traced computation, and ``stop()`` in the same
+  Python thread. A worker can run a complete session. If LEAPP detects
+  cross-thread capture, it raises ``RuntimeError``. Call ``stop()`` in the
+  original thread to restore the hooks.
 * Must be called before annotated functions are invoked and before
   ``annotate.input_tensors()`` begins tracing.
 * All traced nodes and outputs are saved under

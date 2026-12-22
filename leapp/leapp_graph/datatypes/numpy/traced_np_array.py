@@ -416,9 +416,8 @@ class TracedNpArray(TracedData, np.ndarray, metaclass=_TracedNpArrayMeta):
                 return item
             # Check ownership before PyTorch can consume the raw array and
             # silently mutate the destination using the capture-time mask.
-            active = item.validate_status()
             if (
-                active
+                item.is_tracing
                 and func is torch.Tensor.__setitem__
                 and item.dtype.kind == "b"
                 and not item.describes_replaced_graph()

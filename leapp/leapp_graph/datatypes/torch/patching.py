@@ -26,20 +26,6 @@ from leapp.utils.shape_contracts import has_variable_inputs
 from leapp.utils.shape_values import suppress_dynamic_shape_tracing, trace_factory
 
 
-class _IndexingMode(TorchFunctionMode):
-    """Observe indexing without changing Tensor's CPython sequence slots."""
-
-    def __init__(self, getitem):
-        super().__init__()
-        self.owner = threading.current_thread()
-        self.getitem = getitem
-
-    def __torch_function__(self, function, types, args=(), kwargs=None):
-        if function is torch.Tensor.__getitem__:
-            function = self.getitem
-        return function(*args, **(kwargs or {}))
-
-
 class TorchPatchBackend:
     """Apply and restore Torch boundary patches for a tracing session."""
 
@@ -86,12 +72,8 @@ class TorchPatchBackend:
                     original, name in self._VARIABLE_NODE_SHAPE_FUNCTIONS
                 )
                 self._patches.install(torch, name, original, patched)
-            indexing = _IndexingMode(
-                self._create_getitem_patch(torch.Tensor.__getitem__)
-            )
             self._jit_enabled = bool(torch.jit._state._enabled)
-            indexing.__enter__()
-            self._indexing = indexing
+            self._indexing = self._IndexingMode().__enter__()
             torch.jit._state.disable()
         except BaseException:
             if self.installed:
@@ -124,13 +106,20 @@ class TorchPatchBackend:
                 "as TorchPatchBackend.install()."
             )
 
-    @staticmethod
-    def _create_getitem_patch(original_func):
-        """Retain observed basic-slice lineage, including inference tensors."""
+    class _IndexingMode(TorchFunctionMode):
+        """Observe indexing without changing Tensor's CPython sequence slots."""
 
-        @functools.wraps(original_func)
-        def patched(target, key):
-            result = original_func(target, key)
+        def __init__(self):
+            super().__init__()
+            self.owner = threading.current_thread()
+
+        def __torch_function__(self, function, types, args=(), kwargs=None):
+            result = function(*args, **(kwargs or {}))
+            if function is not torch.Tensor.__getitem__:
+                return result
+
+            # Remember basic slice views even when inference tensors lack a _base.
+            target, key = args
             if (
                 type(target) is torch.Tensor
                 and type(result) is torch.Tensor
@@ -159,8 +148,6 @@ class TorchPatchBackend:
                     # This is an observed basic view, never a pointer-based guess.
                     result._leapp_plain_view_parent = parent
             return result
-
-        return patched
 
     @staticmethod
     def _create_patch(original_func):

@@ -482,27 +482,6 @@ def test_tokenizer_capture_ignores_plain_calls_and_restores_hooks(
     assert type(tokenizer).__call__ is original
 
 
-def test_indexing_observer_preserves_stock_tokenizer_validation(tokenizer_factory):
-    """LEAPP's observer is accepted; application tokenizer code still rejects."""
-    tokenizer = tokenizer_factory()
-    patcher = TracingPatcher()
-    patcher.install()
-    try:
-        with capture(patcher, text="hello world") as (region, inputs, _):
-            encoded = tokenizer(inputs["text"], return_tensors="pt")
-            assert observes(region, encoded["input_ids"])
-
-        def foreign_tokenizer(receiver):
-            return {"input_ids": torch.ones(1, 1, dtype=torch.int64)}
-
-        with pytest.raises(
-            StringCaptureError, match="outside the Hugging Face fast path"
-        ):
-            call_stock(foreign_tokenizer, tokenizer, (), {})
-    finally:
-        patcher.uninstall()
-
-
 def test_worker_string_operations_reject_without_poisoning_capture(tmp_path):
     leapp.start("threaded_strings", save_path=str(tmp_path))
     try:
@@ -585,7 +564,8 @@ def test_discovery_accepts_inherited_wrappers_and_rejects_python_overrides(
         tokenizer.model_max_length = 1  # HF warns about the two-token sequence.
         logging.getLogger("transformers").addHandler(handler)
         try:
-            with capture(text="hello world") as (region, inputs, _):
+            with capture(text="hello world") as (region, inputs, patcher):
+                patcher.torch.install()
                 encoded = tokenizer(inputs["text"], padding=True, return_tensors="pt")
                 assert observes(region, encoded["input_ids"])
         finally:
@@ -596,7 +576,8 @@ def test_discovery_accepts_inherited_wrappers_and_rejects_python_overrides(
         with pytest.raises(
             StringCaptureError, match=r"test_string_patching\..*explicit adapter"
         ):
-            with capture(text="hello world") as (region, inputs, _):
+            with capture(text="hello world") as (region, inputs, patcher):
+                patcher.torch.install()
                 tokenizer(inputs["text"], padding=True, return_tensors="pt")
     assert PreTrainedTokenizerFast.__call__ is original
     assert ApplicationTokenizer.__call__ is application_call

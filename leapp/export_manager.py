@@ -182,10 +182,15 @@ class ExportManager:
 
     @classmethod
     def set_interpret_graph(cls, is_enabled: bool):
-        # Only the check and claim need to be atomic. Capture never holds the lock.
+        cls._set_capture_owner(is_enabled)
+
+    @classmethod
+    def _set_capture_owner(cls, is_enabled: bool) -> bool:
+        """Change ownership atomically and return whether capture was active."""
         with cls._ownership_lock:
-            cls.check_capture_thread()
+            was_enabled = cls.is_interpret_graph_enabled()
             cls._capture_thread = threading.current_thread() if is_enabled else None
+            return was_enabled
 
     @classmethod
     def _on_other_thread(cls):
