@@ -5,7 +5,7 @@ with ONNX, TorchScript and PT2 (NativeRT) backends on CPU or CUDA 13 GPUs,
 including Jetson with JetPack 7.
 
 - **Install:** `pip install leapp-rt`, `cargo add leapp-rt`, conda-forge
-  `leapp-rt` / `libleapp-rt`, or the Bazel Central Registry module `leapp_rt`.
+  `leapp-rt` / `libleapp-rt`, or the `leapp_rt` Bazel release archive.
   See [Installation](../../docs/source/runtime/installation.rst).
 - **Build from source:** see [Manual Build](../../docs/source/runtime/manual_build.rst)
   for the toolchain, SDKs, backend plugins and installation checks.

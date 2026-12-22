@@ -9,8 +9,8 @@ Opening a ``Bundle`` does not load models for execution or initialize inference
 backends. A :doc:`Session <session_functions>` performs that work when opened.
 Bundle inspection can be used on its own, without creating a session.
 
-Opening validates graph ports and connections, artifact paths, and initial
-values. For bundles containing only self-contained TensorRT plans with a
+Opening validates graph connections, artifact paths, and initial values.
+For bundles containing only self-contained TensorRT plans with a
 declared SHA-256 digest on every plan, checksum verification happens when
 opening a session. Inspecting such a bundle can succeed even if a plan is
 corrupt. The supported plan parameters are ``backend``, ``model_path``,

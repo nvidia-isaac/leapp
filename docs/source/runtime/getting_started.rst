@@ -244,7 +244,7 @@ See :doc:`installation` for installing each interface and its dependencies.
 
 .. _runtime-optimize-sample:
 
-Try Optimizing The Sample!
+Try optimizing the sample!
 --------------------------
 
 The same ``control.onnx`` can run on an NVIDIA GPU with ONNX Runtime's CUDA

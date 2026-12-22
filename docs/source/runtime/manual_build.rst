@@ -116,7 +116,9 @@ Check the installation
 ----------------------
 
 Generate test bundles once. This needs PyTorch and ``onnx``, but not the
-runtime. Use the same PyTorch release as LibTorch for PT2 bundles:
+runtime. Use the same PyTorch release as LibTorch for PT2 bundles. Generate
+PT2 fixtures with CUDA-enabled PyTorch and a visible GPU if you plan to run the
+NativeRT CUDA check. A CPU-only generator skips its ``weighted_cuda.yaml``.
 
 .. code-block:: bash
 
@@ -135,6 +137,16 @@ or ``ORT_DYLIB_PATH``. The ``--cuda`` checks need CuPy.
      --engine native --cuda --without-triton --installed-only
    python tests/deployment/check_onnx_tensorrt.py --fixtures target/triton-fixtures \
      --cache target/trt-cache --engine native
+
+To check a serialized TensorRT engine directly, generate plans on the target
+GPU with a compatible ``trtexec`` on ``PATH``. Run the direct backend check
+with the TensorRT plugin installed. Set ``LEAPP_TENSORRT_FIXTURES`` if the
+plans are outside ``target/tensorrt-fixtures``.
+
+.. code-block:: bash
+
+   python tests/generators/generate_tensorrt_models.py --output target/tensorrt-fixtures
+   python tests/deployment/check_installation.py --backend tensorrt --engine native --cuda --installed-only
 
 ``LEAPP_TRITON_FIXTURES``, ``LEAPP_TORCHSCRIPT_FIXTURES``, and
 ``LEAPP_PT2_FIXTURES`` override the bundle directories. A system
@@ -196,8 +208,11 @@ Troubleshooting
    A CPU-only ONNX Runtime was loaded for a CUDA session.
 
 ``port ... must be on the execution device for direct input binding``
-   Native CUDA sessions need device inputs: CuPy, PyTorch CUDA tensors, or
-   DLPack tensors in CUDA memory.
+   Use a CuPy or PyTorch CUDA tensor on the execution device for direct
+   binding. Some prepared operations can stage CPU inputs internally. Native
+   CUDA sessions require caller-supplied output buffers on the execution GPU.
+   To receive an allocated CPU output, set ``output_device="cpu"`` and omit
+   the caller buffer for that port.
 
 ``PyTorch source ... does not match LibTorch``
    ``PYTORCH_SOURCE`` and ``TORCH_ROOT`` are different releases.
