@@ -124,7 +124,7 @@ TensorRT engine plugin
 
 The :ref:`TensorRT engine <runtime-native-tensorrt>` plugin builds with CMake.
 For Jetson, choose the SDK listed in the
-`NVIDIA JetPack migration guide <https://docs.nvidia.com/deeplearning/tensorrt/11.5.0/api/migration/tensorrt-10x-to-11x-jetson.html>`_.
+`NVIDIA JetPack migration guide <https://docs.nvidia.com/deeplearning/tensorrt/latest/api/migration/tensorrt-10x-to-11x-jetson.html>`_.
 Set ``CUDAToolkit_ROOT`` if the CUDA Toolkit is in a nonstandard location:
 
 .. code-block:: bash
