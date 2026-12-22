@@ -61,6 +61,12 @@ for episode in range(2):
 
 For an actual application, preserve its initial state, reset rules, and mutation semantics. Clone inputs or use separate model instances when baseline and traced execution could mutate shared data. Do not reset every trace iteration if deployment carries state between ticks. Compare first-tick and later-tick behavior on fresh sequences.
 
+## Check cached validation against sequential replay
+
+Use `state_tensors()` and `update_state()` on every pass when you need a reference for each transition. The cache limit includes the first capture. Automatic module tracking can leave later cached state inputs and updates at zero, causing a validation failure even when sequential replay is correct.
+
+For example, with initial `h = 2`, update `h = h + x` and return `2 * h`. For inputs 1, 3 and 5, expect states 3, 6 and 11 and actions 6, 12 and 22. If validation computes 6 for the second action while the reference is 12, check whether validation supplied zero for the hidden input. Compare the log with the original state before and after each step. If a bundle was written, load it in a fresh manager, run the entire sequence without resetting between steps, then reset and repeat. Report any unresolved strict validation failure separately from replay results.
+
 ## Existing module state
 
 After opening a node, register the module before executing it:
@@ -69,6 +75,6 @@ After opening a node, register the module before executing it:
 annotate.module("pipeline", model, buffer_names=["h_state", "encoder.running_mean"])
 ```
 
-Replace the example names with real registered buffers; omit `buffer_names` to track all. Reassigned buffers become feedback; read-only buffers are constants. Plain attributes and in-place updates such as `self.h.copy_(next_h)` are not captured as automatic state updates. Use explicit state annotations where appropriate rather than rewriting the model or assuming a pure function patch captures mutation.
+Replace the example names with real registered buffers; omit `buffer_names` to track all. Check state names across all tracked modules in a node. Dots become underscores, so `a.b` and `a_b` can share a state. Use distinct explicit state names if they collide. Reassigned buffers become feedback. Read-only buffers are constants. Plain attributes and in-place updates such as `self.h.copy_(next_h)` are not captured as automatic state updates. Use explicit state annotations where appropriate rather than rewriting the model or assuming a pure function patch captures mutation.
 
 Explicit state/module feedback can be declared in one trace. **Inferred cross-node feedback** needs at least two graph iterations in the same session. Validate `pipeline.feedback_flow` and `pipeline.initial_values`; carry the referenced safetensors file with the bundle. Use `manager.feedback_inputs` and `set_input_value(node, port, value)` to inspect/seed feedback. A fresh manager is the portable episode-reset recipe. `manager.reset()` replaces stored I/O with zero-filled buffers and reseeds feedback from `initial_values`, preserving model constants and caller-owned tensors; it does not reset private state inside model objects.
