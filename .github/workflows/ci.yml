@@ -47,6 +47,10 @@ jobs:
               - '.github/scripts/install-runtime-tool.sh'
               - '.github/workflows/ci.yml'
               - '.github/workflows/runtime-release.yml'
+              - '.github/workflows/release-draft.yml'
+              - '.github/workflows/runtime-build.yml'
+              - '.github/workflows/release-rehearsal.yml'
+              - '.github/scripts/runtime-release-tag.sh'
               - 'LICENSE'
 
   runtime-bazel:
