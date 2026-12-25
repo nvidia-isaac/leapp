@@ -84,6 +84,21 @@ def test_custom_backend_and_unresolved_input(bundle_path):
     assert bundle.pipeline_inputs() == {"absent/port": None}
 
 
+def test_optional_executorch_plugin(bundle_path, monkeypatch):
+    """Inspect an opaque PTE and require its plugin only at execution time."""
+    monkeypatch.setenv("LEAPP_NATIVE_BACKENDS", str(bundle_path.parent))
+    bundle_path.write_text(
+        YAML.replace("backend: jit", "backend: executorch").replace(
+            "backend: pt2", "backend: pte"
+        )
+    )
+    bundle = lrt.Bundle.open(bundle_path)
+    assert bundle.model_parameters("z_observation")["backend"] == "executorch"
+    with pytest.raises(lrt.RuntimeError, match="libleapp_executorch_backend.so") as exc:
+        lrt.Session.open(bundle, lrt.SessionOptions(engine="native"))
+    assert exc.value.code == lrt.ErrorCode.UNSUPPORTED
+
+
 def test_lossless_metadata(bundle_path):
     bundle_path.write_text(
         YAML

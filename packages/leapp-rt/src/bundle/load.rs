@@ -133,6 +133,7 @@ pub(crate) fn backend_name(name: &str) -> &str {
         "onnx" | "onnx-dynamo" | "onnx-torchscript" => "onnx",
         "jit" | "jit-script" | "jit-trace" => "jit",
         "pt2" | "exported-program" => "pt2",
+        "pte" | "executorch" => "pte",
         "trt" | "tensorrt" => "trt",
         other => other,
     }
@@ -150,10 +151,7 @@ impl NodeParameters {
         let Some(expected) = &self.sha256sum else {
             return Ok(());
         };
-        let mut artifact = fs::File::open(&self.model_path)?;
-        let mut hash = Sha256::new();
-        io::copy(&mut artifact, &mut hash)?;
-        check_sha256(hash, expected)
+        verify_file_sha256(&self.model_path, expected)
     }
 }
 
@@ -167,6 +165,13 @@ impl Checksum<'_> {
             )
         })
     }
+}
+
+pub(crate) fn verify_file_sha256(path: &Path, expected: &str) -> Result<()> {
+    let mut artifact = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    io::copy(&mut artifact, &mut hash)?;
+    check_sha256(hash, expected)
 }
 
 fn verify_checksums(checks: &[Checksum<'_>]) -> Result<()> {

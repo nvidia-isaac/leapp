@@ -271,6 +271,8 @@ fn preserves_supported_backend_aliases_in_parameters() {
         "jit-trace",
         "pt2",
         "exported-program",
+        "pte",
+        "executorch",
         "trt",
         "tensorrt",
     ] {

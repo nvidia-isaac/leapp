@@ -52,6 +52,8 @@ BACKENDS = {
     "jit-trace": "torchscript",
     "pt2": "nativert",
     "exported-program": "nativert",
+    "pte": "executorch",
+    "executorch": "executorch",
     "trt": "tensorrt",
     "tensorrt": "tensorrt",
 }

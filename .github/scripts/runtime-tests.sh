@@ -186,11 +186,12 @@ done
 
 if [[ $mode == torchscript ]]; then
   # Python binding tests skip optional cases when PyTorch, CuPy, or a fixture
-  # variable is missing. All are installed here, so only hardware skips remain.
+  # variable is missing. This SDK job builds TorchScript and PT2, so leave
+  # the separately generated ExecuTorch fixtures out of its test selection.
   for engine in triton native; do
     log=$PWD/$work/pytest-$engine.log
     LEAPP_TEST_ENGINE=$engine "$work/sdk/bin/python" -m pytest -p no:cacheprovider -rs \
-      bindings/python/tests 2>&1 | tee "$log"
+      bindings/python/tests -k "not test_executorch_" 2>&1 | tee "$log"
     if grep '^SKIPPED' "$log" | grep -v 'requires two CUDA devices'; then
       echo "Python binding tests skipped cases that CI enables" >&2
       exit 1

@@ -62,6 +62,7 @@ class BackendBuildTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         for variable in (
+            "EXECUTORCH_ROOT",
             "PYTORCH_SOURCE",
             "NATIVERT_LIBRARY",
             "CUDAToolkit_ROOT",
@@ -74,8 +75,12 @@ class BackendBuildTests(unittest.TestCase):
         sys.platform == "linux" and shutil.which("cmake") and shutil.which("c++"),
         "requires Linux, CMake 3.24+, and a C++ compiler",
     )
-    def test_cli_builds_and_installs_both_backends_with_spaces_in_paths(self):
-        environment = {**os.environ, "PYTORCH_SOURCE": str(self.pytorch)}
+    def test_cli_builds_and_installs_backends_with_spaces_in_paths(self):
+        environment = {
+            **os.environ,
+            "PYTORCH_SOURCE": str(self.pytorch),
+            "EXECUTORCH_ROOT": str(self.root),
+        }
         result = subprocess.run(
             [
                 sys.executable,
@@ -87,8 +92,7 @@ class BackendBuildTests(unittest.TestCase):
                 "--install-prefix",
                 str(self.prefix),
                 "--backends",
-                "torchscript",
-                "nativert",
+                *builder.LIBRARIES,
                 "--jobs",
                 "1",
             ],
@@ -196,6 +200,33 @@ class BackendBuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Cargo is required"):
                     builder.build_backends(["nativert"], self.source)
                 run.assert_not_called()
+
+    def test_executorch_only_requires_its_own_sdk(self):
+        os.environ.pop("TORCH_ROOT")
+        with patch.object(builder.shutil, "which", side_effect={"cmake": "cmake"}.get):
+            with self.assertRaisesRegex(RuntimeError, "EXECUTORCH_ROOT"):
+                builder.build_backends(["executorch"], self.source)
+            os.environ["EXECUTORCH_ROOT"] = str(self.root)
+            with self.assertRaisesRegex(ValueError, "requires --backends executorch"):
+                builder.build_backends(
+                    ["torchscript"], self.source, executorch_cuda=True
+                )
+            os.environ["CUDA_ROOT"] = str(self.root)
+            for enabled in (False, True):
+                with patch.object(builder, "cmake_build") as build:
+                    with self.assertRaisesRegex(RuntimeError, "did not install"):
+                        builder.build_backends(
+                            ["executorch"], self.source, executorch_cuda=enabled
+                        )
+                    options = [f"-DEXECUTORCH_ROOT={self.root}"]
+                    if enabled:
+                        options.extend(
+                            [
+                                "-DLEAPP_EXECUTORCH_CUDA=ON",
+                                f"-DCUDAToolkit_ROOT={self.root}",
+                            ]
+                        )
+                    self.assertEqual(build.call_args.args[3], options)
 
     def test_torchscript_does_not_require_pytorch_sources(self):
         def install(source, build, prefix, options, jobs):
