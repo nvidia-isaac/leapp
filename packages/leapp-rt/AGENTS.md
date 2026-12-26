@@ -746,6 +746,24 @@ python tests/deployment/check_onnx_tensorrt.py --archive-root "$sdk" \
   --fixtures target/triton-fixtures --cache "$(mktemp -d)"
 ```
 
+For the standalone C++ check, configure `bindings/cxx/tests/consumer` against
+the installed runtime with `-DLEAPP_TEST_CUDA=ON`. With CUDA, cuDNN and TensorRT
+on the library path, run the built consumer twice to check cold and warm starts:
+
+```sh
+(
+  set -e
+  export ORT_DYLIB_PATH="$sdk/lib/leapp/native-backends/onnxruntime/libonnxruntime.so"
+  cache=$(mktemp -d)
+  for pass in cold warm; do
+    "$build/consumer" target/triton-fixtures/feedback.yaml native --onnx-tensorrt "$cache"
+    for engine in "$cache"/*.engine; do test -s "$engine"; done
+    stat -c '%n %s %y' "$cache"/*.engine > "$cache/$pass"
+  done
+  diff -u "$cache/cold" "$cache/warm"
+)
+```
+
 Verify both loaded library paths, cold inference and engine cache reuse.
 The older managed SDK uses separate dependencies. Do not use its test result
 to qualify the native archive.
