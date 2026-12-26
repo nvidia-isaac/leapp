@@ -734,12 +734,21 @@ consumers build on both architectures, and Bazel tests consume the exact archive
 that is attached. Assembly requires both wheels, the crate, the sdist, the
 Bazel archive and both native ORT archives. `SHA256SUMS` covers all seven files.
 
-`.github/scripts/runtime-onnx.sh` extracts the native ORT core and providers
-from a verified Triton 26.09 NGC layer per architecture. The public ARM64 ZIP
-lacks the TensorRT provider. Keep the image, layer, ORT version and notices
-pinned together. The native consumers test CPU inference using the unpacked
-release archive. Before publishing, test that exact archive on x86-64 and
-Jetson with CUDA 13, cuDNN 9, TensorRT 11 and matching CuPy installed:
+`.github/scripts/runtime-onnx.sh` pins the finished ORT archive per architecture.
+CI first tries the GitHub release named by `source_version`, then a matching
+unexpired Actions artifact from this repository. If neither is available,
+it packages the native libraries from the pinned Triton 26.09 NGC layer.
+The public ARM64 ZIP lacks the TensorRT provider. Every path must match the
+checked-in archive SHA-256 before extraction. The native consumers test CPU
+inference again for each LEAPP release.
+
+Keep `source_version` at the first runtime release shipping those bytes across
+ordinary version bumps. When changing ORT, update the source release, image,
+layer, library version and notices together. Run the script locally without
+`GH_TOKEN` for each architecture. A mismatch prints the new digest. Update
+both archive hashes, rerun and review the new contents and provenance.
+Before publishing, test the exact archives on x86-64 and Jetson with CUDA 13,
+cuDNN 9, TensorRT 11 and matching CuPy installed:
 
 ```sh
 python tests/deployment/check_onnx_tensorrt.py --archive-root "$sdk" \

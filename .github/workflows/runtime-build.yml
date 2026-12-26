@@ -219,6 +219,9 @@ jobs:
 
   native-consumers:
     name: Native consumers (${{ matrix.runner }})
+    permissions:
+      contents: read
+      actions: read
     needs: sources
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -239,9 +242,13 @@ jobs:
         with:
           name: runtime-onnx-fixtures
           path: packages/leapp-rt/target/triton-fixtures/
-      - name: Package the native ONNX Runtime backend from Triton
+      - name: Reuse or package the pinned ONNX Runtime backend
+        id: onnx
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           bash ../../.github/scripts/runtime-onnx.sh target/onnx-release
+          sha256sum target/onnx-release/*.tar.gz | awk '{print "sha256=" $1}' >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/onnx-sdk"
           tar -xzf target/onnx-release/*.tar.gz -C "$RUNNER_TEMP/onnx-sdk"
       - name: Build Rust and installed C++ consumers
@@ -261,7 +268,7 @@ jobs:
           pixi run --locked target/release-consumer/consumer target/triton-fixtures/feedback.yaml native
       - uses: actions/upload-artifact@v4
         with:
-          name: leapp-rt-onnx-${{ runner.arch }}
+          name: leapp-rt-onnx-${{ steps.onnx.outputs.sha256 }}
           path: packages/leapp-rt/target/onnx-release/*.tar.gz
           compression-level: 0
           if-no-files-found: error
