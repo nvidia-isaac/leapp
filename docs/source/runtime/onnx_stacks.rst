@@ -29,12 +29,11 @@ set ``version`` to the runtime version and run the following commands.
 
 .. code-block:: bash
 
-   set -e
    archive="leapp-rt-onnx-cuda13-${version:?Set the runtime version}-$(uname -m).tar.gz"
-   awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check -
-   mkdir "$PWD/ort"
-   tar -xzf "$archive" -C "$PWD/ort"
-   export ORT_DYLIB_PATH="$PWD/ort/lib/leapp/native-backends/onnxruntime/libonnxruntime.so"
+   awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check - &&
+     mkdir "$PWD/ort" &&
+     tar -xzf "$archive" -C "$PWD/ort" &&
+     export ORT_DYLIB_PATH="$PWD/ort/lib/leapp/native-backends/onnxruntime/libonnxruntime.so"
 
 Set the variable before opening the first LEAPP session. The same override
 works with the Python binding. Installing ``leapp-rt[onnx-cuda13]`` alone
