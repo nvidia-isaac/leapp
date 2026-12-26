@@ -43,6 +43,7 @@ jobs:
               - 'leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/**/!(*.md|*.rst)'
               - 'scripts/leapp-build-runtime-backends'
               - '.github/scripts/runtime-backends.sh'
+              - '.github/scripts/runtime-onnx.sh'
               - '.github/scripts/runtime-bazel-archive.sh'
               - '.github/scripts/runtime-bazel.sh'
               - '.github/scripts/runtime-tests.sh'
@@ -61,6 +62,9 @@ jobs:
     uses: ./.github/workflows/exporter-build.yml
 
   runtime:
+    permissions:
+      contents: read
+      actions: read
     needs: changes
     if: needs.changes.outputs.runtime == 'true'
     uses: ./.github/workflows/runtime-build.yml

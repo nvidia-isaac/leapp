@@ -142,7 +142,7 @@ ONNX nodes support the following options. The execution provider settings requir
        CUDA. Use ``0`` for disabled, ``1`` for basic (default), ``2`` for extended,
        ``3`` for layout, or ``99`` for all optimizations.
    * - ``ort.tensorrt.<option>``
-     - ONNX Runtime TensorRT provider option, such as ``trt_fp16_enable``,
+     - ONNX Runtime TensorRT provider option, such as ``trt_min_subgraph_size``,
        forwarded unchanged. Set ``ort.execution_provider`` to ``tensorrt`` for the
        node, or in ``SessionOptions.options`` for session-wide TensorRT settings.
        It overrides the engine cache defaults below.

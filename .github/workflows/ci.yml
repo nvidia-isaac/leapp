@@ -42,6 +42,7 @@ jobs:
               - 'leapp/leapp_graph/custom_operator_registry/warp_operator/runtime/**'
               - 'scripts/leapp-build-runtime-backends'
               - '.github/scripts/runtime-backends.sh'
+              - '.github/scripts/runtime-onnx.sh'
               - '.github/scripts/runtime-bazel.sh'
               - '.github/scripts/runtime-tests.sh'
               - '.github/scripts/install-runtime-tool.sh'

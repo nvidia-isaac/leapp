@@ -12,6 +12,7 @@ exports_files([
     "Cargo.toml",
     "Cargo.lock",
     "Cargo.Bazel.lock",
+    "onnx.bzl",
     "tests/fixtures/pipeline.yaml",
 ])
 
