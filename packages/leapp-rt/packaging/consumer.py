@@ -11,63 +11,6 @@ import tomllib
 from sdk import ROOT, jetson_release, native_platform
 
 
-def onnx_environment(args, parser):
-    """Select the same ORT profile as pip for Python-free or Python consumers."""
-    definition = json.loads(
-        (ROOT / "bindings/python/python/lrt/onnx-stacks.json").read_text()
-    )
-    config = definition["stacks"][args.onnx_stack]
-    if args.backends not in ([], ["onnx"]) or args.engines != ["native"] or args.warp:
-        parser.error(
-            "--onnx-stack selects one native ONNX backend; use another environment for additional stacks"
-        )
-    if args.core_source != "pypi" or args.binding not in {"python", "none"}:
-        parser.error(
-            "--onnx-stack supports --binding python or none; build native cores with Cargo/CMake/Bazel"
-        )
-    if config.get("l4t_major"):
-        have = jetson_release()
-        if (
-            not have
-            or not have.startswith(str(config["l4t_major"]) + ".")
-            or tuple(map(int, have.split(".")))
-            < tuple(map(int, config["l4t_min"].split(".")))
-        ):
-            parser.error(
-                f"{args.onnx_stack} requires Jetson Linux {config['l4t_min']} or newer within R{config['l4t_major']}"
-            )
-    version = (
-        args.runtime_version
-        or tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-    )
-    channels = ([args.channel.resolve().as_uri()] if args.channel else []) + [
-        "conda-forge"
-    ]
-    target = native_platform()
-    architecture = {"linux-64": "x86_64", "linux-aarch64": "aarch64"}[target]
-    if architecture not in config["architectures"]:
-        parser.error(f"Profile {args.onnx_stack} is unavailable for {architecture}")
-    text = (
-        f'[workspace]\nname = "leapp-onnx"\nchannels = {json.dumps(channels)}\n'
-        f'platforms = [{{ name = "leapp-{args.onnx_stack}", platform = "{target}", glibc = "{config["glibc"]}"'
-        + (f', cuda = "{config["cuda"]}"' if config["cuda"] else "")
-        + " }]\n\n[dependencies]\n"
-        f'leapp-backend-onnx = {{ version = "=={version}", build = "{args.onnx_stack}_*" }}\n'
-    )
-    if args.binding == "python":
-        text += f'python = "3.12.*"\n\n[pypi-dependencies]\nleapp-rt = "=={version}"\n'
-    text += '\n[activation.env]\nLEAPP_NATIVE_BACKENDS = "${LEAPP_NATIVE_BACKENDS:-$CONDA_PREFIX/lib/leapp/native-backends}"\n'
-    if config["cuda"]:
-        cuda_root = "/usr/local/cuda" if config.get("l4t_major") else "$CONDA_PREFIX"
-        text += f'CUDA_ROOT = "${{CUDA_ROOT:-{cuda_root}}}"\n'
-    args.output.mkdir(parents=True, exist_ok=True)
-    manifest = args.output / "pixi.toml"
-    if manifest.exists():
-        parser.error(f"Refusing to overwrite {manifest}")
-    manifest.write_text(text)
-    print(f"Created {manifest}. Run: pixi install --manifest-path {manifest}")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -94,15 +37,7 @@ def main():
     )
     parser.add_argument("--warp", nargs="*", choices=["onnx", "nativert"], default=[])
     parser.add_argument("--cuda", action="store_true")
-    parser.add_argument(
-        "--onnx-stack",
-        choices=["cpu", "cuda12", "cuda13", "jetpack6", "jetpack7"],
-        help="Select a private ORT package variant",
-    )
     args = parser.parse_args()
-    if args.onnx_stack:
-        onnx_environment(args, parser)
-        return
     channel = args.channel.resolve() if args.channel else None
     report = (
         json.loads((channel / "packages.json").read_text())
@@ -179,7 +114,7 @@ def main():
     missing = set(selected) - report["packages"].keys()
     if missing:
         parser.error(f"Packages have not been built: {sorted(missing)}")
-    platform = f'{{ name = "leapp", platform = "{report["platform"]}", glibc = "{report["glibc"]}"'
+    platform = f'{{ platform = "{report["platform"]}", glibc = "{report["glibc"]}"'
     if args.cuda:
         platform += f', cuda = "{report["versions"]["cuda"]}"'
     platform += " }"

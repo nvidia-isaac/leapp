@@ -4,7 +4,7 @@
 
 **Run pipelines exported by LEAPP from Python, C++, or Rust, without the training environment.**
 
-**Status:** alpha (0.1). Linux `x86-64` and `aarch64` (glibc 2.28+ for the core; backend requirements vary), CPython 3.11–3.14. ONNX offers separate CUDA 12, CUDA 13 and JetPack profiles.
+**Status:** alpha (0.1). Linux `x86-64` and `aarch64` (glibc 2.39+ for release wheels), CPython 3.11–3.14. GPU backends need CUDA 13 (JetPack 7 on Jetson Orin and Thor).
 
 [LEAPP](https://github.com/nvidia-isaac/leapp) exports the policy code you already run (PyTorch, NumPy, NVIDIA Warp, string, and tokenizer operations) as per-stage models plus a YAML bundle that records how they connect. `leapp-rt` opens that bundle, checks inputs against its tensor contracts, runs each stage on its backend, carries feedback state between calls, and returns outputs through DLPack. Exported Hugging Face tokenizers and Warp kernels run natively, with nothing to build.
 
@@ -14,21 +14,21 @@
 pip install 'leapp-rt[onnx]'
 ```
 
-The shared core wheel stays independent of model libraries. Extras install separate backend packages:
+The release wheels ship LEAPP's native plugins and the extras install the external model libraries a bundle uses:
 
 | Extra | Runs |
 |---|---|
-| `onnx` | ONNX models on CPU through private ORT 1.32 |
-| `onnx-cuda12` | ONNX with CUDA 12 / TensorRT 10 |
-| `onnx-cuda13` (also `onnx-cuda`) | ONNX with CUDA 13 / TensorRT 11 |
-| `onnx-jetpack6`, `onnx-jetpack7` | ONNX using the matching JetPack SDK |
+| `onnx` | ONNX models on the CPU (`onnxruntime`) |
+| `onnx-cuda` | ONNX models on CUDA, with optional TensorRT acceleration (`onnxruntime-gpu`) |
 | `nativert` | PT2 models (NativeRT with LibTorch) |
 | `torchscript` | TorchScript models (LibTorch) |
 | `tensorrt` | Prebuilt TensorRT engines |
 
 For TensorRT binary dependencies, use `--extra-index-url https://pypi.nvidia.com`.
 
-Install one ONNX stack per environment. See the [profile requirements](https://nvidia-isaac.github.io/leapp/runtime/onnx_stacks.html) for supported SDKs and hardware qualification. Server TensorRT packages do not establish Jetson compatibility. Warp kernels replay with a matching `warp-lang`. The core alone inspects bundles. `leapp-rt` is also on crates.io, conda-forge (`leapp-rt`, `libleapp-rt`), and the Bazel Central Registry (`leapp_rt`); see [installation](https://nvidia-isaac.github.io/leapp/runtime/installation.html).
+For ONNX models on CUDA 13 with TensorRT 11, select the matching [native ONNX Runtime archive](https://nvidia-isaac.github.io/leapp/runtime/onnx_stacks.html) with `ORT_DYLIB_PATH`. The `onnx-cuda` extra alone does not supply this archive.
+
+Choose `onnx` or `onnx-cuda`, not both: they install into the same folder. Warp kernels replay with a matching `warp-lang`. The core alone inspects bundles. `leapp-rt` is also on crates.io, conda-forge (`leapp-rt`, `libleapp-rt`), and the Bazel Central Registry (`leapp_rt`); see [installation](https://nvidia-isaac.github.io/leapp/runtime/installation.html).
 
 ## Run a bundle
 

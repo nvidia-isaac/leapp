@@ -27,8 +27,6 @@ Start with the [online LEAPP documentation](https://nvidia-isaac.github.io/leapp
 | Validation and deployment | [Debugging](https://nvidia-isaac.github.io/leapp/guides/debugging.html), [runtime](https://nvidia-isaac.github.io/leapp/leapp_runtime.html), [bundle/YAML](https://nvidia-isaac.github.io/leapp/generated_configs.html) |
 | Warp | [Setup](https://nvidia-isaac.github.io/leapp/tensor_libraries/installation.html), [capture](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp.html), [limitations](https://nvidia-isaac.github.io/leapp/tensor_libraries/warp_limitations.html) |
 
-For standalone `leapp-rt` deployment, choose one [ORT stack](docs/source/runtime/onnx_stacks.rst) matching the target SDK. Its CUDA 12, CUDA 13 and JetPack packages have separate platform requirements.
-
 Use the project's established Python environment and dependency manager. LEAPP requires Python 3.11+ and PyTorch 2.7.0+. If LEAPP is absent, add `leapp` using that workflow (for example, `python -m pip install leapp` inside a virtual environment). Respect project version constraints; do not broadly upgrade dependencies. Warp needs the extras and native build described below.
 
 Once available, record `leapp.__version__`, `leapp.__file__`, and relevant public signatures. Online docs can be newer than an installed package; verify compatibility before using an API. Resolve conflicting examples against the version's signature or matching upstream source/tests, without requiring a local checkout. Keep the user's single-model/ONNX preferences when docs illustrate other choices.
@@ -233,6 +231,7 @@ Warp is part of this skill. **Before integrating Warp, read [the complete Warp g
 2. Run `compile_graph(validate=True, strict=True)` with justified tolerances. Inspect warnings and generated YAML: expected external inputs, final outputs, forward/feedback edges, initial values, backend types, and existing artifact paths. Explain any unexpected dangling input.
 3. Load the bundle with `InferenceManager` and compare **fresh representative inputs not used during tracing** against the original pipeline. A mock-input smoke test alone is insufficient. Include realistic value ranges and relevant branches/shapes; for stateful pipelines compare a sequence from matching initial/reset state.
 4. Verify the runtime/device and any custom operators required by deployment. ONNX Runtime defaults to CPU-safe execution; GPU/Warp requirements must be checked in the actual environment.
+   For ONNX models using the TensorRT 11 execution provider on CUDA 13, see [native ORT archives](docs/source/runtime/onnx_stacks.rst). Select the matching architecture and set `ORT_DYLIB_PATH` before opening a session.
 
 Assert the exact `manager.inputs` and `manager.outputs` keys (`node/port`). Strict node validation can pass with a missing edge. Supply every external input on every `run_policy()` call because omitted values can persist. Inspect intermediate values in `manager.value_dict`. Use `set_input_value(node, port, value)` to seed feedback and `manager.reset()` to restore saved initial values.
 

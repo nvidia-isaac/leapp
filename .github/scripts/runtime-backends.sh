@@ -135,7 +135,7 @@ print(";".join(p["url"] + "#sha256=" + p["sha256"] for p in packages
   "${pip_sdk[@]}" pixi run --locked build-runtime --output "$work/pip-packages" --glibc 2.39 \
     --backends "${pip_backends[@]}" --engines native --cuda --sdk-origin "$pip_origin"
   if [[ "$backend" == wheel-plugins ]]; then
-    pixi run --locked package-wheels --input "$work/pip-packages"
+    pixi run --locked package-wheels --input "$work/pip-packages" --wheel-source ../../source
     exit
   fi
   pixi run --locked package-wheels --input "$work/pip-packages" --allow-unreleased

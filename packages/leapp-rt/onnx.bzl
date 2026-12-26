@@ -4,6 +4,8 @@
 """Import one checksum-pinned, Python-free ORT backend archive as runtime data."""
 
 def _onnx_backend(ctx):
+    if len(ctx.attr.sha256) != 64:
+        fail("Provide the native archive's SHA-256 from the release SHA256SUMS")
     ctx.download_and_extract(url = ctx.attr.urls, sha256 = ctx.attr.sha256)
     ctx.file("BUILD.bazel", '''filegroup(
     name = "runtime",

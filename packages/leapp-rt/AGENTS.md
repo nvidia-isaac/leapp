@@ -10,34 +10,6 @@ Keep consumer installation, public APIs, and ownership contracts in
 and put implementation-specific contracts beside the code.
 Use `name.rs` beside `name/` directories, rather than `mod.rs`.
 
-## Private ORT stacks
-
-`bindings/python/python/lrt/onnx-stacks.json` owns ORT revisions, SDK profiles,
-CPU archive checksums and exact NVIDIA pip requirements. `packaging/onnx_backend.py`
-builds/packages the core and matching CPU/CUDA/TensorRT providers as private
-wheels and Python-free archives, and generates Conda recipes. Native consumers
-use the same archives through `onnx.bzl`, CMake's `LEAPP_ONNX_SDK`, or the
-existing backend-tree lookup. `consumer --onnx-stack` selects Conda variants.
-CUDA 12.6 profiles pin ORT 1.24.4; ORT 1.32 needs newer CUDA intrinsics.
-CPU and CUDA 13 profiles use ORT 1.32. Keep core and providers from one build
-within each profile rather than mixing their shared libraries.
-CUDA 13.2 uses ORT's CCCL compatibility helper through a build-directory overlay;
-preserve the source/SDK and retain original/corrected header hashes in provenance.
-
-The core release wheel has a manylinux 2.28 baseline. CUDA 13 Torch and direct
-TensorRT plugins ship separately. ORT profiles must not force their SDK or
-C++ ABI baseline into the shared core. Keep one ORT variant per environment;
-JetPack profiles use system NVIDIA libraries rather than server pip packages.
-`lrt/_onnx.py` validates private package selection only for ONNX sessions.
-Preserve explicit overrides and CPU execution without eagerly loading CUDA.
-
-Run deployment packaging tests after changes, then real clean-install CPU/GPU
-checks. `.github/workflows/runtime-onnx.yml` builds both native architectures;
-GPU qualification checks cold/warm TensorRT inference with CPU fallback disabled.
-ARM64/Jetson hardware qualification is required before publishing support claims.
-Keep the old installer until those replacement paths pass. The exporter is
-outside this feature's scope.
-
 ## Layout
 
 - `src/bundle/`: immutable bundle inspection and validation.
@@ -759,8 +731,25 @@ must pass on all eight combinations before the release assets are uploaded.
 The Python 3.12 legs also install the wheel's TorchScript/NativeRT extras and
 run CPU inference through its bundled plugins. Native Rust and installed C++
 consumers build on both architectures, and Bazel tests consume the exact archive
-that is attached. Assembly requires both wheels, the crate, the sdist and the
-Bazel archive; `SHA256SUMS` accompanies those five artifacts.
+that is attached. Assembly requires both wheels, the crate, the sdist, the
+Bazel archive and both native ORT archives. `SHA256SUMS` covers all seven files.
+
+`.github/scripts/runtime-onnx.sh` extracts the native ORT core and providers
+from a verified Triton 26.09 NGC layer per architecture. The public ARM64 ZIP
+lacks the TensorRT provider. Keep the image, layer, ORT version and notices
+pinned together. The native consumers test CPU inference using the unpacked
+release archive. Before publishing, test that exact archive on x86-64 and
+Jetson with CUDA 13, cuDNN 9, TensorRT 11 and matching CuPy installed:
+
+```sh
+python tests/deployment/check_onnx_tensorrt.py --archive-root "$sdk" \
+  --fixtures target/triton-fixtures --cache "$(mktemp -d)"
+```
+
+Verify both loaded library paths, cold inference and engine cache reuse.
+The older managed SDK uses separate dependencies. Do not use its test result
+to qualify the native archive.
+
 The exporter uses `publish.yml` and the shared `exporter-build.yml` for its
 `v*` and `release-v*` tags. Follow `CONTRIBUTING.md` to review and publish the
 draft manually. Never mark a runtime release as Latest.
@@ -809,7 +798,7 @@ that every listed dependency is linked into every wheel.
 
 CI and each release-wheel job run `auditwheel show` and check the wheel archive
 and ELF imports. The core extension can import only system libraries.
-Optional backend wheels are audited separately from the shared core. The complete reports are retained as
+Release wheels also include the expected LEAPP plugins. The complete reports are retained as
 `runtime-wheel-audit*` workflow artifacts. To audit a release wheel:
 
 ```sh
@@ -928,8 +917,8 @@ third-party code compiled into them is covered by shipped notice files, not by
 the license expression. Packages that redistribute vendor libraries declare
 `LicenseRef-Vendor-Notices`. Both Torch wheels include PyTorch and LLVM-derived
 C++ header notices. NativeRT also requires its adapter, implementation library and notices for
-nlohmann/json, fmt and concurrentqueue from the matching source or SDK. Private ONNX wheels come from `onnx_backend.py`, with ORT notices and exact
-NVIDIA dependencies from the shared stack definition.
+nlohmann/json, fmt and concurrentqueue from the matching source or SDK. ONNX has
+no wheel: its extras require `onnxruntime` or `onnxruntime-gpu` directly.
 
 `lrt/_backends.py` runs when a native session opens; the binding passes it the
 bundle and execution device. Plugin manifests record the provider packages and

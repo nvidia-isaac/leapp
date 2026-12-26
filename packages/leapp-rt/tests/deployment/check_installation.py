@@ -175,9 +175,7 @@ def missing_dependency(options, library, run=False):
             raise AssertionError(f"unexpectedly succeeded without {library}")
     except lrt.RuntimeError as error:
         assert error.code == lrt.ErrorCode.UNSUPPORTED, str(error)
-        assert library in str(error) or (
-            library == "libcudart.so" and "CPU-only ORT backend" in str(error)
-        ), str(error)
+        assert library in str(error), str(error)
     print(f"PASS missing {library}: requested operation returns a dependency error")
 
 

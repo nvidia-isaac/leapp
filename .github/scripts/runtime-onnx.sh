@@ -2,107 +2,78 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Native SDK producer. GPU profiles run in the matching CUDA devel image;
-# compilation needs no GPU. No artifacts are published by this script.
+# Package the native ORT libraries in Triton's install layer. The public ARM64
+# server ZIP for this release is missing the TensorRT provider.
 set -euo pipefail
-stack=${1:?Usage: runtime-onnx.sh cpu|cuda12|cuda13|jetpack6|jetpack7}
-case "$stack" in cpu|cuda12|cuda13|jetpack6|jetpack7) ;; *) exit 2 ;; esac
-work=${LEAPP_ONNX_WORK:-target/onnx-stacks/$stack}
-mkdir -p "$work"
-work=$(realpath "$work")
-python3 -m venv "$work/tools"
-python="$work/tools/bin/python"
-"$python" -m pip install 'auditwheel==6.8.2' 'lief==1.0.0' 'PyYAML==6.0.3' 'packaging==26.0'
-definition=bindings/python/python/lrt/onnx-stacks.json
-if [[ "$stack" == cpu ]]; then
-  "$python" - "$definition" "$work" <<'PY'
-import hashlib, json, platform, sys, tarfile, urllib.request
-from pathlib import Path
+export LC_ALL=C
+output=${1:?Usage: runtime-onnx.sh OUTPUT_DIR [x86_64|aarch64]}
+arch=${2:-$(uname -m)}
+root=$(cd "$(dirname "$0")/../../packages/leapp-rt" && pwd)
+version=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["version"])' "$root/Cargo.toml")
 
-config = json.loads(Path(sys.argv[1]).read_text())
-sdk = config["cpu_sdks"][platform.machine()]
-root = Path(sys.argv[2])
-archive = root / "sdk.tar.gz"
-with urllib.request.urlopen(sdk["url"]) as response, archive.open("wb") as out:
-    import shutil
-    shutil.copyfileobj(response, out)
-assert hashlib.file_digest(archive.open("rb"), "sha256").hexdigest() == sdk["sha256"]
-with tarfile.open(archive) as source:
-    source.extractall(root / "sdk", filter="data")
-(root / "origin").write_text(sdk["url"] + "#sha256=" + sdk["sha256"])
-PY
-  sdk=("$work"/sdk/onnxruntime-*)
-  "$python" packaging/onnx_backend.py --stack cpu --sdk "${sdk[0]}/lib" \
-    --output "$work/artifacts" --origin "$(cat "$work/origin")" \
-    --notice "${sdk[0]}/LICENSE" --notice "${sdk[0]}/ThirdPartyNotices.txt"
-else
-  "$python" - "$definition" "$stack" "$work" <<'PY'
-import json, platform, sys
-from pathlib import Path
+# nvcr.io/nvidia/tritonserver:26.09-py3, COPY build/install tritonserver
+case "$arch" in
+  x86_64)
+    image=1f08352ff9318894ca24bb36a532ad450b1289f7a6aeb163ae752a446c400fe6
+    layer=298aee4d2588d7bc9fcfbb9c3e7c6a363f306af3f908465cfe627fc1bde0ec1f
+    machine="Advanced Micro Devices X86-64"
+    ;;
+  aarch64)
+    image=6b8d409e272f4fb78dbfff0982ddefc8efe39411adb8b029756922e0f72d1447
+    layer=951eec5045bda604b5cc18e52a9aa83f31b99db29914662e2d559fc13524731b
+    machine=AArch64
+    ;;
+  *) echo "Unsupported ORT architecture: $arch" >&2; exit 1 ;;
+esac
 
-definition = json.loads(Path(sys.argv[1]).read_text())
-stack = definition["stacks"][sys.argv[2]]
-if platform.machine() not in stack["architectures"]:
-    raise SystemExit(f"Profile {sys.argv[2]} is unavailable for {platform.machine()}")
-work = Path(sys.argv[3])
-(work / "requirements.txt").write_text("\n".join(stack["requirements"]) + "\n")
-(work / "ort-revision").write_text(stack.get("ort_revision", definition["ort_revision"]))
-(work / "trt-revision").write_text(stack.get("tensorrt_headers_revision", ""))
-PY
-  if [[ "$stack" == cuda* ]]; then
-    "$python" -m pip install --extra-index-url https://pypi.nvidia.com -r "$work/requirements.txt"
-  fi
-  if [[ ! -d "$work/source/.git" ]]; then
-    git clone --filter=blob:none --no-checkout https://github.com/microsoft/onnxruntime.git "$work/source"
-  fi
-  git -C "$work/source" checkout "$(cat "$work/ort-revision")"
-  git -C "$work/source" submodule update --init --recursive --depth 1
-  if [[ "$stack" == cuda* ]]; then
-    if [[ ! -d "$work/trt-headers/.git" ]]; then
-      git clone --filter=blob:none --no-checkout https://github.com/NVIDIA/TensorRT.git "$work/trt-headers"
-    fi
-    git -C "$work/trt-headers" checkout "$(cat "$work/trt-revision")"
-    git -C "$work/trt-headers" submodule update --init --depth 1 -- parsers/onnx
-    "$python" - "$work" "$stack" <<'PY'
-from importlib.metadata import distribution
-from pathlib import Path
-import sys
-
-work = Path(sys.argv[1])
-sdk = work / "tensorrt"
-sdk.mkdir(exist_ok=True)
-include = sdk / "include"
-if include.is_symlink():
-    include.unlink()
-include.mkdir(exist_ok=True)
-for header in [*(work / "trt-headers/include").glob("*.h"), work / "trt-headers/parsers/onnx/NvOnnxParser.h"]:
-    target = include / header.name
-    if not target.exists():
-        target.symlink_to(header)
-major = "12" if sys.argv[2] == "cuda12" else "13"
-lib = sdk / "lib"
-if lib.is_symlink():
-    lib.unlink()
-lib.mkdir(exist_ok=True)
-for library in Path(distribution(f"tensorrt-cu{major}-libs").locate_file("tensorrt_libs")).glob("*.so.*"):
-    for name in [library.name, library.name.split(".so.")[0] + ".so"]:
-        if not (lib / name).exists():
-            (lib / name).symlink_to(library)
-name = f"nvidia-cudnn-cu{major}"
-(work / "cudnn-root").write_text(str(distribution(name).locate_file("nvidia/cudnn")))
-PY
-    tensorrt_root="$work/tensorrt"
-    cudnn_root=$(cat "$work/cudnn-root")
-  else
-    tensorrt_root=${TENSORRT_ROOT:-/usr}
-    cudnn_root=${CUDNN_ROOT:-/usr}
-  fi
-  # CUDA libraries in the pip SDK must be visible to the native link step.
-  library_path=$(find "$work/tools" -type d -name lib -path '*/site-packages/*' -print | paste -sd :)
-  export LD_LIBRARY_PATH="$library_path:${LD_LIBRARY_PATH:-}"
-  "$python" packaging/onnx_backend.py --stack "$stack" --source "$work/source" \
-    --output "$work/artifacts" --origin "https://github.com/microsoft/onnxruntime/tree/$(cat "$work/ort-revision")" \
-    --cuda-root "${CUDA_ROOT:-/usr/local/cuda}" --cudnn-root "$cudnn_root" --tensorrt-root "$tensorrt_root" \
-    --notice "$work/source/LICENSE" --notice "$work/source/ThirdPartyNotices.txt" \
-    --jobs "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+blob=${TRITON_LAYER:-$work/triton.tar.gz}
+if [[ -z "${TRITON_LAYER:-}" ]]; then
+  token=$(curl -fsSL --retry 3 'https://nvcr.io/proxy_auth?scope=repository:nvidia/tritonserver:pull&service=nvcr.io' | jq -er .token)
+  curl -fsSL --retry 3 -H "Authorization: Bearer $token" \
+    "https://nvcr.io/v2/nvidia/tritonserver/blobs/sha256:$layer" -o "$blob"
 fi
+echo "$layer  $blob" | sha256sum -c -
+
+sdk=opt/tritonserver/backends/onnxruntime
+tar -xzf "$blob" --no-same-owner -C "$work" opt/tritonserver/LICENSE \
+  "$sdk"/{LICENSE,libonnxruntime.so,libonnxruntime.so.1,libonnxruntime.so.1.30.0,libonnxruntime_providers_{shared,cuda,tensorrt}.so}
+lib="$work/package/lib/leapp/native-backends/onnxruntime"
+notices="$work/package/share/licenses/leapp-rt-onnx"
+mkdir -p "$lib" "$notices" "$output"
+mv "$work/$sdk"/libonnxruntime*.so* "$lib/"
+mv "$work/$sdk/LICENSE" "$notices/LICENSE-ONNXRUNTIME"
+mv "$work/opt/tritonserver/LICENSE" "$notices/LICENSE-TRITON"
+curl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/onnxruntime/v1.30.0/ThirdPartyNotices.txt \
+  -o "$notices/ThirdPartyNotices.txt"
+echo "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3  $notices/ThirdPartyNotices.txt" | sha256sum -c -
+
+# Check the actual ELF dependencies, including on CPU-only release runners.
+[[ "$lib/libonnxruntime.so.1.30.0" -ef "$lib/libonnxruntime.so" ]]
+for file in "$lib"/*.so; do
+  readelf -h "$file" | grep -F "$machine" >/dev/null
+  needed=$(readelf -d "$file" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')
+  if grep -Eq '^(libpython|libtriton|libnvinfer.*\.so\.10$|libnvonnxparser\.so\.10$)' <<<"$needed"; then
+    echo "Unexpected dependency in $file: $needed" >&2
+    exit 1
+  fi
+  case "$file" in
+    *_cuda.so) required=(libcudart.so.13 libcublas.so.13 libcublasLt.so.13) ;;
+    *_tensorrt.so) required=(libcudart.so.13 libnvinfer.so.11 libnvonnxparser.so.11 libcudnn.so.9) ;;
+    *) continue ;;
+  esac
+  for dependency in "${required[@]}"; do
+    grep -Fxq "$dependency" <<<"$needed" || { echo "Missing $dependency in $file" >&2; exit 1; }
+  done
+done
+
+cat > "$notices/SOURCE" <<EOF
+nvcr.io/nvidia/tritonserver:26.09-py3@sha256:$image
+$arch layer sha256:$layer
+$sdk (ONNX Runtime 1.30.0)
+External dependencies: NVIDIA driver, CUDA 13 with cuBLAS, cuDNN 9,
+TensorRT 11 (built against 11.3) with plugins and ONNX parser.
+EOF
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+  -C "$work/package" -czf "$output/leapp-rt-onnx-cuda13-$version-$arch.tar.gz" lib share

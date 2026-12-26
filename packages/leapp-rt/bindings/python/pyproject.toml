@@ -34,20 +34,18 @@ Repository = "https://github.com/nvidia-isaac/leapp"
 Issues = "https://github.com/nvidia-isaac/leapp/issues"
 
 [project.optional-dependencies]
-# Install one private ORT stack. Jetson profiles use JetPack's NVIDIA libraries.
-# The generic GPU extra selects the CUDA 13 server profile.
-onnx = ["leapp-rt-onnx-cpu==0.1.0"]
-onnx-cuda12 = ["leapp-rt-onnx-cuda12==0.1.0"]
-onnx-cuda = ["leapp-rt-onnx-cuda13==0.1.0"]
-onnx-cuda13 = ["leapp-rt-onnx-cuda13==0.1.0"]
-onnx-jetpack6 = ["leapp-rt-onnx-jetpack6==0.1.0"]
-onnx-jetpack7 = ["leapp-rt-onnx-jetpack7==0.1.0"]
-torchscript = ["leapp-rt-torchscript-cuda13==0.1.0"]
-torchscript-cuda13 = ["leapp-rt-torchscript-cuda13==0.1.0"]
-nativert = ["leapp-rt-nativert-cuda13==0.1.0"]
-nativert-cuda13 = ["leapp-rt-nativert-cuda13==0.1.0"]
-tensorrt = ["leapp-rt-tensorrt-cuda13==0.1.0"]
-tensorrt-cuda13 = ["leapp-rt-tensorrt-cuda13==0.1.0"]
+# The core needs ONNX Runtime's C API 24 (1.24). onnxruntime-gpu has CUDA 13
+# wheels for x86-64 and aarch64 from 1.30. Both packages install into the same
+# folder, so choose one of these extras.
+onnx = ["onnxruntime>=1.24"]
+onnx-cuda = ["onnxruntime-gpu[cuda,cudnn]>=1.30"]
+onnx-cuda13 = ["onnxruntime-gpu[cuda,cudnn]>=1.30"]
+torchscript = ["torch>=2.15.0,<2.16", "nvidia-cuda-runtime>=13,<14"]
+torchscript-cuda13 = ["torch>=2.15.0,<2.16", "nvidia-cuda-runtime>=13,<14"]
+nativert = ["torch==2.15.0", "nvidia-cuda-runtime>=13,<14"]
+nativert-cuda13 = ["torch==2.15.0", "nvidia-cuda-runtime>=13,<14"]
+tensorrt = ["tensorrt-cu13-libs>=11.5.0.63,<12", "nvidia-cuda-runtime>=13,<14"]
+tensorrt-cuda13 = ["tensorrt-cu13-libs>=11.5.0.63,<12", "nvidia-cuda-runtime>=13,<14"]
 test = ["pytest>=8"]
 
 [tool.maturin]

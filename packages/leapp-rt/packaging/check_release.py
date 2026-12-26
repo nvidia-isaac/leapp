@@ -139,6 +139,10 @@ def check_distributions(directory, version):
         f"leapp_rt-{version}.tar.gz",
         f"leapp_rt-bazel-{version}.tar.gz",
         *(
+            f"leapp-rt-onnx-cuda13-{version}-{arch}.tar.gz"
+            for arch in ("x86_64", "aarch64")
+        ),
+        *(
             f"leapp_rt-{version}-cp311-abi3-manylinux_2_39_{arch}.whl"
             for arch in ("x86_64", "aarch64")
         ),

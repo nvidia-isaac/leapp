@@ -43,7 +43,6 @@ jobs:
               - 'scripts/leapp-build-runtime-backends'
               - '.github/scripts/runtime-backends.sh'
               - '.github/scripts/runtime-onnx.sh'
-              - '.github/workflows/runtime-onnx.yml'
               - '.github/scripts/runtime-bazel.sh'
               - '.github/scripts/runtime-tests.sh'
               - '.github/scripts/install-runtime-tool.sh'
@@ -217,16 +216,9 @@ jobs:
       - name: Check runtime dependency licenses and advisories
         run: pixi run --locked cargo deny --locked --workspace check licenses advisories
 
-  runtime-onnx-stacks:
-    needs: runtime-changes
-    if: needs.runtime-changes.outputs.runtime == 'true'
-    uses: ./.github/workflows/runtime-onnx.yml
-    with:
-      build-gpu: false
-
   runtime-onnx-cpu:
     name: Runtime ONNX (CPU, native)
-    needs: [runtime-packaging, runtime-onnx-stacks]
+    needs: runtime-packaging
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -238,10 +230,6 @@ jobs:
         with:
           name: leapp-rt-core
           path: packages/leapp-rt/target/onnx-ci/core
-      - uses: actions/download-artifact@v4
-        with:
-          name: leapp-rt-onnx-cpu-x86_64
-          path: packages/leapp-rt/target/onnx-ci/private
       - name: Isolate build caches
         env:
           LEAPP_CI_ROOT: ${{ runner.temp }}/leapp-onnx-${{ github.run_id }}-${{ github.run_attempt }}-cpu
@@ -325,7 +313,7 @@ jobs:
         run: |
           docker run --rm \
             --mount "type=bind,src=$PWD/target/onnx-ci/core,dst=/core,readonly" \
-            --mount "type=bind,src=$PWD/target/onnx-ci/private,dst=/backends,readonly" \
+            --mount "type=bind,src=$PWD/target/onnx-ci/packages/backend-wheels,dst=/backends,readonly" \
             --mount "type=bind,src=$PWD/target/onnx-ci/fixtures,dst=/fixtures,readonly" \
             --mount "type=bind,src=$PWD/tests/deployment,dst=/tests,readonly" \
             --env LEAPP_TRITON_FIXTURES=/fixtures \
@@ -456,14 +444,7 @@ jobs:
                 set -- /core/*.whl
                 plugins=()
                 if [[ "$EXTRA" != onnx* ]]; then plugins=(/backends/leapp_rt_"${EXTRA}"_cuda13-*.whl); fi
-                if [[ "$EXTRA" == onnx* ]]; then
-                  /app/bin/python -m pip install --no-deps "$1"
-                  ort=onnxruntime==1.32.0
-                  if [[ "$EXTRA" != onnx ]]; then ort="onnxruntime-gpu[cuda,cudnn]==1.32.0"; fi
-                  /app/bin/python -m pip install --only-binary=:all: "$ort" cupy-cuda13x==14.2.0
-                else
-                  /app/bin/python -m pip install --only-binary=:all: "$1[$EXTRA]" "${plugins[@]}" cupy-cuda13x==14.2.0
-                fi
+                /app/bin/python -m pip install --only-binary=:all: "$1[$EXTRA]" "${plugins[@]}" cupy-cuda13x==14.2.0
                 # CuPy uses the CUDA runtime from NVIDIA'"'"'s wheel, as LEAPP does.
                 export CUDA_PATH=/app/lib/python3.12/site-packages/nvidia/cu13
                 backend=$BACKEND

@@ -6,11 +6,6 @@ with your SDKs into a local channel, and create a locked application
 environment from that channel. Set up the :doc:`toolchain and SDKs <manual_build>`
 for your backends, then run the commands from ``packages/leapp-rt``.
 
-For the default ONNX packages, use :doc:`onnx_stacks` and
-``pixi run package-onnx``. That producer packages a matched ORT core, CUDA
-provider and TensorRT provider. The ``build-runtime`` path below packages SDKs
-you supply, including embedded Triton adapters.
-
 Set the SDK environment variables before building:
 
 * ``ORT_DYLIB_PATH`` for ONNX and ``TORCH_ROOT`` for Torch backends.
@@ -75,7 +70,7 @@ To add a backend to that environment later, use the channel's build string:
 Python backend wheels
 ---------------------
 
-GitHub releases provide separate core and plugin wheels. For a local source build,
+GitHub release wheels include LEAPP's plugins. For a local source build,
 package the ``build-runtime`` output as plugin wheels and install the selected
 wheel alongside the core built from the same checkout:
 
@@ -96,8 +91,8 @@ wheel alongside the core built from the same checkout:
 * TorchScript and NativeRT wheels include notices for the PyTorch headers they
   compile. If your SDK omits these notices, set ``PYTORCH_SOURCE`` to the
   matching PyTorch source release before running ``package-wheels``.
-* ONNX extras select the private ORT wheels built by ``package-onnx``;
-  see :doc:`onnx_stacks` for CPU, CUDA and JetPack profiles.
+* ``onnx`` needs no wheel: its extras install ``onnxruntime`` or
+  ``onnxruntime-gpu``.
 * The ``aarch64`` tag covers the Linux ABI. Check each SDK's platform support,
   especially :ref:`runtime-jetson-tensorrt` for TensorRT on JetPack.
 * The producer requires a clean checkout at the matching ``runtime-vVERSION``

@@ -27,8 +27,6 @@ import platform
 import re
 import sys
 
-from . import _onnx
-
 CUDA = "13"
 # ONNX Runtime's CUDA provider has no RUNPATH. Load the NVIDIA libraries it
 # needs first, as onnxruntime.preload_dlls() does; cublasLt precedes cublas.
@@ -72,13 +70,6 @@ def configure(bundle=None, cuda=False):
             os.environ["WARP_ROOT"] = warp_root
     for backend in sorted(used & problems.keys()):
         raise RuntimeError(problems[backend])
-    if "onnx" in used and defaults.get("ORT_DYLIB_PATH"):
-        private = _onnx.installed()
-        if (
-            private
-            and Path(defaults["ORT_DYLIB_PATH"]) == private[1] / "lib/libonnxruntime.so"
-        ):
-            _onnx.configure(cuda)
     for name, value in defaults.items():
         os.environ.setdefault(name, value)
     for backend in sorted(used & preload.keys()):
@@ -112,33 +103,21 @@ def _discover():
         return {}, {}, {}
     sdk = prefix / "share/leapp/onnx-tensorrt/current"
     managed = {}
-    if sdk.is_dir() and not (packaged / "onnxruntime/manifest.json").is_file():
+    if sdk.is_dir():
         managed = {
             "ORT_DYLIB_PATH": str(sdk / "lib/libonnxruntime.so"),
             "CUDA_ROOT": str(sdk),
         }
     if selected is not None:
         return managed, {}, {}
-    native_installed = packaged.is_dir()
-    if native_installed:
-        directory, problems, preload = packaged, {}, {}
-    else:
-        directory, problems, preload = _plugins()
+    if packaged.is_dir():
+        return {"LEAPP_NATIVE_BACKENDS": str(packaged), **managed}, {}, {}
+    directory, problems, preload = _plugins()
     defaults = {}
     if directory:
         defaults["LEAPP_NATIVE_BACKENDS"] = str(directory)
-    try:
-        private = _onnx.installed()
-    except RuntimeError as error:
-        problems["onnx"] = str(error)
-        return defaults, problems, preload
-    if private:
-        defaults["ORT_DYLIB_PATH"] = str(private[1] / "lib/libonnxruntime.so")
-        return defaults, problems, preload
     if managed:
         defaults.update(managed)
-        return defaults, problems, preload
-    if native_installed:
         return defaults, problems, preload
     nvidia = find_spec("nvidia")
     roots = [Path(p) for p in nvidia.submodule_search_locations or ()] if nvidia else []

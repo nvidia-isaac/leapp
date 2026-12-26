@@ -35,101 +35,14 @@ pub(in crate::engines) mod option_key {
     pub(in crate::engines) const EXECUTION_PROVIDER: &str = "ort.execution_provider";
     pub(super) const INTRA_THREADS: &str = "ort.intra_threads";
     pub(super) const GRAPH_OPTIMIZATION_LEVEL: &str = "ort.graph_optimization_level";
-    pub(super) const DISABLE_CPU_FALLBACK: &str = "ort.disable_cpu_fallback";
 }
 
-use option_key::{
-    DISABLE_CPU_FALLBACK, EXECUTION_PROVIDER, GRAPH_OPTIMIZATION_LEVEL, INTRA_THREADS,
-};
+use option_key::{EXECUTION_PROVIDER, GRAPH_OPTIMIZATION_LEVEL, INTRA_THREADS};
 
 // ORT's library/environment are process-wide; execution contexts are not.
 // Keep the environment with the dynamically loaded library. In particular,
 // ort's late ELF finalizer must not release it after CUDA's C++ globals exit.
 static LIBRARY: Mutex<Option<(PathBuf, Arc<ort::environment::Environment>)>> = Mutex::new(None);
-
-/// Native archives and pip wheels carry the same deployment contract. Keep
-/// validation here so Cargo, C++ and Bazel consumers get the same safeguards.
-pub(in crate::engines::native) fn validate_installation(
-    path: &std::path::Path,
-    jetson_release: &std::path::Path,
-) -> Result<()> {
-    let Some(directory) = path.parent() else {
-        return Ok(());
-    };
-    let manifest = [Some(directory), directory.parent()]
-        .into_iter()
-        .flatten()
-        .map(|root| root.join("manifest.json"))
-        .find(|manifest| manifest.is_file());
-    let Some(manifest) = manifest else {
-        return Ok(());
-    };
-    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest)?)
-        .with_context(|| format!("read ORT deployment manifest {}", manifest.display()))?;
-    if !value["package"]
-        .as_str()
-        .is_some_and(|name| name.starts_with("leapp-rt-onnx-"))
-    {
-        return Ok(());
-    }
-    #[derive(serde::Deserialize)]
-    struct Installation {
-        version: String,
-        architecture: String,
-        cuda: Option<String>,
-        l4t_major: Option<u32>,
-        l4t_min: Option<String>,
-    }
-    let installed: Installation = serde_json::from_value(value)?;
-    ensure!(
-        installed.version == env!("CARGO_PKG_VERSION"),
-        "ORT backend requires leapp-rt {}, installed {}",
-        installed.version,
-        env!("CARGO_PKG_VERSION")
-    );
-    ensure!(
-        installed.architecture == std::env::consts::ARCH,
-        "ORT backend targets {}, not {}",
-        installed.architecture,
-        std::env::consts::ARCH
-    );
-    if installed.cuda.is_some() && installed.l4t_major.is_none() {
-        ensure!(
-            !jetson_release.is_file(),
-            "Server CUDA ORT backends are not supported on Jetson; select the matching JetPack backend"
-        );
-    }
-    if let Some(major) = installed.l4t_major {
-        let release = std::fs::read_to_string(jetson_release)
-            .with_context(|| format!("ORT backend requires Jetson Linux R{major}"))?;
-        let (board, revision) = release
-            .split_once("(release), REVISION:")
-            .context("invalid Jetson Linux release")?;
-        ensure!(
-            board.trim().trim_start_matches('#').trim() == format!("R{major}"),
-            "ORT backend requires Jetson Linux R{major}"
-        );
-        let revision = revision
-            .trim()
-            .split([',', ' '])
-            .next()
-            .context("missing Jetson revision")?;
-        let have = format!("{major}.{revision}");
-        let version = |value: &str| -> Result<Vec<u32>> {
-            value
-                .split('.')
-                .map(|part| part.parse().context("invalid Jetson version"))
-                .collect()
-        };
-        if let Some(minimum) = installed.l4t_min {
-            ensure!(
-                version(&have)? >= version(&minimum)?,
-                "ORT backend requires Jetson Linux {minimum}, installed {have}"
-            );
-        }
-    }
-    Ok(())
-}
 
 fn initialize(directory: &std::path::Path) -> Result<()> {
     let path = std::env::var_os("ORT_DYLIB_PATH")
@@ -141,9 +54,6 @@ fn initialize(directory: &std::path::Path) -> Result<()> {
     let path = path
         .canonicalize()
         .with_context(|| format!("ONNX Runtime library {}", path.display()))?;
-    validate_installation(&path, std::path::Path::new("/etc/nv_tegra_release")).context(
-        crate::error::Unsupported("incompatible ORT backend installation".into()),
-    )?;
     let mut loaded = LIBRARY
         .lock()
         .map_err(|_| anyhow::anyhow!("ORT initialization lock poisoned"))?;
@@ -226,7 +136,6 @@ impl Loaded {
 /// prefix, and override the runtime's defaults. `ort.intra_threads` and
 /// `ort.graph_optimization_level` configure the ONNX Runtime session.
 struct NodeOptions {
-    disable_cpu_fallback: bool,
     intra_threads: Option<usize>,
     graph_optimization_level: GraphOptimizationLevel,
     /// Whether to register the TensorRT provider ahead of the CUDA provider.
@@ -247,7 +156,6 @@ impl NodeOptions {
             }
         };
         let mut result = Self {
-            disable_cpu_fallback: false,
             intra_threads: None,
             graph_optimization_level: GraphOptimizationLevel::Level1,
             tensorrt,
@@ -262,13 +170,6 @@ impl NodeOptions {
             match key.as_str() {
                 EXECUTION_PROVIDER => {}
                 INTRA_THREADS => result.intra_threads = Some(parse_intra_threads(value)?),
-                DISABLE_CPU_FALLBACK => {
-                    result.disable_cpu_fallback = match value.as_str() {
-                        "0" => false,
-                        "1" => true,
-                        _ => bail!("{DISABLE_CPU_FALLBACK} must be 0 or 1"),
-                    };
-                }
                 GRAPH_OPTIMIZATION_LEVEL => {
                     result.graph_optimization_level = parse_graph_optimization_level(value)?;
                 }
@@ -337,10 +238,7 @@ fn parse_graph_optimization_level(value: &str) -> Result<GraphOptimizationLevel>
 }
 
 fn is_ort_session_option(key: &str) -> bool {
-    matches!(
-        key,
-        INTRA_THREADS | GRAPH_OPTIMIZATION_LEVEL | DISABLE_CPU_FALLBACK
-    )
+    matches!(key, INTRA_THREADS | GRAPH_OPTIMIZATION_LEVEL)
 }
 
 /// Checks engine support after shared ONNX option validation.
@@ -440,11 +338,6 @@ impl Model {
         if let Some(threads) = onnx.intra_threads {
             builder = builder
                 .with_intra_threads(threads)
-                .map_err(ort::Error::<()>::from)?;
-        }
-        if onnx.disable_cpu_fallback {
-            builder = builder
-                .with_config_entry("session.disable_cpu_ep_fallback", "1")
                 .map_err(ort::Error::<()>::from)?;
         }
         if let MemoryLocation::Cuda { device_id } = location {

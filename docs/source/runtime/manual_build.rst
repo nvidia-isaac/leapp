@@ -25,8 +25,7 @@ packages, use a checkout at the same release as the deployed core.
 Toolchain
 ---------
 
-* Linux ``x86-64`` or ``aarch64``. ONNX has separate JetPack 6 and 7 profiles;
-  see :doc:`onnx_stacks`. Other backends have their own SDK requirements.
+* Linux ``x86-64`` or ``aarch64``. On Jetson, only JetPack 7 is supported.
 * Rust 1.88+, CMake 3.24+ (3.22+ for the C++ binding alone), Ninja, a C++20
   compiler, and Python 3.11+.
 * Build on the target architecture; cross-compilation is not configured.
@@ -44,8 +43,7 @@ Model SDKs
 
 The core needs no model SDK, CUDA, or Triton. Each backend needs its SDK:
 
-* **ONNX:** LEAPP's adapter is built into the core. Use the matched ORT
-  packages in :doc:`onnx_stacks`, or supply an external ONNX Runtime with C
+* **ONNX:** built into the core; nothing to build. Supply ONNX Runtime with C
   API 24 (1.24 or newer), from conda-forge's ``onnxruntime-cpp`` or a Triton
   server image's ``backends/onnxruntime``. Point ``ORT_DYLIB_PATH`` at
   ``libonnxruntime.so`` or install it as described in the SDKs tab of
@@ -80,14 +78,14 @@ The core needs no model SDK, CUDA, or Triton. Each backend needs its SDK:
        curl -L https://github.com/pytorch/pytorch/releases/download/v2.15.0/pytorch-v2.15.0.tar.gz | tar -xz -C target
        export PYTORCH_SOURCE=$PWD/target/pytorch-v2.15.0
 
-For a custom server SDK environment, these packages are available from
-conda-forge for ``linux-64`` and ``linux-aarch64``. This example uses external
-ORT rather than LEAPP's private provider build:
+All of these SDKs are available from conda-forge for ``linux-64`` and
+``linux-aarch64``:
 
 .. code-block:: toml
 
    [workspace]
    channels = ["conda-forge"]
+   # On Jetson, use platform "linux-aarch64" and add glibc = "2.39".
    platforms = [{ name = "linux-64-cuda", platform = "linux-64", cuda = { driver = "13.0", arch = "7.5" } }]
 
    [dependencies]
@@ -108,8 +106,9 @@ In that environment, ``TORCH_ROOT`` and ``CUDA_ROOT`` are ``$CONDA_PREFIX`` and
 ``ORT_DYLIB_PATH`` is ``$CONDA_PREFIX/lib/libonnxruntime.so``. TensorRT and
 the Torch backends share an environment only if ONNX Runtime and LibTorch use
 the same ``libabseil`` and ``libprotobuf``. ONNX Runtime 1.32.0 build 200
-pairs with LibTorch 2.15.0, and 1.31.1 build 200 with 2.12.1. On Jetson,
-use the matching JetPack profile and system SDK instead of this server example.
+pairs with LibTorch 2.15.0, and 1.31.1 build 200 with 2.12.1. On Jetson, these
+CUDA 13.4 builds run on the JetPack 7 CUDA 13.0 driver through CUDA
+minor-version compatibility.
 
 .. _manual-build-check:
 

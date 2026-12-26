@@ -267,7 +267,6 @@ fn onnx_session_options_are_validated_before_loading_sdks() {
     for (key, valid, invalid) in [
         ("ort.intra_threads", "2", "2147483648"),
         ("ort.graph_optimization_level", "2", "4"),
-        ("ort.disable_cpu_fallback", "1", "true"),
     ] {
         let mut options = SessionOptions {
             options: [(key.into(), valid.into())].into(),

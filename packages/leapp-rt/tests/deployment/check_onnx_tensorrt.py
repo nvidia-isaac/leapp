@@ -4,6 +4,7 @@
 """Check TensorRT compilation, caching, profiles, and engine-specific options."""
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -37,7 +38,6 @@ def check_cache(
         engine=engine,
         device="cuda:0",
         output_device="cpu",
-        options={"ort.disable_cpu_fallback": "1"} if engine == "native" else {},
         node_options={"arithmetic": tensorrt(parameters)},
     )
     snapshot = None
@@ -68,16 +68,19 @@ def check_cache(
         snapshot = engines
 
 
-def check_managed(fixtures, cache):
-    sdk = Path(sys.prefix) / "share/leapp/onnx-tensorrt/current/lib"
+def check_installed(fixtures, cache, sdk):
     provider = (sdk / "libonnxruntime_providers_tensorrt.so").resolve(strict=True)
+    core = (sdk / "libonnxruntime.so").resolve(strict=True)
 
     def inspect():
         mapped = {
             line.split(maxsplit=5)[-1]
             for line in Path("/proc/self/maps").read_text().splitlines()
         }
-        assert str(provider) in mapped, f"Expected the installed provider at {provider}"
+        for library in (core, provider):
+            assert str(library) in mapped, (
+                f"Expected the installed library at {library}"
+            )
 
     bundle = lrt.Bundle.open(fixtures / "named_ports_dynamic.yaml")
     check_cache(
@@ -92,33 +95,6 @@ def check_managed(fixtures, cache):
     print(
         "PASS: installed ORT TensorRT provider, cold inference and warm engine cache reuse"
     )
-
-
-def check_private(fixtures, cache):
-    from lrt import _onnx
-
-    selected = _onnx.installed()
-    assert selected is not None, "Install a private ORT GPU stack"
-    provider = (selected[1] / "lib/libonnxruntime_providers_tensorrt.so").resolve(
-        strict=True
-    )
-
-    def inspect():
-        mappings = Path("/proc/self/maps").read_text()
-        assert str(provider) in mappings, (
-            f"Expected private TensorRT provider {provider}"
-        )
-
-    check_cache(
-        lrt.Bundle.open(fixtures / "named_ports_dynamic.yaml"),
-        cache,
-        "native",
-        {"trt_min_subgraph_size": "1"},
-        True,
-        inspect,
-        sizes=(4, 7),
-    )
-    print("PASS private ORT: TensorRT cold/warm inference, CPU fallback disabled")
 
 
 def check(fixtures, cache, engine, inspect=lambda: None):
@@ -174,9 +150,9 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--engine", choices=["native", "triton"])
     mode.add_argument(
-        "--private-install",
-        action="store_true",
-        help="Check the selected private ORT GPU package",
+        "--archive-root",
+        type=Path,
+        help="Test the unpacked native ORT archive with system CUDA and TensorRT",
     )
     mode.add_argument(
         "--managed-install",
@@ -184,9 +160,12 @@ if __name__ == "__main__":
         help="Check the installed native helper SDK",
     )
     args = parser.parse_args()
-    if args.private_install:
-        check_private(args.fixtures, args.cache)
+    if args.archive_root:
+        sdk = args.archive_root.resolve() / "lib/leapp/native-backends/onnxruntime"
+        os.environ["ORT_DYLIB_PATH"] = str(sdk / "libonnxruntime.so")
+        check_installed(args.fixtures, args.cache, sdk)
     elif args.managed_install:
-        check_managed(args.fixtures, args.cache)
+        sdk = Path(sys.prefix) / "share/leapp/onnx-tensorrt/current/lib"
+        check_installed(args.fixtures, args.cache, sdk)
     else:
         check(args.fixtures, args.cache, args.engine)

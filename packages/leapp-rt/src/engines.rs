@@ -43,16 +43,6 @@ fn installed_ort_sdk() -> Option<PathBuf> {
     if !root.is_dir() {
         return None;
     }
-    // A packaged native stack supersedes automatic discovery of the old SDK.
-    // An explicit ORT path can still select that SDK and its matching CUDA.
-    if std::env::var_os("ORT_DYLIB_PATH").is_none()
-        && prefix
-            .join(PREFIX_BACKENDS)
-            .join("onnxruntime/manifest.json")
-            .is_file()
-    {
-        return None;
-    }
     // A manual ORT can require a different CUDA major from the managed SDK.
     for (variable, default) in [
         ("LEAPP_NATIVE_BACKENDS", prefix.join(PREFIX_BACKENDS)),
