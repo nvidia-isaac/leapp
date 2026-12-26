@@ -51,9 +51,12 @@ This is also where the other tensor libraries meet. :doc:`NumPy <numpy>` calls
 and :doc:`Warp <warp>` segments become nodes in this same graph, so a node that
 mixes libraries still exports as one model.
 
-Nothing is renamed on the way in: a node's target is the torch function you
-called. Translation into a backend's own vocabulary happens later, at export,
-which is why one recording can go two ways at once:
+Most calls keep the torch function you called as their FX target. LEAPP
+records a read of ``x.data`` as ``torch.detach(x)``, so the result still shares
+storage with ``x`` and stays in the trace.
+
+Each backend translates the graph at export time. The same recording can
+therefore produce two different artifacts:
 
 .. raw:: html
 

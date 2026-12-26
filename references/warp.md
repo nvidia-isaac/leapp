@@ -19,9 +19,9 @@ leapp-build-operators warp --status
 
 For an actual LEAPP source checkout managed by uv, `uv sync --extra test --extra warp-cu12` (or `warp-cu13`) is the alternative. Do not assume a downstream project defines these extras.
 
-The CUDA extras select compatible `cupti-python` and `onnxruntime-gpu` packages with CUDA/cuDNN runtime dependencies. Do not independently install a mismatched CUPTI major. The base CPU `onnxruntime` dependency can coexist; what matters is the GPU provider. Check `nvcc --version`, `python -m pip check`, and `onnxruntime.get_available_providers()` in the export environment; Warp ONNX replay needs `CUDAExecutionProvider`.
+The CUDA extras select compatible `cupti-python` and keep LEAPP's CPU `onnxruntime`. Check `nvcc --version` and keep the CUPTI major aligned with the toolkit. The ONNX adapter stages CPU tensors through CUDA device 0 to execute Warp kernels. For GPU execution of the surrounding ONNX graph, follow the [ONNX installation guide](https://nvidia-isaac.github.io/leapp/guides/export/onnx.html#onnx-runtime-export-installation). Install only one ONNX Runtime wheel per environment because both wheels write to the same files.
 
-The build command builds **both ONNX and PT2 native adapters**, checking rather than installing dependencies. Default discovery uses the user cache:
+The build command builds **both ONNX and PT2 native adapters** for export and validation. `--status` checks files. Verify capture separately with `wp.init()`, matching CUPTI and a two-pass export. Set `LEAPP_OPERATOR_BUILD_DIR` consistently for build and replay to isolate environments. Default discovery uses the user cache.
 
 - Linux: `${XDG_CACHE_HOME:-~/.cache}/leapp/warp-runtime/build`
 - Windows native runtime builds: `%LOCALAPPDATA%\leapp\warp-runtime\build`
@@ -44,7 +44,7 @@ Windows library builds use corresponding `.dll` names and need `LEAPP_WARP_IMPOR
 3. Execute the annotated path **at least twice** before stopping: discovery, then APIC capture. Calls and region ordering must agree. Repeated identical inputs alone are not a correctness test; also validate fresh values on the supported path.
 4. Export with `"onnx"` / `"onnx-dynamo"` by default. `"pt2"` / `"exported-program"` is the other supported route. Legacy ONNX and JIT do not support these Warp bundles.
 
-Save this runnable example to a Python file so Warp can inspect its kernel source. It assumes setup is complete and CUDA device 0 is available:
+Save this example as `warp_demo.py` so Warp can inspect the kernel source. A file named `warp.py` shadows the installed package. It assumes setup is complete and CUDA device 0 is available:
 
 ```python
 import torch
@@ -114,12 +114,17 @@ A Warp operation must not consume active arrays owned by different nodes. Finish
 | Missing second APIC capture pass | Execute the same annotated path twice in one session. Dry-run still needs a second discovery-path replay even though APIC capture is skipped. |
 | More regions / segment diverged | Compare host call sequence and boundaries between passes; reset relevant application state without changing intended semantics. |
 | Unsupported export backend | Use ONNX Dynamo or PT2; legacy ONNX is not a Warp fallback. |
-| Missing CUDA provider / CPU validation fails | Check GPU runtime/provider and device placement; CPU fallback cannot run Warp. |
+| CPU ONNX Runtime fails to replay Warp | Check CUDA device 0, the native adapter and the Warp version. The default CPU provider can run the adapter. |
 | Cross-context / owner-token error | Keep one node per active operation; leave explicit regions before another node starts. |
 | Replay mismatch | Inspect inputs, mutations, region boundaries, and logs; compare fresh inputs with the original before changing tolerances. |
 | Replayed sample 0 differs | The export keeps undeclared state between calls, usually an array allocated outside the node that is reset and then accumulated into. Declare it with `annotate.register_buffer()` or allocate it inside the node. |
 
-Deliver the full LEAPP bundle plus native-runtime setup information. Embedded kernels do not make the model self-contained: the destination needs the adapter for its ONNX/PT2 backend and compatible CUDA/runtime dependencies. Test loading and replay there when available. Do not claim portability from a CPU-only smoke test.
+## Runtime deployment
+
+Deliver the full bundle and match the Warp release used for export. Verify CUDA device 0 even for CPU model placement. Warm each model serially before concurrent use and compare fresh inputs on the deployment host.
+
+- **Native `leapp-rt`** includes the Warp operator. Provide the matching Warp SDK and NVIDIA driver. Python can discover an installed `warp-lang` package. For C++ or Rust, set `WARP_ROOT` to the SDK directory unless the build bundles it. An explicit `WARP_ROOT` takes precedence.
+- **Triton and `InferenceManager`** need separate adapters. Run `leapp-build-operators warp` against the deployed ONNX Runtime and LibTorch and expose Warp's `bin/` directory to the library loader. Verify the adapter for the selected backend.
 
 ## Only when maintaining LEAPP itself
 

@@ -26,7 +26,7 @@ Implement the same computation with supported traced Torch/NumPy operations. Pre
 
 A replacement must not call the patched function. Reject unsupported modes explicitly rather than silently approximating them. A patch is not an escape hatch for file I/O, simulator side effects, or stateful native code.
 
-Inside a node with variable sizes, check only fixed dimensions; a check on a variable dimension bakes in the captured size. Keep genuinely dynamic values as traced data; do not extract them into Python scalars or copy raw buffers. Do not call the original unsupported operation on traced inputs and then attach metadata to its result: that still loses the computation.
+Inside a node with variable sizes, check only fixed dimensions; a check on a variable dimension bakes in the captured size. Read runtime lengths through `torch.from_numpy(x).shape[i]` inside the node and consume them in Torch operations. In a nested `np.asarray` or `np.array`, a single native scalar can freeze while other leaves remain traced. For a nonempty vector, `x[:1].reshape(())` preserves a scalar-shaped array where `x[0]` would lose tracing. Test by changing that element at fixed length, then changing the length with the element held fixed. Do not call the original unsupported operation on traced inputs and then attach metadata to its result: that still loses the computation.
 
 ## Example: preserve nested OpenCV callers
 

@@ -124,6 +124,9 @@ CARGO_BAZEL_REPIN=1 bazel build //:lrt //bindings/cxx:libleapp_rt.so
 bazel mod deps
 ```
 
+Crate-universe also hashes package metadata in Cargo manifests. Regenerate the
+Bazel lock after description, keyword, or category edits even when dependency
+versions are unchanged; review the lock delta and keep CI's frozen check enabled.
 `Cargo.lock` remains the source of truth and is not overwritten. Optional
 ONNX/CUDA targets are `//:native_onnx_test` and `//:memory_test`; pass fixture,
 library, and CUDA settings using `--test_env` with the environment below.
@@ -172,6 +175,11 @@ cargo test --locked --lib -- --ignored --test-threads=1 engines::triton::tests::
 cargo test --locked --lib -- --ignored --test-threads=1 engines::tests::tensorrt \
   engines::native::tests::tensorrt
 ```
+
+On a CUDA 13 GPU host, build the `tensorrt_stream_test` target in the
+TensorRT plugin build directory and run it there. It checks the private
+capture stream's green context identity, priority and nonblocking flag without
+an engine fixture. The TensorRT GPU job also runs it.
 
 The first command needs ONNX Runtime's CUDA and TensorRT providers. The native
 TensorRT tests also need the plugin installed under `LEAPP_NATIVE_BACKENDS`
@@ -287,6 +295,11 @@ allowed and capture their own graphs. Native caller-owned
 outputs can bind directly; Triton copies ensemble results into supplied buffers
 and still requires intermediate output storage. Peers have independent feedback
 and workspaces but can share mutable model state; guard Torch and Warp execution.
+
+For self-contained TensorRT bundles with a SHA-256 digest on every plan,
+check the bytes at session open. Test both native plugin interfaces and
+Triton. Verify each plan before deserialization, including on independent
+reopens. Keep inspection-time checks for mixed bundles and possible sidecars.
 
 Set loader overrides before process startup. `TRITON_ROOT` and `CUDA_ROOT`
 select explicit installations; otherwise lookup uses the system loader followed
@@ -408,6 +421,12 @@ implement its `BackendPlugin` trait; C++ implementations derive from
 The header and module comments describe required methods, registration, ABI,
 ownership, and threading. Use `torch/plugin.cc` and its adjacent executor files
 as the shared TorchScript/NativeRT implementation example.
+
+Select `ArtifactSource::Path` for formats that resolve external files. For a
+self-contained model, the registry can request `ArtifactSource::Bytes`. C++
+plugins opt in with `LEAPP_NATIVE_BACKEND_BYTES(name, loader)` alongside the
+required path loader. Consume the borrowed bytes synchronously. The optional
+symbol leaves the v1 table unchanged and older plugins use the path loader.
 
 Every `BackendPlugin` method and loader argument has a C++ counterpart in
 `BackendPlugin` or `LoadContext`; change both in one commit with `detail/abi.h`,
@@ -726,17 +745,39 @@ python packaging/build_sdist.py
 `build_sdist.py` uses Maturin to include the core and shared binding sources. It
 prunes the unrelated C++ workspace entries from the source archive's Cargo lock
 file without changing any retained dependency version. The resulting archive
-builds with `--locked`. The `runtime-release.yml` workflow handles published
-`runtime-vVERSION` releases. It checks the tag and versions, runs
-`cargo publish --dry-run`, and stages the CUDA 13 plugins into that archive
-before building one `cp311-abi3` manylinux_2_39 wheel per architecture.
+builds with `--locked`. The shared `runtime-build.yml` workflow checks the tag
+and versions, runs `cargo publish --dry-run`, and stages the CUDA 13 plugins
+into that archive before building one `cp311-abi3` manylinux_2_39 wheel per
+architecture. Pushing a new `runtime-vVERSION` tag triggers
+`runtime-release.yml`, which calls that builder and then `release-draft.yml`
+to attach its validated artifacts to a GitHub release draft.
 Both wheels build on GitHub-hosted runners without a GPU, so the release does
 not run the CUDA install check (`check_installation.py --cuda`); run it
 manually on x86-64 and aarch64 GPUs. Native x86-64 and aarch64 runners audit the
 stable ABI and install the same wheel on CPython 3.11–3.14. CPU DLPack tests
 must pass on all eight combinations before the release assets are uploaded.
-The exporter uses `publish.yml` for its `v*` and `release-v*` tags.
-Neither workflow uploads packages to a registry.
+The Python 3.12 legs also install the wheel's TorchScript/NativeRT extras and
+run CPU inference through its bundled plugins. Native Rust and installed C++
+consumers build on both architectures, and Bazel tests consume the exact archive
+that is attached. Assembly requires both wheels, the crate, the sdist and the
+Bazel archive; `SHA256SUMS` accompanies those five artifacts.
+The exporter uses `publish.yml` and the shared `exporter-build.yml` for its
+`v*` and `release-v*` tags. Follow `CONTRIBUTING.md` to review and publish the
+draft manually. Never mark a runtime release as Latest.
+
+`release-rehearsal.yml` checks every PR targeting `main`, including forks.
+Runtime files, shared native operator sources and shared release inputs trigger
+both builders. Exporter-only changes run just the exporter build. Markdown and
+reStructuredText files in either package do not trigger builds.
+Its required check is `Release rehearsal`; failed change detection or a failed,
+cancelled, skipped or missing required build fails that check. Unrelated PRs
+into `main` return success without running the expensive builders.
+The rehearsal uses temporary local runtime tags in isolated CI checkouts so
+the production provenance checks remain active; it never pushes those tags.
+Both builders have read-only repository permissions and only save workflow
+artifacts. Only the shared draft job can write release assets. The
+rehearsal does not contact Kitmaker or publish to crates.io or conda-forge;
+those external services remain separate release steps.
 
 This workflow produces the core crate, Python sdist and wheels, and the
 Bazel module source archive. Conda packages come from the conda-forge feedstock. `--auditwheel skip` is only for the local SDK

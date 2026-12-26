@@ -37,7 +37,20 @@ pub(crate) fn read_bundle(path: &Path) -> Result<BundleData, BundleError> {
         super::shapes::compile(&mut description)?;
         validate::validate_structure(&description)
     })?;
-    for (name, node) in &mut description.models {
+    // The native TensorRT loader hashes the exact bytes it deserializes.
+    // Keep eager checks for mixed bundles and options that may name sidecars.
+    let verify_on_load = description.models.values().all(|node| {
+        backend_name(&node.parameters.backend) == "trt"
+            && node.parameters.sha256sum.is_some()
+            && node.original_parameters.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "backend" | "model_path" | "sha256sum" | "md5sum"
+                )
+            })
+    });
+    let mut checks = Vec::new();
+    let resolved = description.models.iter_mut().try_for_each(|(name, node)| {
         in_phase(path, "artifact", || {
             let parameters = &mut node.parameters;
             ensure!(
@@ -56,11 +69,27 @@ pub(crate) fn read_bundle(path: &Path) -> Result<BundleData, BundleError> {
             } else {
                 normalize(&std::path::absolute(&parameters.model_path)?)
             };
-            verify_artifact(parameters).with_context(|| {
-                format!("node {name} artifact {}", parameters.model_path.display())
-            })
-        })?;
-    }
+            let model = &parameters.model_path;
+            let metadata = fs::metadata(model)
+                .with_context(|| format!("node {name} artifact {}", model.display()))?;
+            ensure!(
+                metadata.is_file(),
+                "node {name} artifact {}: artifact is not a regular file",
+                model.display()
+            );
+            if !verify_on_load && parameters.sha256sum.is_some() {
+                checks.push(Checksum {
+                    name,
+                    parameters,
+                    size: metadata.len(),
+                });
+            }
+            Ok(())
+        })
+    });
+    // A later resolution error must not mask an earlier invalid digest.
+    in_phase(path, "artifact", || verify_checksums(&checks))?;
+    resolved?;
     let initial_values = in_phase(path, "initial_state", || {
         if let Some(initial) = description
             .pipeline
@@ -109,21 +138,68 @@ pub(crate) fn backend_name(name: &str) -> &str {
     }
 }
 
-fn verify_artifact(parameters: &NodeParameters) -> Result<()> {
-    ensure!(
-        fs::metadata(&parameters.model_path)?.is_file(),
-        "artifact is not a regular file"
-    );
-    if let Some(expected) = &parameters.sha256sum {
-        let mut artifact = fs::File::open(&parameters.model_path)?;
+struct Checksum<'a> {
+    name: &'a str,
+    parameters: &'a NodeParameters,
+    size: u64,
+}
+
+impl NodeParameters {
+    // Path-only consumers must check the file before handing it to the backend.
+    pub(crate) fn verify_path_checksum(&self) -> Result<()> {
+        let Some(expected) = &self.sha256sum else {
+            return Ok(());
+        };
+        let mut artifact = fs::File::open(&self.model_path)?;
         let mut hash = Sha256::new();
         io::copy(&mut artifact, &mut hash)?;
-        let actual = format!("{:x}", hash.finalize());
-        ensure!(
-            actual.eq_ignore_ascii_case(expected),
-            "SHA256 mismatch: expected {expected}, got {actual}"
-        );
+        check_sha256(hash, expected)
     }
+}
+
+impl Checksum<'_> {
+    fn verify(&self) -> Result<()> {
+        self.parameters.verify_path_checksum().with_context(|| {
+            format!(
+                "node {} artifact {}",
+                self.name,
+                self.parameters.model_path.display()
+            )
+        })
+    }
+}
+
+fn verify_checksums(checks: &[Checksum<'_>]) -> Result<()> {
+    // Hash large files in pairs. Only one helper runs at a time, and the
+    // caller checks the earlier files first to keep diagnostics in order.
+    let mut remaining = checks;
+    while let Some((index, second)) = remaining
+        .iter()
+        .enumerate()
+        .filter(|(_, check)| check.size >= 4 * 1024 * 1024)
+        .nth(1)
+    {
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new().spawn_scoped(scope, || second.verify());
+            remaining[..index].iter().try_for_each(Checksum::verify)?;
+            match worker {
+                Ok(worker) => worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("artifact verification worker failed"))?,
+                Err(_) => second.verify(),
+            }
+        })?;
+        remaining = &remaining[index + 1..];
+    }
+    remaining.iter().try_for_each(Checksum::verify)
+}
+
+pub(crate) fn check_sha256(hash: Sha256, expected: &str) -> Result<()> {
+    let actual = format!("{:x}", hash.finalize());
+    ensure!(
+        actual.eq_ignore_ascii_case(expected),
+        "SHA256 mismatch: expected {expected}, got {actual}"
+    );
     Ok(())
 }
 

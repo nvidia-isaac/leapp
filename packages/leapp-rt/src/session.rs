@@ -356,17 +356,33 @@ impl Session {
         inputs: &HashMap<&str, BorrowedTensor<'_>>,
         buffers: &mut HashMap<&str, OutputBuffer<'_>>,
     ) -> Result<RunResult, RuntimeError> {
-        self.execute(inputs, buffers)
-            .map_err(|error| match error.downcast::<RuntimeError>() {
-                Ok(error) => error,
-                Err(error) => RuntimeError::new("execute", error),
-            })
+        self.execute(inputs, buffers, true).map_err(execution_error)
+    }
+
+    /// Submit prepared native TensorRT work without waiting for the GPU.
+    ///
+    /// # Safety
+    /// Use a fixed, stateless TensorRT pipeline with all buffers on one GPU,
+    /// one caller stream, and no staging. Order input writes on that stream.
+    /// Keep the session, stream, context and allocations alive and exclusive
+    /// through completion, including on error. Check stream errors before using
+    /// outputs. For external capture, warm the same bindings first, disable
+    /// per-model replay and retain everything through graph destruction and
+    /// completion of all launches.
+    pub unsafe fn enqueue_into(
+        &mut self,
+        inputs: &HashMap<&str, BorrowedTensor<'_>>,
+        buffers: &mut HashMap<&str, OutputBuffer<'_>>,
+    ) -> Result<RunResult, RuntimeError> {
+        self.execute(inputs, buffers, false)
+            .map_err(execution_error)
     }
 
     fn execute(
         &mut self,
         inputs: &HashMap<&str, BorrowedTensor<'_>>,
         buffers: &mut HashMap<&str, OutputBuffer<'_>>,
+        synchronize: bool,
     ) -> anyhow::Result<RunResult> {
         let engine = self.engine()?;
         let mut remaining = buffers.iter();
@@ -426,6 +442,18 @@ impl Session {
                 .iter()
                 .map(|(name, tensor)| (name.as_str(), unsafe { tensor.borrow() })),
         );
+        if !synchronize {
+            // No temporary result allocations or feedback copies may outlive this call.
+            ensure!(
+                buffers.len() == self.output_specs.len() && self.feedback.is_empty(),
+                "unsynchronized execution requires caller-provided outputs and no feedback"
+            );
+            // SAFETY: only enqueue_into selects this path and transfers completion to the caller.
+            unsafe { engine.enqueue(&values, buffers)? };
+            return Ok(RunResult {
+                outputs: IndexMap::new(),
+            });
+        }
         let mut outputs = engine.run(&values, &self.engine_placement, buffers)?;
         if !buffers.is_empty() {
             for name in &self.feedback_sources {
@@ -481,6 +509,13 @@ impl Session {
         Ok(RunResult {
             outputs: public_outputs,
         })
+    }
+}
+
+fn execution_error(error: anyhow::Error) -> RuntimeError {
+    match error.downcast::<RuntimeError>() {
+        Ok(error) => error,
+        Err(error) => RuntimeError::new("execute", error),
     }
 }
 

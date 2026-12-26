@@ -12,6 +12,8 @@ the export: a later input with a different count would fail. ``len()`` always
 returns a plain int in Python and cannot stay symbolic.
 """
 
+import onnxruntime as ort
+import pytest
 import torch
 
 import leapp
@@ -23,6 +25,18 @@ from tests.functional_tests.base import LEAPPFunctionalTestBase
 # Two positives, then three: the traced count differs between samples.
 SAMPLES = [torch.tensor([[1.0, -1.0, 2.0]]), torch.tensor([[1.0, 3.0, 2.0]])]
 UNSEEN = torch.tensor([[-1.0, -2.0, 5.0]])  # one positive
+
+
+def _xfail_slice_guard_before(version):
+    return pytest.mark.xfail(
+        tuple(int(part) for part in torch.__version__.split(".")[:2]) < version,
+        reason="Torch cannot guard on the length of the data-dependent slice",
+        raises=pytest.RaisesExc(
+            RuntimeError,
+            match=r"Could not guard on data-dependent expression (?:Eq|Ne)\(.*//2.*, 1\)",
+        ),
+        strict=True,
+    )
 
 
 def _shape_index(x):
@@ -62,15 +76,19 @@ def _shape_tensor(x):
 
 
 class TestDataDependentShapes(LEAPPFunctionalTestBase):
-    def _export_and_check(self, fn):
-        leapp.start(self.TEST_GRAPH_NAME, max_cached_io=len(SAMPLES))
-        for sample in SAMPLES:
+    def _export_and_check(
+        self, fn, backend="onnx-torchscript", samples=SAMPLES, fresh=(UNSEEN,)
+    ):
+        leapp.start(self.TEST_GRAPH_NAME, max_cached_io=len(samples))
+        for sample in samples:
             x = annotate.input_tensors("node", [TensorSemantics("x", sample)])
             annotate.output_tensors(
                 "node",
                 [TensorSemantics("y", fn(x))],
-                export_with="onnx-torchscript",
-                backend_params={"opset_version": 17},
+                export_with=backend,
+                backend_params={"opset_version": 17}
+                if backend == "onnx-torchscript"
+                else {},
             )
         leapp.stop()
         # Validation replays every cached sample, so a baked count fails here.
@@ -79,9 +97,16 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
         manager = InferenceManager(
             f"{self.TEST_GRAPH_NAME}/{self.TEST_GRAPH_NAME}.yaml"
         )
-        for value in (*SAMPLES, UNSEEN):
-            actual = torch.as_tensor(manager.run_policy({"node/x": value})["node/y"])
-            torch.testing.assert_close(actual.float(), fn(value).float())
+        self._check_replay(manager, fn, (*samples, *fresh))
+        return manager
+
+    def _check_replay(self, manager, fn, values):
+        device = manager.nodes["node"].device
+        for value in values:
+            actual = torch.as_tensor(
+                manager.run_policy({"node/x": value.to(device)})["node/y"]
+            )
+            torch.testing.assert_close(actual.cpu(), fn(value))
 
     def test_reshape_with_nonzero_count(self):
         self._export_and_check(_shape_index)
@@ -94,6 +119,69 @@ class TestDataDependentShapes(LEAPPFunctionalTestBase):
 
     def test_tensor_built_from_shape(self):
         self._export_and_check(_shape_tensor)
+
+    def test_strided_assignment_to_copied_data_dependent_tensor(self):
+        """Re-entry and saved artifacts retain shapes of copied selections.
+
+        Counts 2/3 exercise cached validation; unseen counts 4/1 test beyond
+        the capture maximum and a singleton without changing external shapes.
+        Explicit nonzero avoids Dynamo ONNX's unrelated masked_select lowering.
+        """
+
+        def assign(x):
+            indices = torch.nonzero(x > 0).flatten()
+            selected = x[indices].clone().detach().to(dtype=torch.float64)
+            grid = selected.reshape(selected.shape[0], 1).expand(-1, 6).clone()
+            grid[:, 1::3] = grid[:, 2::3] + 10
+            return grid.sum(dim=0, keepdim=True)
+
+        samples = [torch.tensor(v) for v in ([1.0, -1, 2, -2], [1.0, 3, 2, -2])]
+        fresh = [torch.tensor(v) for v in ([2.0, 4, 6, 8], [-1.0, -2, 5, -4])]
+        empty = torch.tensor([-1.0, -2, -3, -4])
+        for backend in ("pt2", "onnx-dynamo", "onnx-torchscript"):
+            with self.subTest(backend=backend):
+                manager = self._export_and_check(assign, backend, samples, fresh)
+                with self.subTest(positive_count=0):
+                    if (
+                        backend.startswith("onnx-")
+                        and manager.nodes["node"].device == "cuda"
+                        and ort.__version__ == "1.26.0"
+                    ):
+                        self.skipTest("ORT 1.26.0 CUDA ReduceSum rejects empty axes")
+                    self._check_replay(manager, assign, [empty])
+
+    @_xfail_slice_guard_before((2, 9))
+    def test_assignment_to_open_ended_slice_pt2(self):
+        """Reload the PT2 program and check that the write reaches the new end."""
+        self._check_open_ended_slice("pt2")
+
+    @_xfail_slice_guard_before((2, 8))
+    def test_assignment_to_open_ended_slice_onnx_dynamo(self):
+        """Check that ONNX conversion preserves the write as the selection grows."""
+        self._check_open_ended_slice("onnx-dynamo")
+
+    def _check_open_ended_slice(self, backend):
+        def assign(x):
+            selected = x[torch.nonzero(x > 0).flatten()].clone()
+            selected[selected.shape[0] // 2 :] = 10.0
+            return selected.sum().reshape(1)
+
+        samples = [torch.tensor(v) for v in ([1.0, 2, -3, -4], [-1.0, 4, -2, 7])]
+        fresh = [torch.arange(1.0, 5.0)]
+        self._export_and_check(assign, backend, samples, fresh)
+
+    def test_row_assignment_with_fixed_length_indices(self):
+        """Legacy ONNX cannot export an _unsafe_view of an expanded row."""
+
+        def assign(x):
+            result = x[:, None].expand(-1, 2).clone()
+            result[x[:2].long()] = torch.tensor([1.0, 5.0])
+            return result
+
+        samples = [torch.tensor(v) for v in ([0.0, 2, 1, 3], [3.0, 1, 0, 2])]
+        self._export_and_check(
+            assign, samples=samples, fresh=[torch.tensor([2.0, 3, 1, 0])]
+        )
 
     def test_declared_axis_bounds_data_dependent_output(self):
         """A declared output axis bounds a size the exporter cannot bound.

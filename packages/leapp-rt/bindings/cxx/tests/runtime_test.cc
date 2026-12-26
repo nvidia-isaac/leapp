@@ -156,6 +156,10 @@ void OutputBuffers(const std::filesystem::path& fixtures) {
   CHECK(result.names().empty());
   CHECK((output == std::array<float, 6>{0, 2, 2, 2, 2, 0}));
   output.fill(99);
+  // A rejected submission must not update feedback or the output buffer.
+  CHECK(!session.Run({{"accumulator/observation", &source}}, &result,
+                     {{"accumulator/next", &target}}, {.synchronize = false}).ok());
+  CHECK(output[1] == 99);
   Expect(Step(session), 3);
   Expect(first, 1);
   target.dtype.code = kDLInt;
@@ -389,6 +393,60 @@ void ConcurrentSessions(const std::filesystem::path& fixtures) {
 }
 
 #ifdef LEAPP_TEST_CUDA
+// Optional native TensorRT fixture. Capture fails if either model waits.
+void TensorRTCapture(const std::filesystem::path& fixtures) {
+  cudaStream_t stream;
+  CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess);
+  lrt::Bundle bundle;
+  Ok(lrt::Bundle::Open(fixtures / "policy.yaml", &bundle));
+  lrt::SessionOptions options;
+  options.device = lrt::ExecutionDevice::kCuda;
+  options.cuda_streams[0] = stream;
+  lrt::Session session;
+  Ok(lrt::Session::Open(bundle, options, &session));
+
+  int64_t shape = 4;
+  constexpr size_t bytes = 4 * sizeof(float);
+  auto allocate = [&] {
+    DLTensor t{nullptr, {kDLCUDA, 0}, 1, {kDLFloat, 32, 1}, &shape, nullptr, 0};
+    CHECK(cudaMalloc(&t.data, bytes) == cudaSuccess);
+    CHECK(cudaMemsetAsync(t.data, 0, bytes, stream) == cudaSuccess);
+    return t;
+  };
+  auto input = allocate(), bias = allocate(), output = allocate();
+  const lrt::NamedTensor inputs[] = {{"preprocess/observation", &input},
+                                    {"policy/bias", &bias}};
+  const lrt::NamedTensor outputs[] = {{"policy/action", &output}};
+  lrt::RunResult result;
+  CHECK(cudaStreamSynchronize(stream) == cudaSuccess);
+  Ok(session.Run(inputs, &result, outputs));
+  CHECK(cudaStreamQuery(stream) == cudaSuccess);
+
+  cudaGraph_t graph;
+  cudaGraphExec_t executable;
+  CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess);
+  const auto status = session.Run(inputs, &result, outputs, {.synchronize = false});
+  CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess);
+  Ok(status);
+  CHECK(cudaGraphInstantiate(&executable, graph, 0) == cudaSuccess);
+  for (float value : {2.f, 7.f}) {
+    std::array<float, 4> data{value, value, value, value};
+    CHECK(cudaMemcpyAsync(input.data, data.data(), bytes, cudaMemcpyHostToDevice,
+                          stream) == cudaSuccess);
+    CHECK(cudaGraphLaunch(executable, stream) == cudaSuccess);
+    CHECK(cudaStreamSynchronize(stream) == cudaSuccess);
+    CHECK(cudaMemcpy(data.data(), output.data, bytes, cudaMemcpyDeviceToHost) == cudaSuccess);
+    for (size_t i = 0; i < data.size(); ++i) {
+      CHECK(data[i] == (value + 1) * (i + 2));
+    }
+  }
+  CHECK(cudaGraphExecDestroy(executable) == cudaSuccess);
+  CHECK(cudaGraphDestroy(graph) == cudaSuccess);
+  Ok(session.Close());
+  for (auto t : {input, bias, output}) CHECK(cudaFree(t.data) == cudaSuccess);
+  CHECK(cudaStreamDestroy(stream) == cudaSuccess);
+}
+
 void CudaBuffers(const std::filesystem::path& fixtures) {
   const std::array<float, 4> data = {1, 2, 3, 4};
   void* device = nullptr;
@@ -455,6 +513,10 @@ int main(int argc, char** argv) {
 #ifdef LEAPP_TEST_CUDA
     DefaultEngine(fixtures, true);
     CudaBuffers(fixtures);
+    if (const char* trt = std::getenv("LEAPP_TENSORRT_FIXTURES");
+        trt && TestEngine() == lrt::EngineKind::kNative) {
+      TensorRTCapture(trt);
+    }
 #else
     CHECK(false && "CUDA tests were not enabled at build time");
 #endif

@@ -143,6 +143,11 @@ fi
 
 # Test-only builds for runtime-tests.sh. No package includes them.
 case "$backend" in
+  tensorrt)
+    build="$work/packages/build-tensorrt"
+    pixi run --locked cmake --build "$build" --target tensorrt_stream_test
+    "$build/tensorrt_stream_test"
+    ;;
   onnx)
     # C++ binding tests, including CUDA inputs and outputs.
     pixi run --locked cmake -S bindings/cxx -B "$work/build-cxx" -GNinja \

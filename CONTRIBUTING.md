@@ -25,6 +25,27 @@ Keep the Ruff version in `pyproject.toml` and `.github/workflows/ci.yml` in sync
 and regenerate `uv.lock` when upgrading. Formatting does not run lint fixes or
 sort imports.
 
+#### Preparing a release
+
+Merging into `main` leaves release timing up to maintainers. Choose the
+commit and a tag matching its package version. Use `vVERSION` (or
+`release-vVERSION`) for the exporter and `runtime-vVERSION` for the runtime.
+Push each tag separately to the upstream repository.
+
+```bash
+git tag "$tag" "$commit"
+git push origin "refs/tags/$tag"
+```
+
+The tag build validates the package and attaches its files to a GitHub
+release draft. Wait for the workflow to succeed before publishing. If an
+upload fails, rerun the failed job for the same tag. It replaces matching
+files and keeps your title and notes.
+
+In GitHub Releases, review the files, edit the notes and choose **Publish
+release** when ready. Only mark the newest stable exporter release as
+**Latest**. Registry publication remains a separate step.
+
 #### Signing Your Work
 
 * We require that all contributors "sign-off" on their commits. This certifies that the contribution is your original work, or you have rights to submit it under the same license, or a compatible license.

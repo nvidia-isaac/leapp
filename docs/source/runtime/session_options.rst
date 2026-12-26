@@ -435,7 +435,18 @@ when replay is disabled.
   outputs whose destination writes ONNX Runtime may skip.
 * **TensorRT engine capture:** On the first call, each session waits for any
   caller-supplied stream, then runs and captures the node on a private stream.
-  Later calls launch the graph on the configured execution stream.
+  Later calls launch the graph on the configured execution stream. The private
+  stream inherits the caller's priority and CUDA green context, if any.
+  For green contexts, use a plugin and TensorRT runtime built with CUDA 13
+  or newer, a compatible driver and a TensorRT version supporting green
+  contexts. Build the engine with a profiling stream matching the target
+  partition. Keep the original green context alive until the session and
+  all peers close. A different context with identical resources cannot
+  replace it. If the driver supports green contexts but the query API is
+  unavailable, the plugin runs eagerly on the supplied stream.
+  If a green context is detected but creating a matching stream is
+  unsupported, session creation fails. Disable replay for that node or
+  upgrade the plugin and driver.
 * **Session lifecycle:** ``new_session`` is unavailable when an ONNX node replays;
   open an independent session instead. Peers of sessions that replay only
   ``trt`` nodes capture their own graphs. ``reset`` restores feedback without
@@ -457,12 +468,14 @@ For native execution, set the stream for device 0 in ``SessionOptions.cuda_strea
 * **C++:** ``options.cuda_streams[0] = stream;`` borrows a ``cudaStream_t`` or ``CUstream``.
 * **Rust:** ``options.cuda_streams.insert(0, unsafe { lrt::CudaStream::from_raw(raw_stream) });``
 
-Keep each stream's primary context alive until the session and every peer close.
+Keep each stream's primary context and any associated green context alive
+until the session and every peer close.
 C++ and Rust callers also keep the borrowed stream alive for that lifetime.
 Initialization validates that the stream belongs to the selected device.
 
 Null and ``cudaStreamLegacy`` select the legacy default stream.
 ``cudaStreamPerThread`` is unsupported because sessions may move between threads.
-Inputs must already be ready and runs complete before return. Peers inherit
+By default inputs must be ready and runs complete before return. See
+:ref:`runtime-enqueue` for the native TensorRT exception. Peers inherit
 supplied streams and their ordering, which can limit overlap; backends may use
 auxiliary streams with synchronization.

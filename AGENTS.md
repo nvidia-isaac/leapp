@@ -22,7 +22,7 @@ skill installations.
 
 | If you are changing… | Read this before editing |
 |---|---|
-| Tracing, `TracedData` / `TracedTensor` / `TracedNpArray`, indexing, mutation, node-boundary identity, FX proxies, NumPy dispatch | [SKILL.md](SKILL.md), especially "Preserve graph connections and computation" and "Diagnose trace loss before changing exporters"; implementation in `leapp/leapp_graph/` |
+| Tracing, `TracedData` / `TracedTensor` / `TracedNpArray`, indexing, mutation, node-boundary identity, FX proxies, NumPy dispatch | [Tracing internals](references/tracing.md) and the connection and trace-loss sections of [SKILL.md](SKILL.md) |
 | Warp tracing (`TracedWpArray`, APIC, `warp_op`) | [Warp guide](references/warp.md) |
 | Public annotate/lifecycle API or docs examples | `docs/source/api/index.rst` plus the matching guide under `docs/source/` |
 | Semantic declarations, validation, or serialization | `docs/source/semantics/usage.rst`, `leapp/leapp_graph/leapp_node.py`, and `tests/unit_tests/test_tensor_semantics.py` |
@@ -208,6 +208,27 @@ a tested dependency environment and caches in writable locations; account for
 cost across the Python/backend matrix. Changing which compatibility checks CI
 runs is a separate policy change, not an implicit consequence of test cleanup.
 
+Release rehearsals run through `.github/workflows/release-rehearsal.yml` on
+all PRs targeting `main`, regardless of source branch or fork. Exporter sources,
+visualization and Python packaging inputs trigger the exporter build. Runtime
+files, shared native operator sources and shared release inputs trigger both
+builds. Skip Markdown and reStructuredText changes in either package.
+Keep runtime paths aligned with `ci.yml` except for these docs. The stable
+`Release rehearsal` check must fail when change detection fails or either
+required artifact builder fails, is cancelled, or is skipped. Unrelated PRs
+must report success through that same check without building. Keep actual
+builds and validation in `exporter-build.yml` and `runtime-build.yml`.
+Rehearsals save workflow artifacts and never push tags or publish packages.
+
+Creating an exporter or runtime version tag runs the corresponding read-only
+builder. Only `release-draft.yml` gets write access to attach the validated
+files to a GitHub release draft. Keep retries safe for edited drafts and
+refuse to touch published releases. Maintainers choose the commit, push the
+tag and publish manually as described in `CONTRIBUTING.md`.
+Validate workflow interfaces with Actionlint and run
+`packages/leapp-rt/tests/deployment/test_packaging.py` after changing the gate,
+tag handling, final distribution assembly or draft uploads.
+
 Before enabling parallel tests, isolate output directories and mutable global
 state. Many existing tests share `test_graph`, global patches, and CUDA capture
 resources, so parallelism requires checking those assumptions first.
@@ -261,6 +282,11 @@ lint fixes or import sorting; keep those changes out of formatting-only work.
 When upgrading Ruff, update the dependency and `required-version` in
 `pyproject.toml`, the install pin in `.github/workflows/ci.yml`, and `uv.lock`
 together.
+
+The exporter and both Warp extras install CPU `onnxruntime`. CI checks Warp
+replay with this installation, then replaces the CPU wheel with
+`onnxruntime-gpu` for CUDA provider tests. Keep the wheels separate and
+build the operators against the corresponding headers in each step.
 
 ### Native operator builds
 
@@ -391,6 +417,23 @@ User-facing integration recipes belong here, not in this file.
 - NumPy capture checks graph structure and mutation safety. Leave numerical
   comparisons to final exported-node validation; do not add per-call eager
   parity checks to the adapter.
+- Observe native Torch views through the session's `TorchFunctionMode`.
+  Handle NumPy mask writes in `TracedNpArray.__torch_function__` so worker
+  threads also check ownership before Torch consumes the array.
+  Assigning `torch.Tensor.__getitem__` or `__setitem__` changes CPython sequence
+  slots even after restoring the descriptors. Cover native scalar-tensor
+  construction before, during, and after sessions, including failed setup.
+  Capture belongs to the thread that called `start()`: reject cross-thread
+  annotations, traced operations, and lifecycle calls before resetting the
+  owner or removing its mode. Verify the original thread can still stop.
+- Use `TracedData.native` to unwrap a carrier to its native value without
+  tracing. Tensor and array values share storage. Keep `.data` available for
+  the underlying library's semantics; do not override it for unwrapping.
+  Torch `.data` reads lower to `detach`. Storage rebinding through `.data =`
+  binds the receiver to the donor's proxy, preserving its old storage aliases.
+  Uncapturable donor aliases execute eagerly and receive a failed-capture proxy;
+  reject required failures during output dependency traversal, not assignment.
+  Rebind its proxy directly rather than recording a write to the old storage.
 - Prefer extending `TracedData` once (`_map_structure`, index lowering,
   port preserve/clear) over copying logic into tensor, NumPy, and Warp
   classes. Warp value semantics live on `TracedWpArray`; `WarpPatchBackend`
@@ -402,6 +445,15 @@ User-facing integration recipes belong here, not in this file.
   such as `wp.map` reach covered APIs without wrappers. Segment
   lifecycle stays in `warp/session.py`, `warp_op.py`, and
   `warp/warp_segment.py`.
+- Preserve data-dependent shape provenance through tensor copies and aliases.
+  Size reads must honor suppression and replaced-graph guards. Indexed
+  assignment positions, broadcasting, and reshapes must use runtime shapes
+  when the destination or selection can vary; retain the fixed-shape path
+  otherwise. Test changed counts with fixed external input dimensions.
+  For `selected[selected.shape[0] // 2:]` writes after `nonzero`, keep the
+  PT2 and ONNX Dynamo regression tests separate. Only the data-dependent
+  slice length guard is an expected failure on Torch <2.9 for PT2 and
+  <2.8 for ONNX Dynamo. Keep replay mismatches as failures on every version.
 - When a node records an in-place write or autocast, `functionalize_graph`
   rebuilds its FX graph in place from `torch.export`. Placeholders keep their
   names; every other node is replaced and renamed, LEAPP `node.meta` keys are

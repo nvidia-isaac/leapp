@@ -99,13 +99,14 @@ class BufferTracker:
         self._export_manager = export_manager
         self._buffer_names = set(buffer_names) if buffer_names is not None else None
         self._injected: dict[str, _BufferInfo] = {}
+        self._state_buffers: dict[str, str] = {}
         self._collected = False
 
     def inject(self) -> None:
         """Replace registered buffers with TracedTensors via ``state_tensors()``."""
         from leapp.export_manager import ExportManager
 
-        if not ExportManager._interpret_graph:
+        if not ExportManager.is_interpret_graph_enabled():
             return
 
         traced_node = self._export_manager.nodes.get(self._node_name)
@@ -177,7 +178,7 @@ class BufferTracker:
         from leapp.export_manager import ExportManager
         from leapp.leapp_graph.traced_node import TracedTensorNode
 
-        if not ExportManager._interpret_graph or not self._injected:
+        if not ExportManager.is_interpret_graph_enabled() or not self._injected:
             self._collected = True
             return
 
@@ -193,6 +194,7 @@ class BufferTracker:
             current = getattr(info.owning_module, info.attr_name)
             if current is not info.original_traced:
                 mutated[info.clean_name] = current
+                self._state_buffers[info.clean_name] = full_name
             else:
                 non_mutated.append(info.clean_name)
 
@@ -250,6 +252,13 @@ class BufferTracker:
             )
 
         self._collected = True
+
+    def state_values(self) -> dict[str, torch.Tensor]:
+        """Read the buffers identified as feedback during the initial capture."""
+        return {
+            name: self._model.get_buffer(path)
+            for name, path in self._state_buffers.items()
+        }
 
     def restore(self) -> None:
         """Re-register original buffers on the model.

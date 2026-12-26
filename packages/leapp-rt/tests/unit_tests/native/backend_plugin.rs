@@ -126,7 +126,11 @@ fn dynamic_only_trait_defaults_and_peers_preserve_output_ownership() {
     assert!(!model.is_prepared());
     assert_eq!(model.input_alignment(), 0);
     assert_eq!(
-        backends::error("execute", unsafe { model.run(&[], &[], &[]) }.unwrap_err()).code(),
+        backends::error(
+            "execute",
+            unsafe { model.run(&[], &[], &[], true) }.unwrap_err()
+        )
+        .code(),
         crate::ErrorCode::Unsupported
     );
     // SAFETY: empty slices have no storage to retain; this optional path rejects them.
@@ -237,6 +241,7 @@ impl BackendPlugin for PreparedProbe {
         inputs: &[(&str, BorrowedTensor<'_>)],
         routes: &[InputRoute],
         bindings: &[(usize, DLTensor)],
+        _synchronize: bool,
     ) -> anyhow::Result<()> {
         self.runs.fetch_add(1, Ordering::SeqCst);
         self.outcome.map_err(anyhow::Error::msg)?;

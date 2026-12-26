@@ -99,7 +99,7 @@ pub enum MemoryLocation {
     },
 }
 
-/// Session execution over shared loaded models. Calls complete before returning.
+/// Session execution over shared loaded models. Only enqueue may return before completion.
 /// Session output destinations are validated at construction; internal callers
 /// using other placements validate those before execution. Native uses the input
 /// order established by Session: public declarations, then private defaults and
@@ -116,6 +116,21 @@ pub(crate) trait Engine: Send + Sync {
         placement: &OutputPlacement,
         outputs: &mut std::collections::HashMap<&str, OutputBuffer<'_>>,
     ) -> Result<IndexMap<String, SharedTensor>, RuntimeError>;
+    /// # Safety
+    /// The caller guarantees the stream and storage contract of Session::enqueue_into.
+    unsafe fn enqueue(
+        &self,
+        _inputs: &[(&str, BorrowedTensor<'_>)],
+        _outputs: &mut std::collections::HashMap<&str, OutputBuffer<'_>>,
+    ) -> Result<(), RuntimeError> {
+        Err(RuntimeError::new(
+            "execute",
+            crate::error::Unsupported(
+                "this engine does not support unsynchronized execution".into(),
+            )
+            .into(),
+        ))
+    }
     /// Always produce independent, ready storage, even at the same location.
     fn copy(
         &self,

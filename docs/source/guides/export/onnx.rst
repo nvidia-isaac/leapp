@@ -15,13 +15,44 @@ LEAPP exposes two exporters from :mod:`torch.onnx`:
   as ``nn.GRU`` and ``nn.LSTM``. See ``examples/stateful_gru_export.py`` for a
   complete example.
 
+.. _onnx-runtime-export-installation:
+
 Installation
 ------------
 
-ONNX export and CPU execution need no extra install: ``onnx``,
-``onnxscript`` and ``onnxruntime`` are LEAPP dependencies. For GPU execution,
-install ``onnxruntime-gpu``. The ``warp-cu12`` and ``warp-cu13`` extras already
-include it.
+``pip install leapp`` includes ``onnx``, ``onnxscript`` and the CPU build of
+``onnxruntime`` for export, validation and replay. The Warp extras keep this
+build. Use a fresh environment if you already have ``onnxruntime-gpu``
+installed. The two wheels write to the same files.
+
+For optional CUDA execution in the exporter, install LEAPP first, then
+replace the runtime in a dedicated environment. If both wheels were
+installed, the same steps repair the installation.
+
+.. code-block:: bash
+
+   python -m pip uninstall -y onnxruntime onnxruntime-gpu
+
+Choose the wheel for your CUDA version.
+
+.. tab-set::
+
+   .. tab-item:: CUDA 12
+
+      .. code-block:: bash
+
+         python -m pip install "onnxruntime-gpu[cuda,cudnn]>=1.20.0,<1.27"
+
+   .. tab-item:: CUDA 13
+
+      .. code-block:: bash
+
+         python -m pip install "onnxruntime-gpu[cuda,cudnn]>=1.27.0"
+
+Check that ``onnxruntime.get_available_providers()`` lists
+``CUDAExecutionProvider``. Rebuild native operators after switching runtimes.
+Pip treats the wheels as separate packages, so ``pip check`` will report
+LEAPP's CPU dependency as missing and reinstalling LEAPP can bring it back.
 
 ONNX backend parameters
 -----------------------

@@ -53,6 +53,7 @@ class Bundle {
   Bundle() = default;
 
   /// @brief Open into an empty destination. Failure preserves *bundle.
+  /// Self-contained, fully hashed TensorRT bundles verify plans at session open.
   static Status Open(const std::filesystem::path& path, Bundle* bundle);
 
   bool is_valid() const { return data_ != nullptr; }

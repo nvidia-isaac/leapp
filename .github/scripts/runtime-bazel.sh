@@ -32,3 +32,8 @@ printf '\narchive_override(module_name = "leapp_rt", urls = ["file://%s/runtime.
 cd "$task_dir/consumer"
 bazel --output_user_root="$task_dir/cache" test //... \
   --symlink_prefix=/ --test_output=errors
+
+# A release attaches the exact archive consumed above, rather than rebuilding it.
+if (($#)); then
+  cp "$task_dir/runtime.tar.gz" "$1"
+fi

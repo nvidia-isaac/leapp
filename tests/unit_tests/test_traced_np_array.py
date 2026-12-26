@@ -61,7 +61,7 @@ def _capture_numpy(fn, *inputs):
     assert len(outputs) == len(references)
     for output, reference in zip(outputs, references):
         _assert_numpy_output(
-            torch.from_numpy(np.array(output.data, copy=True)), reference
+            torch.from_numpy(np.array(output.native, copy=True)), reference
         )
     ctx.compile_trace({f"y{i}": x for i, x in enumerate(outputs)})
     return ctx.m
@@ -306,7 +306,7 @@ class TestTracedNpArray(unittest.TestCase):
         x = ctx.create_input(np.array([1.0, 2.0, 3.0]), name="x")
         y = x.copy()
         self.assertIsInstance(y, TracedNpArray)
-        np.testing.assert_array_almost_equal(y.data, x.data)
+        np.testing.assert_array_almost_equal(y.native, x.native)
 
     def test_method_astype(self):
         """Test .astype() method."""
@@ -315,7 +315,7 @@ class TestTracedNpArray(unittest.TestCase):
         y = x.astype(np.float32)
         self.assertIsInstance(y, TracedNpArray)
         self.assertEqual(y.dtype, np.float32)
-        np.testing.assert_array_almost_equal(y.data, x.data)
+        np.testing.assert_array_almost_equal(y.native, x.native)
 
     def test_method_astype_int(self):
         """Test .astype() to integer type."""
@@ -333,7 +333,7 @@ class TestTracedNpArray(unittest.TestCase):
         # View as same dtype should return TracedNpArray
         y = x.view(np.float64)
         self.assertIsInstance(y, TracedNpArray)
-        np.testing.assert_array_almost_equal(y.data, x.data)
+        np.testing.assert_array_almost_equal(y.native, x.native)
 
     def test_method_copy_compiled(self):
         """Test .copy() method compiles correctly."""
@@ -384,7 +384,7 @@ class TestTracedNpArray(unittest.TestCase):
         for result in aliases:
             self.assertIs(result, x)
 
-        np.testing.assert_array_equal(derived[-1], np.cbrt(x.data))
+        np.testing.assert_array_equal(derived[-1], np.cbrt(x.native))
 
         # The boundary value itself is untouched and still carries its node.
         self.assertIsInstance(x, TracedNpArray)
@@ -1551,7 +1551,7 @@ def test_failed_capture_on_unused_branch(
     sample = np.array([3.0, 1.0, 2.0], dtype=np.float32)
     x = ctx.create_input(sample.copy(), name="x")
     unused = fn(x)
-    np.testing.assert_equal(unused.data, fn(sample))
+    np.testing.assert_equal(unused.native, fn(sample))
     # Consumers of a failed branch can also be discarded with that branch.
     unused + 1
     assert any(message in error and "unused_failure" in error for error in errors)
@@ -1676,7 +1676,7 @@ def test_invalid_capture_outputs_retain_failure_dependency(implementation, monke
     ctx = TracedTensorNode(name="invalid_structure", node_index=0)
     x = ctx.create_input(np.array([1.0, 2.0], dtype=np.float32), name="x")
     y = np.sin(x)
-    np.testing.assert_array_equal(y.data, np.sin(x.data))
+    np.testing.assert_array_equal(y.native, np.sin(x.native))
     with pytest.raises(NotImplementedError, match="declared output depends"):
         ctx.compile_trace({"y": y})
 
@@ -1697,7 +1697,7 @@ def test_eager_view_keeps_numpy_storage():
     ctx = TracedTensorNode(name="view", node_index=0)
     x = ctx.create_input(np.arange(3, dtype=np.float32), name="x")
     y = np.broadcast_to(x, (2, 3))
-    assert np.shares_memory(x.data, y.data)
+    assert np.shares_memory(x.native, y.native)
     assert not y.flags.writeable
 
 

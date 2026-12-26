@@ -9,10 +9,26 @@ Opening a ``Bundle`` does not load models for execution or initialize inference
 backends. A :doc:`Session <session_functions>` performs that work when opened.
 Bundle inspection can be used on its own, without creating a session.
 
-Opening still validates graph ports and connections, referenced artifacts,
-optional SHA-256 hashes, and initial-value files, which can involve reading those
-files. Keep model and initial-value files available until session construction
-finishes; the bundle does not retain their bytes for later execution.
+Opening validates graph ports and connections, artifact paths, and initial
+values. For bundles containing only self-contained TensorRT plans with a
+declared SHA-256 digest on every plan, checksum verification happens when
+opening a session. Inspecting such a bundle can succeed even if a plan is
+corrupt. The supported plan parameters are ``backend``, ``model_path``,
+``sha256sum``, and optionally ``md5sum``. Mixed backends, missing SHA-256
+digests or any other parameters keep the inspection-time checks for all
+declared SHA-256 digests.
+
+Each independent native session verifies the exact bytes of each hashed
+plan before passing them to a TensorRT plugin that loads from memory.
+If a later plan fails verification, earlier engines may already have loaded.
+Session creation fails and the application cannot run inference with that
+session. Triton and older TensorRT plugins load by path, so LEAPP checks
+the plan file before handing off its path.
+
+Keep model files, external weights and initial-value files available and
+unchanged while the backend needs them. The bundle does not retain their
+bytes. ONNX Runtime loads by path to resolve external weights relative to
+the model. The model digest covers only the primary file.
 
 The runtime first looks for model files relative to the YAML file. If a file
 is missing there, it tries the model path as written, resolving relative paths
