@@ -1120,6 +1120,8 @@ gh() {
     def test_crate_payload_limits(self):
         for name, size, valid in (
             ("src/lib.rs", 1, True),
+            ("README.crates.md", 1, True),
+            ("README.md", 1, False),
             ("tests/fixtures/pipeline.yaml", 1, True),
             ("src/model.onnx", 1, False),
             ("tests/fixtures/export.yaml", 1, False),

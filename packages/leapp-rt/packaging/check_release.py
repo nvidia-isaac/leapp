@@ -42,6 +42,7 @@ PACKAGE_FILES = {
     "Cargo.lock",
     ".cargo_vcs_info.json",
     "LICENSE",
+    "README.crates.md",
     "build.rs",
 }
 

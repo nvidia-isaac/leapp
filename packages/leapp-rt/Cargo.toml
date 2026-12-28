@@ -19,7 +19,7 @@ categories = ["science::robotics", "api-bindings"]
 repository = "https://github.com/nvidia-isaac/leapp"
 homepage = "https://nvidia-isaac.github.io/leapp/"
 documentation = "https://docs.rs/leapp-rt"
-readme = false
+readme = "README.crates.md"
 include = [
     "/src/**", "/build.rs", "/Cargo.lock", "/LICENSE", "/examples/*.rs",
     "/tests/unit_tests/**/*.rs", "/tests/functional_tests/**/*.rs",
