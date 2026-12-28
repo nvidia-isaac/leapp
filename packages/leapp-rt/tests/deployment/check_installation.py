@@ -112,6 +112,40 @@ def execute(backend, engine, device, inspect):
                 inspect()
 
 
+def execute_tensorrt_capture():
+    import cupy as cp
+
+    root = Path(os.environ.get("LEAPP_TENSORRT_FIXTURES", "target/tensorrt-fixtures"))
+    bundle = lrt.Bundle.open(root / "policy.yaml")
+    stream = cp.cuda.Stream(non_blocking=True)
+    options = lrt.SessionOptions(
+        engine="native", device="cuda:0", cuda_streams={0: stream}
+    )
+    with lrt.Session.open(bundle, options) as session, stream:
+        observation = cp.asarray(np.zeros(4, np.float32))
+        action = cp.empty_like(observation)
+        inputs = {
+            "preprocess/observation": observation,
+            "policy/bias": cp.asarray(np.ones(4, np.float32)),
+        }
+        outputs = {"policy/action": action}
+        session.run(inputs, outputs=outputs)
+        stream.begin_capture()
+        try:
+            result = session.run(inputs, outputs=outputs, synchronize=False)
+        finally:
+            graph = stream.end_capture()
+        assert len(result) == 0
+        for value in (2, 7):
+            observation.set(np.full(4, value, np.float32))
+            graph.launch(stream)
+            np.testing.assert_array_equal(
+                action.get(), (value + 1) * np.arange(2, 6) + 1
+            )
+        del graph
+    print("PASS native/tensorrt/cuda: external CUDA graph capture and replay")
+
+
 def execute_mixed(engine, inspect):
     xp = np
     if engine == "native":
@@ -249,6 +283,8 @@ def main(inspect=lambda: None, argv=None):
         for device in devices:
             execute(backend, args.engine, device, inspect)
 
+    if "tensorrt" in args.backend and args.engine == "native":
+        execute_tensorrt_capture()
     if {"onnx", "tensorrt"} <= set(args.backend):
         execute_mixed(args.engine, inspect)
     check_unloaded(args.without_triton, args.without_cuda)

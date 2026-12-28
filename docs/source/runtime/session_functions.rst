@@ -3,7 +3,7 @@ Session
 
 A session loads the bundle's models and owns its feedback and default-input
 state. Open it once and run it repeatedly. By default, inference, required
-transfers and output writes finish before return. C++ and Rust callers can
+transfers and output writes finish before return. Callers can
 opt into :ref:`runtime-enqueue` for native TensorRT.
 
 Lifecycle
@@ -85,9 +85,6 @@ connections and feedback; supply only public input ports.
   including NumPy, PyTorch, CuPy, and returned outputs. Read-only inputs are
   accepted if the producer can export them; export errors propagate. The
   protocol supports legacy and DLPack 1.0 versioned capsules.
-* **Python CUDA synchronization:** Producers hand work to a runtime-owned stream
-  per device. After batch import, each participating stream is synchronized
-  once. Leases stay alive through all waits, including failure cleanup.
 * **C++ and Rust raw DLPack:** For synchronous runs, finish producer work before the call, including
   work on nondefault CUDA streams. The caller guarantees sufficient storage;
   the descriptor cannot establish allocation bounds.
@@ -267,9 +264,9 @@ These snippets use the open session and input tensors from
 Stream-ordered TensorRT execution
 ---------------------------------
 
-For a prepared native TensorRT pipeline, C++ can omit all per-model waits
+For a prepared native TensorRT pipeline, omit all per-model waits
 for one call. Rust exposes the same operation as the unsafe method
-``session.enqueue_into(&inputs, &mut outputs)``. Python runs synchronously.
+``session.enqueue_into(&inputs, &mut outputs)``.
 
 .. code-block:: cpp
 

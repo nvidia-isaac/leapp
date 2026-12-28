@@ -123,6 +123,22 @@ def test_consumed_capsule_deleted_once_including_failure(stride):
         assert producer.deleted == 1
 
 
+def test_unsynchronized_import_rejects_copied_input():
+    class CopiedInput(Producer):
+        def __dlpack__(self, *, stream, copy, max_version):
+            assert stream == -1 and copy is False
+            return self.capsule
+
+    producer = CopiedInput(declared=(2, 0), actual=(2, 0), versioned=True)
+    producer.managed.flags = 2  # DLPACK_FLAG_BITMASK_IS_COPIED
+    with (
+        open_session("dynamic") as session,
+        pytest.raises(BufferError, match="zero-copy"),
+    ):
+        session.run({"dynamic/input": producer}, synchronize=False)
+    assert producer.deleted == 1
+
+
 def test_versioned_flags_and_unconsumed_cleanup():
     with open_session(output_device="cpu") as rt:
         tensor = step(rt.new_session())

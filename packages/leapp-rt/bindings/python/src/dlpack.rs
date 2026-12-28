@@ -6,7 +6,7 @@
 //! NumPy, PyTorch, CuPy, and returned outputs all use __dlpack__ and
 //! __dlpack_device__, with legacy/versioned capsules and no framework fallback.
 //! Retain producers and capsules through every participating device's handoff
-//! wait, including partial-import failures. Synchronize each device once per
+//! wait, including partial-import failures. By default, synchronize each device once per
 //! batch before inference. Output exports may share writable storage; reject
 //! explicit copy/cross-device requests rather than hiding a conversion here.
 use lrt::dlpack::{ManagedTensor, SharedTensor};
@@ -42,6 +42,7 @@ pub fn import_items<'py>(
     py: Python<'py>,
     inputs: &Bound<'py, PyAny>,
     outputs: Option<&Bound<'py, PyAny>>,
+    synchronize: bool,
 ) -> PyResult<[Vec<(String, ManagedTensor)>; 2]> {
     // Retain producers and capsules until every queued dependency has completed,
     // including failed imports. Declare owners last so their deleters run first.
@@ -63,15 +64,20 @@ pub fn import_items<'py>(
                 let (name, producer): (String, Bound<'_, PyAny>) = item?.extract()?;
                 retained.push(producer);
                 let (capsule, declared) =
-                    request_capsule(py, retained.last().unwrap(), &mut handoffs)?;
+                    request_capsule(py, retained.last().unwrap(), &mut handoffs, synchronize)?;
                 retained.push(capsule);
                 owned.push((name, consume(retained.last().unwrap())?));
-                let descriptor = owned
-                    .last()
-                    .unwrap()
-                    .1
-                    .descriptor()
-                    .map_err(PyBufferError::new_err)?;
+                let tensor = &owned.last().unwrap().1;
+                if !synchronize
+                    && tensor.flags().map_err(PyBufferError::new_err)?
+                        & lrt::dlpack::DLPACK_FLAG_BITMASK_IS_COPIED
+                        != 0
+                {
+                    return Err(PyBufferError::new_err(
+                        "unsynchronized execution requires zero-copy CUDA buffers",
+                    ));
+                }
+                let descriptor = tensor.descriptor().map_err(PyBufferError::new_err)?;
                 let actual = (descriptor.device.device_type, descriptor.device.device_id);
                 // Pinned producers may conservatively export ordinary CPU descriptors.
                 if actual != declared && !(declared == (3, 0) && actual == (1, 0)) {
@@ -100,6 +106,7 @@ fn request_capsule<'py>(
     py: Python<'py>,
     producer: &Bound<'py, PyAny>,
     handoffs: &mut Vec<Arc<lrt::dlpack::HandoffStream>>,
+    synchronize: bool,
 ) -> PyResult<(Bound<'py, PyAny>, (i32, i32))> {
     let declared: (i32, i32) = producer
         .getattr("__dlpack_device__")
@@ -111,7 +118,18 @@ fn request_capsule<'py>(
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item("max_version", (1, 0))?;
-    let handoff = if declared.0 == 2 {
+    let handoff = if !synchronize {
+        if declared.0 != 2 {
+            return Err(PyBufferError::new_err(
+                "unsynchronized execution requires CUDA buffers",
+            ));
+        }
+        // DLPack -1 leaves ordering to the caller. A handoff stream and
+        // host wait here would invalidate external CUDA graph capture.
+        kwargs.set_item("stream", -1)?;
+        kwargs.set_item("copy", false)?;
+        None
+    } else if declared.0 == 2 {
         let handoff = py
             .detach(|| stream(declared.1 as u32))
             .map_err(|e| crate::execution_error(py, e))?;
@@ -128,6 +146,9 @@ fn request_capsule<'py>(
         Err(e) if e.is_instance_of::<PyTypeError>(py) => {
             // Compatibility with producers predating max_version; no framework probing.
             kwargs.del_item("max_version")?;
+            if !synchronize {
+                kwargs.del_item("copy")?;
+            }
             producer.call_method("__dlpack__", (), Some(&kwargs))
         }
         Err(e) => Err(e),
