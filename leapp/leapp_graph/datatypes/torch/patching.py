@@ -6,10 +6,12 @@
 """Deferred patches for Torch conversions and indexing during LEAPP tracing."""
 
 import functools
+import operator
 import threading
 from contextlib import ExitStack
 
-from ..primitives.traced_int import find_recording_int, graph_sizes
+from ..primitives.traced_int import find_recording_int
+from ..primitives.traced_scalar import TracedScalar, find_recording_scalar, graph_sizes
 
 import torch
 from torch.overrides import (
@@ -23,7 +25,46 @@ from leapp.utils.dtype import dtype_to_name
 from .._attribute_patching import AttributePatchRegistry
 from ..proxy import conversion_proxy
 from leapp.utils.shape_contracts import has_variable_inputs
-from leapp.utils.shape_values import suppress_dynamic_shape_tracing, trace_factory
+from leapp.utils.shape_values import suppress_dynamic_shape_tracing, trace_tensor_call
+
+
+# Tensor methods consume Python number subclasses before their reflected
+# operators run. Use the corresponding operators in FX for plain tensors.
+_TENSOR_ARITHMETIC = {
+    getattr(owner, name): getattr(torch, name)
+    for name in (
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "pow",
+        "remainder",
+        "floor_divide",
+    )
+    for owner in (torch, torch.Tensor)
+}
+_TENSOR_ARITHMETIC.update(
+    {
+        # Torch 2.7 ONNX requires the canonical div overload.
+        torch.true_divide: torch.div,
+        torch.Tensor.true_divide: torch.div,
+        torch.Tensor.__pow__: torch.pow,
+        torch.Tensor.__floordiv__: operator.floordiv,
+    }
+)
+_REFLECTED_ARITHMETIC = {
+    torch.Tensor.__rsub__: operator.sub,
+    torch.Tensor.__rdiv__: operator.truediv,
+    torch.Tensor.__rpow__: torch.pow,
+    torch.Tensor.__rmod__: operator.mod,
+    torch.Tensor.__rfloordiv__: operator.floordiv,
+}
+
+
+def _trace_arithmetic(operation, args, scalar):
+    if not scalar.is_recording:
+        return operation(*graph_sizes(args))
+    return trace_tensor_call(operation, args, {}, scalar=scalar)
 
 
 class TorchPatchBackend:
@@ -107,13 +148,24 @@ class TorchPatchBackend:
             )
 
     class _IndexingMode(TorchFunctionMode):
-        """Observe indexing without changing Tensor's CPython sequence slots."""
+        """Observe plain tensor indexing and arithmetic with traced scalars."""
 
         def __init__(self):
             super().__init__()
             self.owner = threading.current_thread()
 
         def __torch_function__(self, function, types, args=(), kwargs=None):
+            if len(args) == 2 and not kwargs:
+                tensor, scalar = args if type(args[0]) is torch.Tensor else args[::-1]
+                if type(tensor) is torch.Tensor and isinstance(scalar, TracedScalar):
+                    if function in _REFLECTED_ARITHMETIC:
+                        return _trace_arithmetic(
+                            _REFLECTED_ARITHMETIC[function], args[::-1], scalar
+                        )
+                    if function in _TENSOR_ARITHMETIC:
+                        return _trace_arithmetic(
+                            _TENSOR_ARITHMETIC[function], args, scalar
+                        )
             result = function(*args, **(kwargs or {}))
             if function is not torch.Tensor.__getitem__:
                 return result
@@ -163,20 +215,21 @@ class TorchPatchBackend:
                 is_traced_type,
             )
 
-            # A tensor built from traced integers, e.g. torch.tensor(x.shape),
+            # A tensor built from traced scalars, e.g. torch.tensor(x.shape),
             # must read them at run time, so the call itself is recorded.
-            size = find_recording_int(data)
+            size = find_recording_scalar(data)
             if size is not None and size.validate_status((data,)):
                 result = original_func(
                     TracedData.unwrap_traced_data(data), *args, **kwargs
                 )
-                proxy = _record_tensor_from_ints(
+                proxy = _record_tensor_from_scalars(
                     size.context_obj.tracer, data, result.dtype, result.device
                 )
                 traced = TracedTensor(
                     result, TracedData._name_from_proxy(proxy), size.context_obj, proxy
                 )
-                traced._data_dependent_shape = True
+                # Only integers can later serve as sizes.
+                traced._data_dependent_shape = find_recording_int(data) is not None
                 return traced
             # An integer that no longer records is a plain value, unless it is
             # a size of a finished variable node, which is rejected.
@@ -223,11 +276,15 @@ class TorchPatchBackend:
     def _shape_patch(original, variable_node_only=False):
         @functools.wraps(original)
         def patched(*args, **kwargs):
-            shape = find_recording_int((args, kwargs))
+            shape = find_recording_scalar((args, kwargs))
             if shape is not None and (
                 not variable_node_only or has_variable_inputs(shape.context_obj)
             ):
-                return trace_factory(original, args, kwargs, shape=shape)
+                from .traced_tensor import TracedTensor
+
+                result = trace_tensor_call(original, args, kwargs, scalar=shape)
+                TracedTensor._mark_data_dependent_shape(result)
+                return result
             # Rejects a size of a finished variable node.
             args, kwargs = graph_sizes((args, kwargs))
             return original(*args, **kwargs)
@@ -235,17 +292,19 @@ class TorchPatchBackend:
         return patched
 
 
-def _record_tensor_from_ints(tracer, data, dtype, device):
-    """Record ``torch.tensor(data)`` for nested traced integers.
+def _record_tensor_from_scalars(tracer, data, dtype, device):
+    """Record ``torch.tensor(data)`` for nested traced scalars.
 
     Exporters that trace the FX graph (TorchScript) keep ``torch.tensor`` of
-    traced integers as a constant, but they do trace ``scalar_tensor`` and
+    traced scalars as a constant, but they do trace ``scalar_tensor`` and
     ``stack``; the tensor is rebuilt from those.
     """
-    from leapp.leapp_graph.datatypes.primitives.traced_int import graph_value
+    from leapp.leapp_graph.datatypes.primitives.traced_scalar import graph_value
 
     if isinstance(data, (list, tuple)):
-        items = [_record_tensor_from_ints(tracer, item, dtype, device) for item in data]
+        items = [
+            _record_tensor_from_scalars(tracer, item, dtype, device) for item in data
+        ]
         return tracer.create_proxy("call_function", torch.stack, (items,), {})
     return tracer.create_proxy(
         "call_function",

@@ -9,7 +9,13 @@ import operator
 from contextvars import ContextVar
 from functools import wraps
 
-from leapp.leapp_graph.datatypes.primitives.traced_int import TracedInt, graph_sizes
+import torch
+
+from leapp.leapp_graph.datatypes.primitives.traced_int import TracedInt
+from leapp.leapp_graph.datatypes.primitives.traced_scalar import (
+    TracedScalar,
+    graph_sizes,
+)
 from leapp.leapp_graph.datatypes.traced_data import TracedData
 from leapp.utils.logging import _get_logger
 
@@ -69,15 +75,11 @@ def numel(tensor):
 
 
 @suppress_dynamic_shape_tracing
-def trace_factory(function, args, kwargs, *, shape):
-    """Run a tensor factory and record it with its traced sizes.
-
-    ``shape`` is a recording size among the arguments and identifies the node.
-    """
+def trace_tensor_call(function, args, kwargs, *, scalar):
+    """Record a Torch call whose only traced operands are scalars."""
     from leapp.leapp_graph.datatypes import as_traced
-    from leapp.leapp_graph.datatypes.torch.traced_tensor import TracedTensor
 
-    node = shape.context_obj
+    node = scalar.context_obj
     if kwargs.get("out") is not None:
         _get_logger().fatal(
             f"{function.__name__}() with a traced size does not support out=",
@@ -95,8 +97,20 @@ def trace_factory(function, args, kwargs, *, shape):
                     error_type=ValueError,
                 )
             if proxy:
+                # Exporters specialize scalar exponents or reject them in
+                # ONNX. Give pow two tensors and preserve eager promotion.
+                if function is torch.pow:
+                    dtype = (
+                        torch.int64 if isinstance(item, TracedInt) else torch.float64
+                    )
+                    return node.tracer.create_proxy(
+                        "call_function",
+                        torch.scalar_tensor,
+                        (item.proxy,),
+                        {"dtype": dtype, "device": value.device},
+                    )
                 return item.proxy
-            return item.native if isinstance(item, TracedInt) else item.tensor
+            return item.native if isinstance(item, TracedScalar) else item.tensor
         return item
 
     value = function(
@@ -109,7 +123,7 @@ def trace_factory(function, args, kwargs, *, shape):
         TracedData._map_structure(args, lambda x: leaf(x, True)),
         TracedData._map_structure(kwargs, lambda x: leaf(x, True)),
     )
-    traced = as_traced(value, proxy.node.name, node, proxy)
-    # Size reads in a static node return traced sizes only for flagged tensors.
-    TracedTensor._mark_data_dependent_shape(traced)
-    return traced
+    if function is torch.pow and value.ndim == 0:
+        # Two zero-dimensional tensors promote differently from tensor + number.
+        proxy = proxy.to(value.dtype)
+    return as_traced(value, proxy.node.name, node, proxy)

@@ -172,8 +172,6 @@ For assignments with dynamically computed slice bounds, prefer
      comparisons such as ``if tensor.shape[1] == 8``, and
      ``range(tensor.shape[1])``. The exported graph follows the captured branch
      or loop count for every input.
-   * Other arithmetic on a size, such as ``/``, ``**``, ``abs()`` and
-     ``round()``, and arithmetic between a size and a constant tensor.
    * Indexing a constant tensor, such as ``table[:, :n]``. Register the constant
      first with ``annotate.register_buffer()`` and index the returned tensor.
    * Other tensor factories, such as ``torch.rand`` and ``torch.empty``.

@@ -53,13 +53,11 @@ becomes the caller's problem rather than the graph's.
 Extracting Python values
 ========================
 
-``.item()``, ``.tolist()``, ``float()``, and ``int()`` return ordinary Python
+``.tolist()``, ``float()``, and ``int()`` return ordinary Python
 values captured at trace time. They leave the graph, and anything computed
 from them afterwards is frozen at its traced value.
 
-Torch tensor scalar extraction does not reliably warn. A scalar pulled out
-mid-node and multiplied back in can become a captured constant, so treat
-scalar extraction as a deliberate trace break.
+Torch tensor scalar extraction does not reliably warn.
 
 For variable inputs, use ``shape``, ``size()`` and ``numel()`` in supported size
 calculations. Python conversions or control flow can still fix the result to
