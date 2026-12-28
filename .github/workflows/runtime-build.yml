@@ -219,6 +219,9 @@ jobs:
 
   native-consumers:
     name: Native consumers (${{ matrix.runner }})
+    permissions:
+      contents: read
+      actions: read
     needs: sources
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -239,13 +242,20 @@ jobs:
         with:
           name: runtime-onnx-fixtures
           path: packages/leapp-rt/target/triton-fixtures/
+      - name: Reuse or package the pinned ONNX Runtime backend
+        id: onnx
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash ../../.github/scripts/runtime-onnx.sh target/onnx-release
+          sha256sum target/onnx-release/*.tar.gz | awk '{print "sha256=" $1}' >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/onnx-sdk"
+          tar -xzf target/onnx-release/*.tar.gz -C "$RUNNER_TEMP/onnx-sdk"
       - name: Build Rust and installed C++ consumers
+        env:
+          ORT_DYLIB_PATH: ${{ runner.temp }}/onnx-sdk/lib/leapp/native-backends/onnxruntime/libonnxruntime.so
         run: |
           pixi run --locked cargo test --locked --test bundle --test dlpack
-          pixi run --locked python -m venv target/native-sdk
-          target/native-sdk/bin/python -m pip install --only-binary=:all: onnxruntime==1.26.0
-          ORT_DYLIB_PATH=$(target/native-sdk/bin/python -c 'import onnxruntime, pathlib; print(next(pathlib.Path(onnxruntime.__file__).parent.glob("capi/libonnxruntime.so.*")))')
-          export ORT_DYLIB_PATH
           pixi run --locked cmake -S bindings/cxx -B target/release-cxx -GNinja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/runtime-sdk"
           pixi run --locked cmake --build target/release-cxx --parallel 2
@@ -256,6 +266,12 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/runtime-sdk"
           pixi run --locked cmake --build target/release-consumer --parallel 2
           pixi run --locked target/release-consumer/consumer target/triton-fixtures/feedback.yaml native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leapp-rt-onnx-${{ steps.onnx.outputs.sha256 }}
+          path: packages/leapp-rt/target/onnx-release/*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
 
   bazel:
     name: Bazel release archive consumers
@@ -302,7 +318,7 @@ jobs:
         run: |
           python packages/leapp-rt/packaging/check_release.py --distributions distributions
           python -m pip install twine
-          # The Bazel archive is not a Python source distribution.
+          # Exclude the Bazel and native ONNX Runtime archives.
           python -m twine check distributions/leapp_rt-[0-9]*.tar.gz distributions/*.whl
       - uses: actions/upload-artifact@v4
         with:

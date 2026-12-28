@@ -225,7 +225,8 @@ refuse to touch published releases. Maintainers choose the commit, push the
 tag and publish manually as described in `CONTRIBUTING.md`.
 Validate workflow interfaces with Actionlint and run
 `packages/leapp-rt/tests/deployment/test_packaging.py` after changing the gate,
-tag handling, final distribution assembly or draft uploads.
+tag handling, final distribution assembly or draft uploads. For native ONNX
+Runtime archive pins and GPU checks, see `packages/leapp-rt/AGENTS.md`.
 
 Before enabling parallel tests, isolate output directories and mutable global
 state. Many existing tests share `test_graph`, global patches, and CUDA capture

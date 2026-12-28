@@ -18,7 +18,7 @@ cleanup() {
 trap cleanup EXIT
 
 cd "$runtime_root"
-buildifier -mode=check MODULE.bazel BUILD.bazel bazel/{BUILD.bazel,defs.bzl} \
+buildifier -mode=check MODULE.bazel BUILD.bazel onnx.bzl bazel/{BUILD.bazel,defs.bzl} \
   bindings/{common,cxx}/BUILD.bazel tests/bazel/{MODULE,BUILD}.bazel
 bazel --output_user_root="$task_dir/cache" test //... \
   --symlink_prefix=/ --test_output=errors

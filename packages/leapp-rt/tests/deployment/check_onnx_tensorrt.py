@@ -4,6 +4,7 @@
 """Check TensorRT compilation, caching, profiles, and engine-specific options."""
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -67,16 +68,19 @@ def check_cache(
         snapshot = engines
 
 
-def check_managed(fixtures, cache):
-    sdk = Path(sys.prefix) / "share/leapp/onnx-tensorrt/current/lib"
+def check_installed(fixtures, cache, sdk):
     provider = (sdk / "libonnxruntime_providers_tensorrt.so").resolve(strict=True)
+    core = (sdk / "libonnxruntime.so").resolve(strict=True)
 
     def inspect():
         mapped = {
             line.split(maxsplit=5)[-1]
             for line in Path("/proc/self/maps").read_text().splitlines()
         }
-        assert str(provider) in mapped, f"Expected the installed provider at {provider}"
+        for library in (core, provider):
+            assert str(library) in mapped, (
+                f"Expected the installed library at {library}"
+            )
 
     bundle = lrt.Bundle.open(fixtures / "named_ports_dynamic.yaml")
     check_cache(
@@ -146,12 +150,22 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--engine", choices=["native", "triton"])
     mode.add_argument(
+        "--archive-root",
+        type=Path,
+        help="Test the unpacked native ORT archive with system CUDA and TensorRT",
+    )
+    mode.add_argument(
         "--managed-install",
         action="store_true",
         help="Check the installed native helper SDK",
     )
     args = parser.parse_args()
-    if args.managed_install:
-        check_managed(args.fixtures, args.cache)
+    if args.archive_root:
+        sdk = args.archive_root.resolve() / "lib/leapp/native-backends/onnxruntime"
+        os.environ["ORT_DYLIB_PATH"] = str(sdk / "libonnxruntime.so")
+        check_installed(args.fixtures, args.cache, sdk)
+    elif args.managed_install:
+        sdk = Path(sys.prefix) / "share/leapp/onnx-tensorrt/current/lib"
+        check_installed(args.fixtures, args.cache, sdk)
     else:
         check(args.fixtures, args.cache, args.engine)

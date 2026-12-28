@@ -67,6 +67,7 @@ cupti
 cupti-python
 libcupti
 CUPTI
+cuBLAS
 cuDNN
 APIC
 Unmanaged

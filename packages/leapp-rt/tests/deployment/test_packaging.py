@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -661,6 +662,102 @@ assert ctypes.CDLL(str(path)).load() == 1
                 finally:
                     path.write_text(original)
 
+    def test_onnx_release_rejects_unverified_layers(self):
+        script = check_release.ROOT.parents[1] / ".github/scripts/runtime-onnx.sh"
+        layer = write(self.root / "wrong-layer.tar.gz", "unexpected content")
+        dest = self.root / "dist"
+        for arch in ("x86_64", "aarch64", "unsupported"):
+            with self.subTest(arch=arch):
+                result = subprocess.run(
+                    ["bash", script, dest, arch],
+                    env={**os.environ, "TRITON_LAYER": str(layer)},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                if arch == "unsupported":
+                    self.assertIn("Unsupported ORT architecture", result.stderr)
+                else:
+                    self.assertIn("FAILED", result.stdout)
+                self.assertFalse(dest.exists())
+
+    def test_onnx_release_reuses_only_pinned_bytes(self):
+        # Give the real script a small pinned payload and a new runtime version.
+        original = check_release.ROOT.parents[1] / ".github/scripts/runtime-onnx.sh"
+        payload = b"qualified backend"
+        digest = hashlib.sha256(payload).hexdigest()
+        script = write(
+            self.root / ".github/scripts/runtime-onnx.sh",
+            re.sub(
+                r"archive_sha=[0-9a-f]{64}",
+                f"archive_sha={digest}",
+                original.read_text(),
+            ),
+        )
+        write(
+            self.root / "packages/leapp-rt/Cargo.toml", '[package]\nversion = "9.8.7"\n'
+        )
+        # No network access. Unexpected requests, including NGC, must fail.
+        mocks = r"""
+curl() {
+  if [[ "$*" == *nvcr.io/proxy_auth* ]]; then echo "NGC unavailable" >&2; return 1; fi
+  [[ "$*" == *github.com/nvidia-isaac/leapp/releases/download/* ]] || return 1
+  [[ "$STORE" == published* ]] || return 1
+  cp published "${@: -1}"
+}
+gh() {
+  [[ "$STORE" == rehearsal* ]] || return 1
+  case "$2" in
+    */artifacts\?name=leapp-rt-onnx-"$DIGEST") echo 42 ;;
+    */artifacts/42/zip) cat artifact.zip ;;
+    *) return 1 ;;
+  esac
+}
+source "$0"
+"""
+        for store in (
+            "published",
+            "rehearsal",
+            "published-bad",
+            "rehearsal-bad",
+            "miss",
+        ):
+            with self.subTest(store=store):
+                data = b"wrong" if store.endswith("-bad") else payload
+                (self.root / "published").write_bytes(data)
+                with ZipFile(self.root / "artifact.zip", "w") as artifact:
+                    artifact.writestr("leapp-rt-onnx-cuda13-0.1.1-x86_64.tar.gz", data)
+                result = subprocess.run(
+                    ["bash", "-c", mocks, script, store + "-out", "x86_64"],
+                    check=False,
+                    cwd=self.root,
+                    env=dict(
+                        os.environ,
+                        STORE=store,
+                        DIGEST=digest,
+                        TRITON_LAYER="",
+                        GH_TOKEN="mock",
+                        GITHUB_REPOSITORY="test/repo",
+                    ),
+                    capture_output=True,
+                    text=True,
+                )
+                output = self.root / (store + "-out")
+                if store == "miss":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("NGC unavailable", result.stderr)
+                    self.assertFalse(output.exists())
+                elif store.endswith("-bad"):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("FAILED", result.stdout)
+                    self.assertNotIn("NGC unavailable", result.stderr)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    archive = output / "leapp-rt-onnx-cuda13-9.8.7-x86_64.tar.gz"
+                    self.assertEqual(archive.read_bytes(), payload)
+
     def test_release_upload_requires_both_architectures_and_all_sources(self):
         version = "0.1.0"
         distributions = self.root / "distributions"
@@ -669,6 +766,8 @@ assert ctypes.CDLL(str(path)).load() == 1
             "leapp-rt-0.1.0.crate",
             "leapp_rt-0.1.0.tar.gz",
             "leapp_rt-bazel-0.1.0.tar.gz",
+            "leapp-rt-onnx-cuda13-0.1.0-x86_64.tar.gz",
+            "leapp-rt-onnx-cuda13-0.1.0-aarch64.tar.gz",
             "leapp_rt-0.1.0-cp311-abi3-manylinux_2_39_x86_64.whl",
             "leapp_rt-0.1.0-cp311-abi3-manylinux_2_39_aarch64.whl",
         ]

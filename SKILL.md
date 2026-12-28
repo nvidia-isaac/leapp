@@ -231,6 +231,7 @@ Warp is part of this skill. **Before integrating Warp, read [the complete Warp g
 2. Run `compile_graph(validate=True, strict=True)` with justified tolerances. Inspect warnings and generated YAML: expected external inputs, final outputs, forward/feedback edges, initial values, backend types, and existing artifact paths. Explain any unexpected dangling input.
 3. Load the bundle with `InferenceManager` and compare **fresh representative inputs not used during tracing** against the original pipeline. A mock-input smoke test alone is insufficient. Include realistic value ranges and relevant branches/shapes; for stateful pipelines compare a sequence from matching initial/reset state.
 4. Verify the runtime/device and any custom operators required by deployment. ONNX Runtime defaults to CPU-safe execution; GPU/Warp requirements must be checked in the actual environment.
+   For ONNX models using the TensorRT 11 execution provider on CUDA 13, see [native ORT archives](docs/source/runtime/onnx_stacks.rst). Select the matching architecture and set `ORT_DYLIB_PATH` before opening a session.
 
 Assert the exact `manager.inputs` and `manager.outputs` keys (`node/port`). Strict node validation can pass with a missing edge. Supply every external input on every `run_policy()` call because omitted values can persist. Inspect intermediate values in `manager.value_dict`. Use `set_input_value(node, port, value)` to seed feedback and `manager.reset()` to restore saved initial values.
 

@@ -9,6 +9,9 @@ permissions:
 
 jobs:
   build:
+    permissions:
+      contents: read
+      actions: read
     if: github.event.created && !github.event.deleted
     uses: ./.github/workflows/runtime-build.yml
     with:

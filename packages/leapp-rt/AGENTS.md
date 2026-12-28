@@ -731,8 +731,52 @@ must pass on all eight combinations before the release assets are uploaded.
 The Python 3.12 legs also install the wheel's TorchScript/NativeRT extras and
 run CPU inference through its bundled plugins. Native Rust and installed C++
 consumers build on both architectures, and Bazel tests consume the exact archive
-that is attached. Assembly requires both wheels, the crate, the sdist and the
-Bazel archive; `SHA256SUMS` accompanies those five artifacts.
+that is attached. Assembly requires both wheels, the crate, the sdist, the
+Bazel archive and both native ORT archives. `SHA256SUMS` covers all seven files.
+
+`.github/scripts/runtime-onnx.sh` pins the finished ORT archive per architecture.
+CI first tries the GitHub release named by `source_version`, then a matching
+unexpired Actions artifact from this repository. If neither is available,
+it packages the native libraries from the pinned Triton 26.09 NGC layer.
+The public ARM64 ZIP lacks the TensorRT provider. Every path must match the
+checked-in archive SHA-256 before extraction. The native consumers test CPU
+inference again for each LEAPP release.
+
+Keep `source_version` at the first runtime release shipping those bytes across
+ordinary version bumps. When changing ORT, update the source release, image,
+layer, library version and notices together. Run the script locally without
+`GH_TOKEN` for each architecture. A mismatch prints the new digest. Update
+both archive hashes, rerun and review the new contents and provenance.
+Before publishing, test the exact archives on x86-64 and Jetson with CUDA 13,
+cuDNN 9, TensorRT 11 and matching CuPy installed:
+
+```sh
+python tests/deployment/check_onnx_tensorrt.py --archive-root "$sdk" \
+  --fixtures target/triton-fixtures --cache "$(mktemp -d)"
+```
+
+For the standalone C++ check, configure `bindings/cxx/tests/consumer` against
+the installed runtime with `-DLEAPP_TEST_CUDA=ON`. With CUDA, cuDNN and TensorRT
+on the library path, run the built consumer twice to check cold and warm starts:
+
+```sh
+(
+  set -e
+  export ORT_DYLIB_PATH="$sdk/lib/leapp/native-backends/onnxruntime/libonnxruntime.so"
+  cache=$(mktemp -d)
+  for pass in cold warm; do
+    "$build/consumer" target/triton-fixtures/feedback.yaml native --onnx-tensorrt "$cache"
+    for engine in "$cache"/*.engine; do test -s "$engine"; done
+    stat -c '%n %s %y' "$cache"/*.engine > "$cache/$pass"
+  done
+  diff -u "$cache/cold" "$cache/warm"
+)
+```
+
+Verify both loaded library paths, cold inference and engine cache reuse.
+The older managed SDK uses separate dependencies. Do not use its test result
+to qualify the native archive.
+
 The exporter uses `publish.yml` and the shared `exporter-build.yml` for its
 `v*` and `release-v*` tags. Follow `CONTRIBUTING.md` to review and publish the
 draft manually. Never mark a runtime release as Latest.

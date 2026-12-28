@@ -363,18 +363,19 @@ TensorRT
 enable TensorRT, complete the setup for your platform below and set
 ``ort.execution_provider`` to ``tensorrt`` in :ref:`runtime-node-options`.
 
-* With **pip on x86-64**, install ``leapp-rt[onnx-cuda]``. The ONNX Runtime 1.32
+* For **CUDA 13 and TensorRT 11** on x86-64 or ARM64, including JetPack 7.2.2,
+  use the :ref:`runtime-onnx-archives` with the native engine.
+* With **pip on x86-64 and TensorRT 10**, install ``leapp-rt[onnx-cuda]``. The ONNX Runtime 1.32
   GPU wheel includes the provider. Install the matching runtime, plugins, and
   ONNX parser on the library search path using
   `NVIDIA's TensorRT 10 installation guide <https://docs.nvidia.com/deeplearning/tensorrt/10.x.x/installing-tensorrt/installing.html>`_.
-* With **pip on ARM64**, including Jetson, run ``leapp-install-onnx-tensorrt``
+* With **pip on ARM64 servers**, run ``leapp-install-onnx-tensorrt``
   once in your LEAPP virtual environment.
-* With **Pixi on either architecture**, install ``leapp-backend-onnx`` and run
+* With **Pixi on servers**, install ``leapp-backend-onnx`` and run
   ``pixi run leapp-install-onnx-tensorrt-native`` once.
 
-Start your application normally after setup. Reopen any existing Pixi shell once.
-On Jetson, the helper was tested on AGX Thor with JetPack 7.1 and uses a TensorRT
-build outside NVIDIA's JetPack support matrix.
+Reopen any existing Pixi shell after using the helper. The helper installs
+TensorRT 11.5, which is outside NVIDIA's JetPack support matrix.
 
 **Serialized TensorRT engines** (``trt``). On servers, install the ``tensorrt``
 pip extra or ``leapp-backend-tensorrt`` with Pixi. On Jetson AGX Orin and Thor,
@@ -385,3 +386,4 @@ use NVIDIA's TensorRT 11.4.1 SDK with JetPack 7.2.2 or later to
    :maxdepth: 1
 
    manual_build
+   onnx_stacks
