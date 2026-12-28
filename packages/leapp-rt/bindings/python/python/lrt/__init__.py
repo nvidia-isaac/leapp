@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Synchronous LEAPP execution with retained NumPy and DLPack outputs."""
+"""LEAPP execution with retained NumPy and DLPack outputs."""
 
 from __future__ import annotations
 

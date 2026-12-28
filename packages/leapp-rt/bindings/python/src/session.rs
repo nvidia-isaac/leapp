@@ -63,7 +63,7 @@ pub struct PySession {
 impl PySession {
     #[staticmethod]
     #[pyo3(signature = (bundle, options=None))]
-    /// Load a bundle for synchronous execution using SessionOptions.
+    /// Load a bundle using SessionOptions.
     fn open(
         py: Python<'_>,
         bundle: &Bound<'_, PyBundle>,
@@ -199,24 +199,28 @@ impl PySession {
     ) -> PyResult<()> {
         self.close(py)
     }
-    /// Run with all public inputs; retain input owners until completion.
-    /// Inputs must remain unmodified during the call.
-    #[pyo3(signature = (inputs, *, outputs=None))]
+    /// Run with all public inputs. By default, wait for completion.
+    ///
+    /// With synchronize=False, order work on the configured TensorRT stream.
+    /// Keep the session and zero-copy CUDA buffers alive and exclusive until
+    /// completion (even on error) and through destruction of any captured graph.
+    #[pyo3(signature = (inputs, *, outputs=None, synchronize=true))]
     fn run(
         &self,
         py: Python<'_>,
         inputs: &Bound<'_, PyAny>,
         outputs: Option<&Bound<'_, PyAny>>,
+        synchronize: bool,
     ) -> PyResult<PyRunResult> {
-        let [owned, owned_outputs] = import_items(py, inputs, outputs)?;
+        let [owned, owned_outputs] = import_items(py, inputs, outputs, synchronize)?;
         let views = owned
             .iter()
             .map(|(name, value)| -> PyResult<_> {
                 let descriptor = value
                     .descriptor()
                     .map_err(pyo3::exceptions::PyBufferError::new_err)?;
-                // SAFETY: the producer lease retains metadata/storage; import drained CUDA work.
-                // The caller must not mutate inputs until run returns.
+                // SAFETY: the lease covers the call. For enqueue, the caller
+                // owns storage and orders all accesses on the execution stream.
                 Ok((name.as_str(), unsafe { BorrowedTensor::new(descriptor) }))
             })
             .try_fold(HashMap::with_capacity(owned.len()), |mut views, item| {
@@ -240,8 +244,8 @@ impl PySession {
                     "output buffer must be writable and exported without copying",
                 ));
             }
-            // SAFETY: the producer lease retains writable storage through completion;
-            // callers must avoid concurrent access; execution rejects overlapping buffers.
+            // SAFETY: the lease covers the call and the caller retains exclusive
+            // writable storage until completion. Execution rejects overlap.
             let buffer = unsafe {
                 OutputBuffer::new(
                     output
@@ -254,9 +258,18 @@ impl PySession {
                 return Err(PyValueError::new_err("duplicate output name"));
             }
         }
-        // Foreign owners stay on the attached stack until all writes have completed.
         let result = py
-            .detach(|| self.inner.run_into(&views, &mut buffers))
+            .detach(|| {
+                if synchronize {
+                    self.inner.run_into(&views, &mut buffers)
+                } else {
+                    // SAFETY: the caller accepts enqueue_into's lifetime and
+                    // stream-ordering contract, including on partial failure.
+                    self.inner.with_session(|session| unsafe {
+                        session.enqueue_into(&views, &mut buffers)
+                    })
+                }
+            })
             .map_err(|e| binding_error(py, e))?;
         Ok(PyRunResult { inner: result })
     }
@@ -277,7 +290,7 @@ impl PySession {
     fn set_feedback(&self, py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let items = PyDict::new(py);
         items.set_item(name, value)?;
-        let [owned, _] = import_items(py, items.as_any(), None)?;
+        let [owned, _] = import_items(py, items.as_any(), None, true)?;
         let descriptor = owned[0]
             .1
             .descriptor()

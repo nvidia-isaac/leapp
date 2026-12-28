@@ -174,6 +174,17 @@ def test_cuda_stream_option_validation():
             open_session(engine="native", cuda_streams=streams)
 
 
+def test_unsynchronized_run_requires_cuda_buffers():
+    values = np.ones(4, dtype=np.float32)
+    with open_session("dynamic") as session:
+        with pytest.raises(BufferError, match="CUDA"):
+            session.run({"dynamic/input": values}, synchronize=False)
+        np.testing.assert_array_equal(
+            np.from_dlpack(session.run({"dynamic/input": values})["dynamic/output"]),
+            values,
+        )
+
+
 def test_default_engine():
     assert lr.SessionOptions().engine in ("native", "triton")
     bundle = lr.Bundle.open(FIXTURES / "feedback.yaml")
