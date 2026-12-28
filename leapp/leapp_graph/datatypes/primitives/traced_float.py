@@ -22,6 +22,26 @@ from ..traced_data import TracedData
 from .traced_scalar import TracedScalar
 
 
+def _abs_float(value: float) -> float:
+    if torch.jit.is_scripting():
+        return abs(value)
+    if torch.compiler.is_compiling():
+        return torch.scalar_tensor(value, dtype=torch.float64).abs().item()
+    return abs(value)
+
+
+def _round_to_int(value: float) -> int:
+    # PT2 and ONNX cannot export Python round on a symbolic float.
+    if torch.jit.is_scripting():
+        return int(round(value))
+    if isinstance(value, torch.Tensor):
+        # Legacy tracing supplies a scalar tensor for a runtime size.
+        return value.round().long()
+    if torch.compiler.is_compiling():
+        return torch.scalar_tensor(value, dtype=torch.float64).round().long().item()
+    return round(value)
+
+
 class TracedFloat(float, TracedScalar, python_type=float):
     """A concrete float and FX expression with diagnosed Python escapes."""
 
@@ -91,6 +111,14 @@ class TracedFloat(float, TracedScalar, python_type=float):
     def __rmod__(self, other):
         return self._record(operator.mod, other, self)
 
+    def __pow__(self, other, modulo=None):
+        if modulo is not None:
+            return NotImplemented
+        return self._record(operator.pow, self, other)
+
+    def __rpow__(self, other):
+        return self._record(operator.pow, other, self)
+
     def __neg__(self):
         # Unlike TracedInt's ``0 - n``, ``0.0 - x`` would lose the sign of -0.0.
         return self._record(operator.neg, self)
@@ -109,8 +137,7 @@ class TracedFloat(float, TracedScalar, python_type=float):
         return int(self._host_value("int conversion"))
 
     def __abs__(self):
-        # PT2 cannot serialize the builtin abs a recording would need.
-        return abs(self._host_value("abs()"))
+        return self._record(_abs_float, self)
 
     def __bool__(self):
         return bool(self._host_value("conditional"))
@@ -125,6 +152,8 @@ class TracedFloat(float, TracedScalar, python_type=float):
         return math.ceil(self._host_value("ceil()"))
 
     def __round__(self, ndigits=None):
+        if ndigits is None:
+            return self._record(_round_to_int, self)
         return round(self._host_value("round()"), ndigits)
 
     def __eq__(self, other):

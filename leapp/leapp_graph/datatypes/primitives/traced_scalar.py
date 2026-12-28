@@ -68,6 +68,10 @@ class TracedScalar(TracedData):
         ):
             return NotImplemented
         value = op(*(_number(operand) for operand in operands))
+        if isinstance(value, complex):
+            if find_recording_scalar(operands) is not None:
+                raise ValueError("traced powers cannot produce complex values")
+            return value
         if op in _INTEGER_ONLY_OPS and type(value) is not int:
             self._host_value(f"float {_INTEGER_ONLY_OPS[op]}")
             return value

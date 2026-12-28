@@ -21,6 +21,24 @@ from ..traced_data import TracedData
 from .traced_scalar import TracedScalar
 
 
+def _abs_int(value: int) -> int:
+    # PT2 cannot serialize builtin abs and older Torch guards on sym_max.
+    if torch.jit.is_scripting():
+        return abs(value)
+    if torch.compiler.is_compiling():
+        return torch.scalar_tensor(value, dtype=torch.int64).abs().item()
+    return abs(value)
+
+
+def _float_power(base: int, exponent: float) -> float:
+    # Torch 2.7 ONNX cannot translate sym_float on the integer base.
+    if torch.jit.is_scripting():
+        return base**exponent
+    if torch.compiler.is_compiling():
+        return torch.scalar_tensor(base, dtype=torch.float64).pow(exponent).item()
+    return base**exponent
+
+
 class TracedInt(int, TracedScalar, python_type=int):
     """A concrete integer and FX expression with diagnosed Python escapes."""
 
@@ -90,6 +108,16 @@ class TracedInt(int, TracedScalar, python_type=int):
     def __rmod__(self, other):
         return self._record(operator.mod, other, self)
 
+    def __pow__(self, other, modulo=None):
+        if modulo is not None:
+            return pow(self._host_value("modular power"), other, modulo)
+        if type(other) is float or (type(other) is int and other < 0):
+            return self._record(_float_power, self, float(other))
+        return self._record(operator.pow, self, other)
+
+    def __rpow__(self, other):
+        return self._record(operator.pow, other, self)
+
     def __neg__(self):
         return self._record(operator.sub, 0, self)
 
@@ -104,8 +132,12 @@ class TracedInt(int, TracedScalar, python_type=int):
         return self._host_value("int conversion")
 
     def __abs__(self):
-        # PT2 cannot serialize the builtin abs a recording would need.
-        return abs(self._host_value("abs()"))
+        return self._record(_abs_int, self)
+
+    def __round__(self, ndigits=None):
+        if ndigits is None or (type(ndigits) is int and ndigits >= 0):
+            return self
+        return round(self._host_value("round()"), ndigits)
 
     def __bool__(self):
         return bool(self._host_value("conditional"))

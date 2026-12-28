@@ -110,6 +110,7 @@ class TestTracedFloatArithmetic(unittest.TestCase):
             (t + n, 9.0, operator.add),
             (n - t, -3.0, operator.sub),
             (n / 2, 1.5, operator.truediv),
+            (t**2, 36.0, operator.pow),
         ]
         for result, expected, op in cases:
             with self.subTest(op=op.__name__, expected=expected):
@@ -117,6 +118,13 @@ class TestTracedFloatArithmetic(unittest.TestCase):
                 self.assertEqual(result, expected)
                 self.assertEqual(result.proxy.node.target, op)
         self.assertIs(+t, t)
+        self.assertIsInstance(round(t), TracedInt)
+        for exponent in (-1, 0.5):
+            result = n**exponent
+            self.assertIsInstance(result, TracedFloat)
+            self.assertEqual(result.native, 3**exponent)
+        with self.assertRaisesRegex(ValueError, "complex"):
+            (-n) ** 0.5
 
     def test_numpy_scalar_operands_keep_numpy_arithmetic(self):
         ctx, _, t = _traced_total()
@@ -151,6 +159,18 @@ class TestTracedFloatArithmetic(unittest.TestCase):
                 replay, expected = _replay(fn)
                 torch.testing.assert_close(replay, expected)
 
+    def test_item_assignment_preserves_scalar_precision(self):
+        for dtype in (torch.int64, torch.float64):
+            with self.subTest(dtype=dtype):
+                ctx = TracedTensorNode(name="assign", node_index=0)
+                x = ctx.create_input(torch.arange(3, dtype=dtype), name="x")
+                y = x * 0
+                y[0] = x.max().item()
+                ctx.compile_trace({"y": y})
+                # This value cannot make a round trip through float32.
+                fresh = torch.tensor([0, 1, 2**24 + 1], dtype=dtype)
+                self.assertEqual(ctx.m(fresh)[0].item(), 2**24 + 1)
+
 
 class TestTracedFloatEscapes(unittest.TestCase):
     def test_python_escapes_warn_and_use_the_captured_value(self):
@@ -162,11 +182,9 @@ class TestTracedFloatEscapes(unittest.TestCase):
             (lambda: bool(t), True),
             (lambda: int(t), 6),
             (lambda: float(t), 6.0),
-            (lambda: round(t), 6),
             (lambda: round(t / 4, 1), 1.5),
             (lambda: math.floor(t / 4), 1),
             (lambda: math.ceil(t / 4), 2),
-            (lambda: abs(-t), 6.0),
             # Exporters lower floor division and modulo only for integers.
             (lambda: t // 4, 1.0),
             (lambda: t % 4, 2.0),
@@ -182,7 +200,7 @@ class TestTracedFloatEscapes(unittest.TestCase):
                     self.assertIn("traced value used by Python", "\n".join(logs.output))
         # Only the arithmetic inside the lambdas records; escapes add no node.
         recorded = len(list(ctx.graph.nodes)) - before
-        self.assertEqual(recorded, 4)  # / 4 three times, and negation
+        self.assertEqual(recorded, 3)  # / 4 three times
 
     def test_arithmetic_after_capture_is_plain(self):
         ctx, x, t = _traced_total()

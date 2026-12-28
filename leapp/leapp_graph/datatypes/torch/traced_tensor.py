@@ -650,7 +650,14 @@ class TracedTensor(TracedData, torch.Tensor, metaclass=_TracedTensorMeta):
                 # The assignment source must be a tensor in the graph, but a
                 # traced scalar's proxy is a Python number there.
                 value = self._context.tracer.create_proxy(
-                    "call_function", torch.scalar_tensor, (value.proxy,), {}
+                    "call_function",
+                    torch.scalar_tensor,
+                    (value.proxy,),
+                    {
+                        "dtype": torch.int64
+                        if isinstance(value, TracedInt)
+                        else torch.float64
+                    },
                 )
         value_proxy = value.proxy if isinstance(value, TracedTensor) else value
         return self._update_setitem_proxy(key, value_proxy, real_value=real_value)

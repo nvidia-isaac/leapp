@@ -288,6 +288,45 @@ def test_exported_models_accept_different_input_shapes(
         assert providers[0] == expected_provider
 
 
+@pytest.mark.parametrize("backend", ["pt2", "onnx-dynamo"])
+def test_size_arithmetic_survives_reload(dynamic_session, backend):
+    bias = torch.tensor([1.0, 3.0])
+
+    def calculate(x):
+        n = x.shape[1]
+        return {
+            "square": x.sum(1) + n**2,
+            "distance": bias + abs(n - 6),
+            "half": (n / 2) * bias,
+            "scaled": bias * abs(n / 2 - 3),
+            "inverse": bias + n**-1,
+            "root": bias + n**0.5,
+            "rounded": bias - round(n / 2),
+            "reverse": round(n) - bias,
+            "divide": torch.true_divide(bias, n),
+            "multiply": torch.mul(n, bias),
+            "power": bias ** (n % 3),
+        }
+
+    for length in (8, 3):
+        x = annotate.input_tensors(
+            "sizes",
+            TensorSemantics(
+                "x", torch.ones(2, length), axes=[None, Axis(size=(2, 16))]
+            ),
+        )
+        annotate.output_tensors("sizes", calculate(x), export_with=backend)
+    leapp.stop()
+    leapp.compile_graph(visualize=False, validate=True, strict=True)
+    manager = InferenceManager(str(dynamic_session))
+    # Cross the abs() boundary and round half-way cases in both directions.
+    for length in (2, 5, 6, 7, 16):
+        value = torch.ones(2, length)
+        actual = manager({"sizes/x": value})
+        for name, expected in calculate(value).items():
+            torch.testing.assert_close(actual[f"sizes/{name}"].cpu(), expected)
+
+
 def test_factories_and_fixed_buffers_follow_runtime_shape(dynamic_session):
     """One artifact retains dynamic factories, fixed writes and inference-created buffers."""
 
@@ -680,7 +719,11 @@ def test_sizes_cannot_escape_into_another_recording_node(dynamic_session):
     # No node is recording here, so the size is used as a plain integer.
     assert y[:, : length // 2].shape == (2, 4)
     y = annotate.input_tensors("second", {"y": y})
-    for use in (lambda: y.sum(dim=1) / length, lambda: torch.full((2,), length)):
+    for use in (
+        lambda: y.sum(dim=1) / length,
+        lambda: torch.full((2,), length),
+        lambda: torch.ones(2) + length,
+    ):
         with pytest.raises(ValueError, match="while node 'second' is recording"):
             use()
     annotate.output_tensors("second", {"z": y.sum(dim=1)}, export_with="pt2")

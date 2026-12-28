@@ -157,7 +157,7 @@ before using a retained proxy.
   `_traced_size_query` separately from variable-input checks in
   `shape_values.enabled`. Inspect `primitives/traced_int.py` for how
   `shape[i]`, `size(i)`, `numel()` and supported integer arithmetic carry
-  proxies. Python `int`, `len`, `range`, branching or true division can
+  proxies. Python `int`, `len`, `range` or branching can
   specialize to the sample. Vary the count, including zero and one where
   valid. Check positions, broadcast shape and final reshape for constants.
 - **Tensor slice bounds.** Alongside ordinary integer bounds, a supported

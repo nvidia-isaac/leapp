@@ -71,7 +71,7 @@ def _item_values(x):
     # An integer count bounds a slice and a float total scales it.
     count = (x > 0).sum().item()
     total = x.sum().item()
-    return (x[:, :count] * (total / 2)).sum(dim=1, keepdim=True)
+    return (x.narrow(1, 0, count) * (total / 2)).sum(dim=1, keepdim=True)
 
 
 def _shape_tensor(x):

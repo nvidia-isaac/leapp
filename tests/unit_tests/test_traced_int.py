@@ -134,6 +134,8 @@ class TestTracedIntArithmetic(unittest.TestCase):
             (7 % n, 1, operator.mod),
             (-n, -2, operator.sub),
             (n + n, 4, operator.add),
+            (n**3, 8, operator.pow),
+            (3**n, 9, operator.pow),
             (n + 2**63, 2**63 + 2, operator.add),
         ]
         for result, expected, op in cases:
